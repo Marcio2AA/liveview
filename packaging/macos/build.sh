@@ -84,11 +84,16 @@ BIN="$APP/Contents/MacOS/LiveView"
 echo "== empacotando libmpv e dependências no .app"
 FRAMEWORKS="$APP/Contents/Frameworks"
 mkdir -p "$FRAMEWORKS"
-cp -L "$LIBMPV" "$FRAMEWORKS/libmpv.2.dylib"
-chmod u+w "$FRAMEWORKS/libmpv.2.dylib"
+# O dylibbundler recebe uma cópia FORA do app (se o arquivo de entrada estiver no
+# mesmo diretório de destino, ele pode apagar a si mesmo ao copiar dependências).
+LIBMPV_FIXED="$WORK/libmpv-input.dylib"
+cp -L "$LIBMPV" "$LIBMPV_FIXED"
+chmod u+w "$LIBMPV_FIXED"
 # dylibbundler copia as dependências do Homebrew e reescreve os caminhos
-dylibbundler -od -b -x "$FRAMEWORKS/libmpv.2.dylib" -d "$FRAMEWORKS" \
+dylibbundler -od -b -x "$LIBMPV_FIXED" -d "$FRAMEWORKS" \
   -p "@executable_path/../Frameworks/" >/dev/null
+cp "$LIBMPV_FIXED" "$FRAMEWORKS/libmpv.2.dylib"
+chmod u+w "$FRAMEWORKS/libmpv.2.dylib"
 # garante o Deno executável onde o app procura (Frameworks ou MacOS)
 DENO_FOUND=$(find "$APP" -type f -name deno | head -1 || true)
 if [ -z "$DENO_FOUND" ]; then
