@@ -89,10 +89,16 @@ mkdir -p "$FRAMEWORKS"
 LIBMPV_FIXED="$WORK/libmpv-input.dylib"
 cp -L "$LIBMPV" "$LIBMPV_FIXED"
 chmod u+w "$LIBMPV_FIXED"
-# dylibbundler copia as dependências do Homebrew e reescreve os caminhos
-dylibbundler -od -b -x "$LIBMPV_FIXED" -d "$FRAMEWORKS" \
+# dylibbundler copia as dependências do Homebrew para uma pasta à parte e reescreve
+# os caminhos; só depois copiamos para Frameworks (sem apagar o Python.framework do
+# PyInstaller — por isso NÃO usar -od apontando para Contents/Frameworks).
+MPV_LIBS="$WORK/mpv-libs"
+rm -rf "$MPV_LIBS"
+mkdir -p "$MPV_LIBS"
+dylibbundler -cd -b -x "$LIBMPV_FIXED" -d "$MPV_LIBS" \
   -p "@executable_path/../Frameworks/" >/dev/null
-cp "$LIBMPV_FIXED" "$FRAMEWORKS/libmpv.2.dylib"
+cp -af "$MPV_LIBS"/. "$FRAMEWORKS"/
+cp -f "$LIBMPV_FIXED" "$FRAMEWORKS/libmpv.2.dylib"
 chmod u+w "$FRAMEWORKS/libmpv.2.dylib"
 # garante o Deno executável onde o app procura (Frameworks ou MacOS)
 DENO_FOUND=$(find "$APP" -type f -name deno | head -1 || true)
