@@ -298,7 +298,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
-- **Portabilidade multiplataforma (0.8.0):** o mesmo código roda em **Linux**, **Windows 11** e
+- **Portabilidade multiplataforma (0.8.1):** o mesmo código roda em **Linux**, **Windows 11** e
   **macOS ARM64** com uma camada de plataforma (`liveview/platform_support.py`):
   - caminhos de configuração/cache por SO (XDG no Linux, `%APPDATA%`/`%LOCALAPPDATA%` no Windows,
     `Library/Application Support`/`Library/Caches` no macOS);
@@ -337,12 +337,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.0-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.1-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.0-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.1-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -354,11 +354,11 @@ sudo pacman -U dist/liveview-0.8.0-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.0-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.1-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.0-x86_64.AppImage
-./dist/LiveView-0.8.0-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.1-x86_64.AppImage
+./dist/LiveView-0.8.1-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -370,12 +370,12 @@ chmod +x dist/LiveView-0.8.0-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.0-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.1-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.0-x64.exe` e `dist/LiveView-0.8.0-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.1-x64.exe` e `dist/LiveView-0.8.1-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -386,7 +386,7 @@ chmod +x dist/LiveView-0.8.0-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.0-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.1-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.
