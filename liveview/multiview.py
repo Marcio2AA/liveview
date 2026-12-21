@@ -36,7 +36,6 @@ from .icons import icon
 from .platforms.base import PlaybackPlan, StreamRequest
 from .video import VideoFrame, create_mpv_controller
 from .util import format_count, format_duration
-from .widgets import set_title_tooltip
 from .workers import run_async
 
 MAX_SLOTS = 4
@@ -103,7 +102,6 @@ class StreamSlot(QFrame):
         self.video_frame = VideoFrame(self.video_page)
         self.video_frame.clicked.connect(lambda: self.activated.emit(self.idx))
         self.video_frame.doubleClicked.connect(lambda: self.doubleClicked.emit(self.idx))
-        set_title_tooltip(self.video_frame, self._tooltip_data)
         vp.addWidget(self.video_frame)
         self.stack.addWidget(self.video_page)
 
@@ -127,27 +125,6 @@ class StreamSlot(QFrame):
         pp.addWidget(self.ph_sub)
         pp.addStretch(1)
         self.stack.addWidget(self.placeholder_page)
-
-    def _tooltip_data(self):
-        req = self.request
-        if req is None:
-            return None
-        plan = self.plan
-        title = (getattr(plan, "title", "") if plan is not None else "") or req.title or req.channel or req.channel_slug or ""
-        extra = req.extra if isinstance(req.extra, dict) else {}
-        bits: list[str] = []
-        channel = str(req.channel or req.channel_slug or "").strip()
-        if channel:
-            bits.append(channel)
-        if req.kind == "live":
-            bits.append("AO VIVO")
-            viewers = extra.get("viewers")
-            if isinstance(viewers, (int, float)) and viewers > 0:
-                bits.append(f"{format_count(viewers)} assistindo")
-        category = str(extra.get("category") or "").strip()
-        if category:
-            bits.append(category)
-        return str(title).strip(), " · ".join(bits)
 
     # -- aparência -----------------------------------------------------------
     def set_focused(self, focused: bool, multi: bool) -> None:
@@ -1024,7 +1001,6 @@ class MultiViewWidget(QWidget):
         elif s.status == "error":
             extra = " · erro"
         self.info_label.setText(f"{name}{extra}")
-        self.info_label.setToolTip(req.title or name)
 
     @staticmethod
     def _slot_is_ended(s: StreamSlot) -> bool:

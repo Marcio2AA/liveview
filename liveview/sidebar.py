@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from .icons import icon
 from .util import format_count
-from .widgets import AvatarWidget, ClickableFrame, ElidedLabel, set_title_tooltip
+from .widgets import AvatarWidget, ClickableFrame, ElidedLabel
 
 PLATFORM_ORDER = ("twitch", "kick", "youtube")
 PLATFORM_NAMES = {"twitch": "Twitch", "kick": "Kick", "youtube": "YouTube"}
@@ -168,17 +168,6 @@ class SideChannelRow(ClickableFrame):
         lay.addWidget(self.hover_box)
 
         self.clicked.connect(lambda: self.playClicked.emit(self.entry))
-        if self.live:
-            live_title = str(self.item.get("title") or "").strip()
-            if live_title:
-                bits = []
-                if self.entry.get("channel") and str(self.entry.get("channel")).lower() not in live_title.lower():
-                    bits.append(str(self.entry.get("channel")))
-                bits.append("AO VIVO")
-                v = self.entry.get("viewers")
-                if isinstance(v, (int, float)) and v > 0:
-                    bits.append(f"{format_count(v)} assistindo")
-                set_title_tooltip(self, lambda t=live_title, b=" · ".join(bits): (t, b))
         self._apply_right()
 
     def _apply_right(self) -> None:

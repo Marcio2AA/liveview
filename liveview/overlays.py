@@ -214,6 +214,7 @@ class YouTubeLikeOverlayManager(QObject):
         self._states: dict[str, dict] = {}   # video_id -> {like_status, like_count}
         self._loading: set[str] = set()
         self._busy: set[str] = set()
+        self._rating_seq: dict[str, int] = {}
         self._current_vid = ""
         self._timer = QTimer(self)
         self._timer.setInterval(80)
@@ -335,7 +336,8 @@ class YouTubeLikeOverlayManager(QObject):
         st = self._states.get(vid) or {}
         liked = str(st.get("like_status") or "") == "LIKE"
         disliked = str(st.get("like_status") or "") == "DISLIKE"
-        busy = vid in self._busy or vid in self._loading
+        # o estado otimista aparece na hora; só o carregamento inicial bloqueia o controle
+        busy = vid in self._loading
         self.overlay.set_state(liked, disliked, str(st.get("like_count") or ""), busy=busy)
 
     def _can_rate(self) -> bool:
@@ -377,8 +379,21 @@ class YouTubeLikeOverlayManager(QObject):
         if yt is None:
             return
         self._busy.add(vid)
-        self._apply_overlay(vid)
+        st = self._states.setdefault(vid, {"like_status": "INDIFFERENT", "like_count": ""})
+        prev_status = str(st.get("like_status") or "INDIFFERENT")
         expected = {"like": "LIKE", "dislike": "DISLIKE", "none": "INDIFFERENT"}[action]
+        seq = self._rating_seq.get(vid, 0) + 1
+        self._rating_seq[vid] = seq
+        # atualização otimista: o botão confirma a ação imediatamente, sem esperar a rede
+        st["like_status"] = expected
+        self._apply_overlay(vid)
+        if action == "like":
+            msg = "Você marcou “Gostei” neste vídeo."
+        elif action == "dislike":
+            msg = "Você marcou “Não gostei” neste vídeo."
+        else:
+            msg = "Curtida removida." if prev_status == "LIKE" else "Avaliação removida."
+        self.controller.toastRequested.emit(msg)
 
         def work():
             yt.set_rating(vid, action)
@@ -401,6 +416,10 @@ class YouTubeLikeOverlayManager(QObject):
 
         def done(info) -> None:
             self._busy.discard(vid)
+            if self._rating_seq.get(vid) != seq:
+                if self._current_vid == vid:
+                    self._apply_overlay(vid)
+                return
             st = self._states.setdefault(vid, {"like_status": "INDIFFERENT", "like_count": ""})
             st["like_status"] = expected
             if isinstance(info, dict):
@@ -413,8 +432,11 @@ class YouTubeLikeOverlayManager(QObject):
 
         def fail(message: str, _tb: str) -> None:
             self._busy.discard(vid)
-            if self._current_vid == vid:
-                self._apply_overlay(vid)
+            if self._rating_seq.get(vid) == seq:
+                st2 = self._states.setdefault(vid, {"like_status": "INDIFFERENT", "like_count": ""})
+                st2["like_status"] = prev_status
+                if self._current_vid == vid:
+                    self._apply_overlay(vid)
             self.controller.toastRequested.emit(f"Não foi possível avaliar o vídeo: {message}")
             low = (message or "").lower()
             if "conta" in low or "login" in low or "401" in low:

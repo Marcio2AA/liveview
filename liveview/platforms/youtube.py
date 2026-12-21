@@ -707,6 +707,65 @@ class YouTubeClient:
             return True
         return None
 
+    @staticmethod
+    def _parse_subscribed(owner: dict) -> bool:
+        """Descobre se o usuário já é inscrito no canal a partir do bloco `videoOwnerRenderer`."""
+        if not isinstance(owner, dict):
+            return False
+        sb = _find_first(owner, "subscribeButtonRenderer")
+        if isinstance(sb, dict) and isinstance(sb.get("subscribed"), bool):
+            return bool(sb["subscribed"])
+        val = _find_first(owner, "subscribed")
+        if isinstance(val, bool):
+            return val
+        # fallback pelos textos dos botões (pt-BR / en)
+        texts: list[str] = []
+        for key in ("buttonText", "subscribedButtonText", "unsubscribedButtonText"):
+            for node in _find_key(owner, key):
+                txt = _text(node).strip().lower()
+                if txt:
+                    texts.append(txt)
+        for txt in texts:
+            if any(k in txt for k in ("cancelar inscri", "inscrito", "unsubscribe", "subscribed")):
+                return True
+        for txt in texts:
+            if any(k in txt for k in ("inscrever-se", "inscreva-se", "subscribe")):
+                return False
+        return False
+
+    def set_subscription(self, channel_id: str, subscribe: bool) -> bool:
+        """Inscreve-se (`subscribe=True`) ou cancela a inscrição no canal."""
+        channel_id = (channel_id or "").strip()
+        if not channel_id:
+            raise YouTubeAPIError("Canal do YouTube inválido.")
+        if not self.logged_in:
+            raise YouTubeAPIError(
+                "Entre na sua conta YouTube para se inscrever nos canais.", status=401, auth_error=True
+            )
+        endpoint = "subscription/subscribe" if subscribe else "subscription/unsubscribe"
+        body = {
+            "channelIds": [channel_id],
+            "params": "EgIIAhgA" if subscribe else "CgIIAhgA",
+        }
+        data = self.innertube(endpoint, body, auth=True, referer=ORIGIN)
+        for act in (data.get("actions") or []):
+            if not isinstance(act, dict):
+                continue
+            upd = act.get("updateSubscribeButtonAction") or act.get("updateSubscriptionButtonAction")
+            if isinstance(upd, dict) and isinstance(upd.get("subscribed"), bool):
+                return bool(upd["subscribed"])
+        sv = _find_first(data, "subscribed")
+        if isinstance(sv, bool):
+            return sv
+        raw = json.dumps(data, ensure_ascii=False).lower()
+        if '"error"' in raw or "status_failed" in raw:
+            if "sign in" in raw or "login" in raw or "unauth" in raw:
+                raise YouTubeAPIError(
+                    "Entre na sua conta YouTube para se inscrever nos canais.", status=401, auth_error=True
+                )
+            raise YouTubeAPIError("O YouTube não permitiu atualizar a inscrição neste canal.")
+        return bool(subscribe)
+
     def next_info(self, video_id: str, *, auth: bool | None = None) -> dict:
         """Informações da página de assistir: título, canal, curtidas, chat, relacionados."""
         use_auth = self.logged_in if auth is None else bool(auth)
@@ -715,6 +774,7 @@ class YouTubeClient:
             "video_id": video_id, "title": "", "channel": "", "channel_id": "", "channel_ref": "",
             "avatar": "", "subscriber_text": "", "views_text": "", "published": "", "description": "",
             "is_live": False, "like_status": "INDIFFERENT", "like_count": "",
+            "subscribed": False,
             "chat_continuation": "", "chat_replay": False, "chat_available": False, "chat_message": "",
             "related": [],
         }
@@ -757,6 +817,7 @@ class YouTubeClient:
             if othumbs:
                 info["avatar"] = str(othumbs[-1].get("url") or "")
             info["subscriber_text"] = _text(owner.get("subscriberCountText"))
+            info["subscribed"] = self._parse_subscribed(owner)
             desc = secondary.get("attributedDescription") or {}
             if isinstance(desc, dict) and desc.get("content"):
                 info["description"] = str(desc.get("content") or "")
@@ -1112,6 +1173,12 @@ class YouTubeClient:
         data = self.innertube("browse", {"browseId": "FEsubscriptions"}, auth=True)
         self._assert_logged_in(data)
         return self._fill_missing_avatars(walk_items(data))
+
+    def history(self) -> list[dict]:
+        """Histórico do YouTube (vídeos e Shorts assistidos anteriormente)."""
+        data = self.innertube("browse", {"browseId": "FEhistory"}, auth=True)
+        self._assert_logged_in(data)
+        return self._fill_missing_avatars(walk_items(data), fetch=False)
 
     def watch_later(self) -> list[dict]:
         data = self.innertube("browse", {"browseId": "VLWL"}, auth=True)
@@ -2346,6 +2413,7 @@ class YouTubeAdapter(PlatformAdapter):
         self.client = YouTubeClient()
         self.account = None
         self._later_ids: set[str] = set()
+        self._subscribed_cache: dict[str, bool] = {}
         self.load_saved_account()
 
     # ---- login / conta ----------------------------------------------------
@@ -2460,6 +2528,7 @@ class YouTubeAdapter(PlatformAdapter):
         acc["profile"] = str(credentials.get("profile") or "")
         self.account = acc
         self._later_ids.clear()
+        self._subscribed_cache.clear()
         self._persist({"cookies": cookies, "browser": acc["browser"], "profile": acc["profile"]})
         # descobre o channelId da conta (para "Início"/canal) em segundo plano? feito sob demanda
 
@@ -2467,6 +2536,7 @@ class YouTubeAdapter(PlatformAdapter):
         self.client.clear_auth()
         self.account = None
         self._later_ids.clear()
+        self._subscribed_cache.clear()
         config.clear_auth("youtube")
 
     def display_name(self) -> str:
@@ -2536,6 +2606,9 @@ class YouTubeAdapter(PlatformAdapter):
     def subscriptions_feed(self) -> list[dict]:
         return self.client.subscriptions()
 
+    def history_feed(self) -> list[dict]:
+        return self.client.history()
+
     def watch_later(self) -> list[dict]:
         items = self.client.watch_later()
         self._later_ids = {str(i.get("video_id") or "") for i in items}
@@ -2559,10 +2632,23 @@ class YouTubeAdapter(PlatformAdapter):
         return self.client.search(query, live_only=True)
 
     def video_details(self, video_id: str) -> dict:
-        return self.client.next_info(video_id, auth=self.client.logged_in)
+        info = self.client.next_info(video_id, auth=self.client.logged_in)
+        if isinstance(info, dict):
+            cid = str(info.get("channel_id") or "")
+            if cid:
+                self._subscribed_cache[cid] = bool(info.get("subscribed"))
+        return info
 
     def set_rating(self, video_id: str, action: str) -> bool:
         return self.client.set_rating(video_id, action)
+
+    def cached_subscribed(self, channel_id: str) -> bool | None:
+        return self._subscribed_cache.get(str(channel_id or ""))
+
+    def set_subscription(self, channel_id: str, subscribe: bool) -> bool:
+        result = self.client.set_subscription(channel_id, subscribe)
+        self._subscribed_cache[str(channel_id or "")] = bool(result)
+        return result
 
     def resolve_channel(self, ref: str) -> str:
         return self.client.resolve_channel_ref(ref)

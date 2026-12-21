@@ -322,11 +322,19 @@ class PlayerController(QObject):
 class PlayerPage(QWidget):
     """Centro da janela quando está no player: barra de informações (1 tela) + multiview + chat."""
 
+    subscriptionChanged = Signal(str, bool)
+
     def __init__(self, controller: PlayerController) -> None:
         super().__init__(controller.parent() if isinstance(controller.parent(), QWidget) else None)
         self.controller = controller
         self.setObjectName("playerPage")
         self._fullscreen = False
+        self._sub_channel = ""
+        self._sub_key = ""
+        self._sub_state = False
+        self._sub_busy = False
+        self._sub_loading = False
+        self._sub_seq = 0
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -390,6 +398,14 @@ class PlayerPage(QWidget):
         self.viewers_label = QLabel("")
         self.viewers_label.setStyleSheet("color: #adadb8; font-size: 12px;")
         name_row.addWidget(self.viewers_label)
+        self.sub_btn = QPushButton("Inscrever-se")
+        self.sub_btn.setObjectName("subscribeBtn")
+        self.sub_btn.setCursor(Qt.PointingHandCursor)
+        self.sub_btn.setFixedHeight(30)
+        self.sub_btn.setMinimumWidth(104)
+        self.sub_btn.setVisible(False)
+        self.sub_btn.clicked.connect(self._on_sub_clicked)
+        name_row.addWidget(self.sub_btn)
         name_row.addStretch(1)
         col.addLayout(name_row)
         self.title_label = ElidedLabel("")
@@ -452,7 +468,6 @@ class PlayerPage(QWidget):
         if req.kind == "live" and not req.live:
             title = title or "Transmissão encerrada"
         self.title_label.setText(title)
-        self.title_label.setToolTip(title)
         is_live = bool(req.kind == "live" and req.live)
         self.live_pill.setVisible(is_live)
         bits = []
@@ -463,3 +478,148 @@ class PlayerPage(QWidget):
         if category:
             bits.append(str(category))
         self.viewers_label.setText(" · ".join(bits))
+        self._refresh_subscribe_button(req)
+
+    # ---- inscrever-se / cancelar inscrição (YouTube) ---------------------------
+    def _fy(self):
+        return self.controller.adapters.get("youtube")
+
+    def _apply_sub_btn(self, *, loading: bool = False) -> None:
+        yt = self._fy()
+        logged = bool(yt is not None and yt.account)
+        subscribed = bool(self._sub_state)
+        self.sub_btn.blockSignals(True)
+        self.sub_btn.setEnabled(not loading and not self._sub_busy)
+        self.sub_btn.blockSignals(False)
+        self.sub_btn.setText("Inscrito ✓" if subscribed else "Inscrever-se")
+        self.sub_btn.setProperty("subscribed", subscribed)
+        self.sub_btn.setToolTip(
+            ("Cancelar inscrição neste canal" if logged else "Entre na sua conta para se inscrever")
+            if subscribed else ("Inscrever-se neste canal" if logged else "Entre na sua conta para se inscrever")
+        )
+        self.sub_btn.style().unpolish(self.sub_btn)
+        self.sub_btn.style().polish(self.sub_btn)
+        self.sub_btn.update()
+
+    def _refresh_subscribe_button(self, req) -> None:
+        yt = self._fy()
+        cid = ""
+        if req is not None:
+            chat = req.chat if isinstance(req.chat, dict) else {}
+            extra = req.extra if isinstance(req.extra, dict) else {}
+            cid = str(req.channel_id or chat.get("channel_id") or extra.get("channel_id") or "")
+        show = bool(req is not None and req.platform == "youtube" and yt is not None and cid)
+        if not show:
+            self.sub_btn.setVisible(False)
+            self._sub_key = ""
+            self._sub_channel = ""
+            return
+        self.sub_btn.setVisible(True)
+        cached = yt.cached_subscribed(cid)
+        key = f"{cid}:{getattr(req, 'id', '')}"
+        if cached is not None:
+            self._sub_state = bool(cached)
+            self._sub_channel = cid
+            self._sub_key = key
+            self._sub_loading = False
+            self._apply_sub_btn()
+            return
+        if key == self._sub_key:
+            self._apply_sub_btn(loading=self._sub_loading)
+            return
+        self._sub_key = key
+        self._sub_channel = cid
+        self._sub_state = False
+        self._sub_loading = bool(getattr(req, "id", ""))
+        self._apply_sub_btn(loading=self._sub_loading)
+        vid = str(getattr(req, "id", "") or "")
+        if not vid:
+            self._apply_sub_btn()
+            return
+        seq = self._sub_seq + 1
+        self._sub_seq = seq
+
+        def work():
+            return yt.video_details(vid)
+
+        def done(info) -> None:
+            if seq != self._sub_seq:
+                return
+            self._sub_loading = False
+            if isinstance(info, dict):
+                cid2 = str(info.get("channel_id") or cid)
+                st = bool(info.get("subscribed"))
+                yt._subscribed_cache[cid2] = st
+                if cid2 == self._sub_channel or cid == self._sub_channel:
+                    self._sub_state = st
+            self._apply_sub_btn()
+
+        def fail(_message: str, _tb: str) -> None:
+            if seq != self._sub_seq:
+                return
+            self._sub_loading = False
+            self._apply_sub_btn()
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _on_sub_clicked(self) -> None:
+        req = self.controller.selected_request()
+        yt = self._fy()
+        if req is None or yt is None or req.platform != "youtube":
+            return
+        cid = str(req.channel_id or self._sub_channel or "")
+        if not cid or self._sub_busy or self._sub_loading:
+            self._apply_sub_btn(loading=self._sub_loading)
+            return
+        if not yt.account:
+            self._apply_sub_btn()
+            self.controller.toastRequested.emit("Entre na sua conta YouTube para se inscrever nos canais.")
+            self.controller.loginRequested.emit("youtube")
+            return
+        target = not bool(self._sub_state)
+        prev = bool(self._sub_state)
+        self._sub_busy = True
+        self._sub_state = target
+        self._apply_sub_btn()
+        self.controller.toastRequested.emit(
+            f"Inscrito em {req.channel or 'canal'}." if target
+            else f"Inscrição cancelada em {req.channel or 'canal'}."
+        )
+        seq = self._sub_seq + 1
+        self._sub_seq = seq
+        channel_id = cid
+
+        def work():
+            return yt.set_subscription(channel_id, target)
+
+        def done(res) -> None:
+            self._sub_busy = False
+            actual = bool(res) if isinstance(res, bool) else target
+            yt._subscribed_cache[channel_id] = actual
+            if seq == self._sub_seq:
+                self._sub_state = actual
+                self._apply_sub_btn()
+            self.subscriptionChanged.emit(channel_id, actual)
+
+        def fail(message: str, _tb: str) -> None:
+            self._sub_busy = False
+            if seq == self._sub_seq:
+                self._sub_state = prev
+                self._apply_sub_btn()
+            self.controller.toastRequested.emit(f"Não foi possível atualizar a inscrição: {message}")
+            low = (message or "").lower()
+            if "conta" in low or "login" in low or "401" in low:
+                self.controller.loginRequested.emit("youtube")
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def on_external_subscription(self, channel_id: str, subscribed: bool) -> None:
+        cid = str(channel_id or "")
+        if not cid:
+            return
+        yt = self._fy()
+        if yt is not None:
+            yt._subscribed_cache[cid] = bool(subscribed)
+        if cid == self._sub_channel:
+            self._sub_state = bool(subscribed)
+            self._apply_sub_btn()

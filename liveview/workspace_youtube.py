@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -57,6 +57,8 @@ def _yt_item(yt: dict, *, kind: str | None = None) -> dict:
 
 
 class YouTubeWorkspace(PlatformWorkspace):
+    subscriptionChanged = Signal(str, bool)   # channel_id, inscrito
+
     def __init__(self, adapter: YouTubeAdapter, loader, parent: QWidget | None = None) -> None:
         self.yt = adapter
         self._home_gen = 0
@@ -71,6 +73,10 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._subs_gen = 0
         self._subs_loaded = False
         self._subs_loading = False
+        self._history_gen = 0
+        self._history_loaded = False
+        self._history_loading = False
+        self._history_dirty = True
         self._later_gen = 0
         self._later_loaded = False
         self._later_loading = False
@@ -88,7 +94,9 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._video_info: dict | None = None
         self._video_related_rows: list[VideoRow] = []
         self._rating_busy = False
+        self._rating_seq = 0
         self._later_busy: set[str] = set()
+        self._sub_busy: set[str] = set()
         super().__init__(adapter, loader, parent)
 
     # ======================================================================
@@ -96,12 +104,14 @@ class YouTubeWorkspace(PlatformWorkspace):
         return [
             ("home", "Início", "home"),
             ("subscriptions", "Inscrições", "subscriptions"),
+            ("history", "Histórico", "clock_filled"),
             ("later", "Assistir mais tarde", "watch_later"),
         ]
 
     def _build_pages(self) -> None:
         self.register_page("home", self._build_home_page())
         self.register_page("subscriptions", self._build_subs_page())
+        self.register_page("history", self._build_history_page())
         self.register_page("later", self._build_later_page())
         self.register_page("search", self._build_search_page())
         self.register_page("channel", self._build_channel_page())
@@ -115,8 +125,8 @@ class YouTubeWorkspace(PlatformWorkspace):
     def _grid_page(self, title: str, subtitle: str, cta_text: str, cta_button: str) -> tuple[QWidget, dict]:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 12, 20, 8)
-        lay.setSpacing(8)
+        lay.setContentsMargins(24, 14, 24, 10)
+        lay.setSpacing(10)
         refresh = QPushButton("Atualizar")
         refresh.setIcon(icon("refresh", "#efeff1", 15))
         refresh.setIconSize(QSize(15, 15))
@@ -143,7 +153,7 @@ class YouTubeWorkspace(PlatformWorkspace):
     # ---- Início -------------------------------------------------------------
     def _build_home_page(self) -> QWidget:
         page, refs = self._grid_page(
-            "Início", "Recomendações do YouTube para a sua conta",
+            "Início", "",
             "Entre na sua conta YouTube para ver o feed Início com recomendações personalizadas.",
             "Entrar no YouTube",
         )
@@ -429,6 +439,89 @@ class YouTubeWorkspace(PlatformWorkspace):
             return
         self._load_subs(force=False)
 
+    # ---- Histórico ------------------------------------------------------------
+    def _build_history_page(self) -> QWidget:
+        page, refs = self._grid_page(
+            "Histórico", "Vídeos e Shorts que você assistiu anteriormente",
+            "Entre na sua conta YouTube para ver os vídeos e Shorts do seu histórico.",
+            "Entrar no YouTube",
+        )
+        self.history_refresh, self.history_status = refs["refresh"], refs["status"]
+        self.history_stack, self.history_grid = refs["stack"], refs["grid"]
+        self.history_refresh.clicked.connect(lambda: self._load_history(force=True))
+        self.history_shorts = ShortsShelf(self.loader)
+        self.history_shorts.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+        lay = page.layout()
+        if lay is not None:
+            lay.insertWidget(2, self.history_shorts)
+        return page
+
+    def _load_history(self, *, force: bool = False) -> None:
+        if not self._logged():
+            self.history_stack.setCurrentIndex(1)
+            self.history_status.setText("")
+            self.history_refresh.setEnabled(False)
+            self.history_shorts.setVisible(False)
+            return
+        self.history_refresh.setEnabled(True)
+        self.history_stack.setCurrentIndex(0)
+        if self._history_loading or (self._history_loaded and not force and not self._history_dirty):
+            return
+        self._history_loading = True
+        self._history_gen += 1
+        gen = self._history_gen
+        if not self.history_grid.items():
+            self.history_status.setText("Carregando histórico…")
+            self.history_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.yt.history_feed(),
+                  on_done=lambda items, g=gen: self._on_history(items, g),
+                  on_error=lambda msg, tb, g=gen: self._on_history_error(msg, g))
+
+    def _on_history(self, items: list[dict], gen: int) -> None:
+        if gen != self._history_gen:
+            return
+        self._history_loading = False
+        self._history_loaded = True
+        self._history_dirty = False
+        norm = [_yt_item(it) for it in (items or []) if it.get("video_id")]
+        later_ids = self.yt._later_ids
+        for it in norm:
+            it["later"] = it["id"] in later_ids or self.yt.is_in_watch_later(it["id"])
+        shorts = [it for it in norm if it.get("short")]
+        videos = [it for it in norm if not it.get("short")]
+        self.history_shorts.set_items(shorts, self.loader)
+        empty = ("Você ainda não assistiu a nenhum vídeo ou Short neste canal/conta. "
+                 "Assista a algo e volte aqui para rever.")
+        self.history_grid.set_items(videos, empty_text=empty)
+        if norm:
+            parts: list[str] = []
+            if videos:
+                parts.append(f"{len(videos)} vídeo(s)")
+            if shorts:
+                parts.append(f"{len(shorts)} Short(s)")
+            self.history_status.setText(" · ".join(parts) + " no histórico")
+            self.history_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        else:
+            self.history_status.setText(empty)
+            self.history_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+
+    def _on_history_error(self, message: str, gen: int) -> None:
+        if gen != self._history_gen:
+            return
+        self._history_loading = False
+        self.history_status.setText(f"Não foi possível carregar o histórico: {message}")
+        self.history_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        if _is_auth_error(message):
+            self.authInvalid.emit("youtube", message)
+
+    def _on_show_history(self) -> None:
+        if not self._logged():
+            self.history_stack.setCurrentIndex(1)
+            self.history_refresh.setEnabled(False)
+            self.history_shorts.setVisible(False)
+            return
+        self._load_history(force=False)
+
     # ---- Assistir mais tarde -----------------------------------------------------
     def _build_later_page(self) -> QWidget:
         page = QWidget()
@@ -566,7 +659,8 @@ class YouTubeWorkspace(PlatformWorkspace):
         run_async(work, on_done=done, on_error=fail)
 
     def _apply_later_state(self, video_id: str, saved: bool) -> None:
-        for grid in (getattr(self, "home_grid", None), getattr(self, "subs_grid", None)):
+        for grid in (getattr(self, "home_grid", None), getattr(self, "subs_grid", None),
+                     getattr(self, "history_grid", None)):
             if grid is not None:
                 grid.set_later_for(video_id, saved)
         for row in list(getattr(self, "_search_rows", [])) + list(getattr(self, "_channel_rows", [])):
@@ -933,6 +1027,14 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.vid_subs.setObjectName("mutedSmall")
         ccol.addWidget(self.vid_subs)
         chan_row.addLayout(ccol, 1)
+        self.vid_sub_btn = QPushButton("Inscrever-se")
+        self.vid_sub_btn.setObjectName("subscribeBtn")
+        self.vid_sub_btn.setCheckable(True)
+        self.vid_sub_btn.setCursor(Qt.PointingHandCursor)
+        self.vid_sub_btn.setMinimumWidth(118)
+        self.vid_sub_btn.setFixedHeight(34)
+        self.vid_sub_btn.clicked.connect(self._on_subscribe_clicked)
+        chan_row.addWidget(self.vid_sub_btn)
         self.vid_channel_btn = chip_button("Canal", "", tip="Abrir a página deste canal")
         self.vid_channel_btn.clicked.connect(self._open_video_channel)
         chan_row.addWidget(self.vid_channel_btn)
@@ -1060,13 +1162,101 @@ class YouTubeWorkspace(PlatformWorkspace):
         info = self._video_info or {}
         status = str(info.get("like_status") or "INDIFFERENT")
         count = str(info.get("like_count") or "").strip()
+        # nunca desabilita durante o envio: a avaliação é otimista e aparece na hora
         self.rating.set_state(
             status == "LIKE", status == "DISLIKE", count,
-            busy=(not info) or self._rating_busy,
+            busy=(not info),
         )
         self.vid_channel_btn.setEnabled(bool(info.get("channel_id") or info.get("channel_ref")))
         self.later_btn.setEnabled(bool(self._video_id))
         self._refresh_later_button_on_video_page()
+        self._apply_video_subscribe_button()
+
+    def _apply_video_subscribe_button(self) -> None:
+        if not hasattr(self, "vid_sub_btn"):
+            return
+        info = self._video_info or {}
+        cid = str(info.get("channel_id") or "")
+        subscribed = bool(info.get("subscribed"))
+        cached = self.yt.cached_subscribed(cid) if cid else None
+        if cached is not None:
+            subscribed = cached
+            info["subscribed"] = subscribed
+        self.vid_sub_btn.blockSignals(True)
+        self.vid_sub_btn.setChecked(subscribed)
+        self.vid_sub_btn.blockSignals(False)
+        self.vid_sub_btn.setEnabled(bool(info) and bool(cid) and cid not in self._sub_busy)
+        self.vid_sub_btn.setText("Inscrito ✓" if subscribed else "Inscrever-se")
+        self.vid_sub_btn.setToolTip(
+            "Você já é inscrito neste canal — clique para cancelar a inscrição."
+            if subscribed else "Inscrever-se neste canal"
+        )
+
+    def _on_subscribe_clicked(self) -> None:
+        info = self._video_info or {}
+        cid = str(info.get("channel_id") or "")
+        if not info or not cid:
+            self._apply_video_subscribe_button()
+            return
+        if not self._logged():
+            self._apply_video_subscribe_button()
+            self.loginRequested.emit("youtube")
+            return
+        if cid in self._sub_busy:
+            return
+        target = not bool(info.get("subscribed"))
+        self._sub_busy.add(cid)
+        # feedback imediato (otimista)
+        info["subscribed"] = target
+        self._apply_video_subscribe_button()
+        channel = str(info.get("channel") or "")
+        self.toastRequested.emit(
+            f"Inscrito em {channel or 'canal'}." if target
+            else f"Inscrição cancelada em {channel or 'canal'}."
+        )
+        gen = self._video_gen
+
+        def work():
+            return self.yt.set_subscription(cid, target)
+
+        def done(res) -> None:
+            self._sub_busy.discard(cid)
+            actual = bool(res) if isinstance(res, bool) else target
+            self.yt._subscribed_cache[cid] = actual
+            if gen == self._video_gen and str((self._video_info or {}).get("channel_id") or "") == cid:
+                self._video_info["subscribed"] = actual
+                self._apply_video_subscribe_button()
+            self.subscriptionChanged.emit(cid, actual)
+            self.followedChanged.emit()
+            if self._current_page == "subscriptions":
+                self._subs_loaded = False
+            if self._current_page == "history":
+                self._history_dirty = True
+
+        def fail(message: str, _tb: str) -> None:
+            self._sub_busy.discard(cid)
+            if gen == self._video_gen and str((self._video_info or {}).get("channel_id") or "") == cid:
+                self._video_info["subscribed"] = not target
+                self._apply_video_subscribe_button()
+            self.toastRequested.emit(f"Não foi possível atualizar a inscrição: {message}")
+            if _is_auth_error(message):
+                self.authInvalid.emit("youtube", message)
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _on_external_subscription(self, channel_id: str, subscribed: bool) -> None:
+        """Sincroniza o botão da página do vídeo quando a inscrição muda no player."""
+        cid = str(channel_id or "")
+        if not cid:
+            return
+        self.yt._subscribed_cache[cid] = bool(subscribed)
+        info = self._video_info or {}
+        if str(info.get("channel_id") or "") == cid:
+            info["subscribed"] = bool(subscribed)
+            self._apply_video_subscribe_button()
+        if self._current_page in ("subscriptions", "history"):
+            self._subs_loaded = False
+            self._history_dirty = True
 
     def video_id_is_loaded(self) -> bool:
         return bool(self._video_info and self._video_id)
@@ -1127,11 +1317,24 @@ class YouTubeWorkspace(PlatformWorkspace):
         vid = self._video_id
         if not vid:
             return
+        info = self._video_info or {}
+        prev_status = str(info.get("like_status") or "INDIFFERENT")
         self._rating_busy = True
-        self._apply_video_buttons()
+        self._rating_seq += 1
+        seq = self._rating_seq
         gen = self._video_gen
 
         expected = {"like": "LIKE", "dislike": "DISLIKE", "none": "INDIFFERENT"}[action]
+        # atualização otimista: o botão e o aviso confirmam a ação na hora
+        info["like_status"] = expected
+        self._apply_video_buttons()
+        if action == "like":
+            msg = "Você marcou “Gostei” neste vídeo."
+        elif action == "dislike":
+            msg = "Você marcou “Não gostei” neste vídeo."
+        else:
+            msg = "Curtida removida." if prev_status == "LIKE" else "Avaliação removida."
+        self.toastRequested.emit(msg)
 
         def work():
             self.yt.set_rating(vid, action)
@@ -1153,18 +1356,20 @@ class YouTubeWorkspace(PlatformWorkspace):
                 return last
             raise RuntimeError("Não foi possível confirmar a avaliação.")
 
-        def done(info) -> None:
+        def done(result) -> None:
             self._rating_busy = False
-            if gen != self._video_gen or vid != self._video_id:
+            if gen != self._video_gen or vid != self._video_id or seq != self._rating_seq:
                 self._apply_video_buttons()
                 return
-            if isinstance(info, dict):
+            if isinstance(result, dict):
                 # mantém os dados já exibidos e atualiza só a avaliação/contagem
-                self._video_info.update({k: info.get(k) for k in ("like_status", "like_count")})
+                self._video_info.update({k: result.get(k) for k in ("like_status", "like_count")})
             self._apply_video_buttons()
 
         def fail(message: str, _tb: str) -> None:
             self._rating_busy = False
+            if seq == self._rating_seq and vid == self._video_id and self._video_info is not None:
+                self._video_info["like_status"] = prev_status
             self._apply_video_buttons()
             self.toastRequested.emit(f"Não foi possível avaliar o vídeo: {message}")
             if _is_auth_error(message):
@@ -1198,21 +1403,28 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._home_loading = False
         self._subs_loaded = False
         self._subs_loading = False
+        self._history_loaded = False
+        self._history_loading = False
+        self._history_dirty = True
         self._later_loaded = False
         self._later_loading = False
         self._later_dirty = True
         self._clear_later_rows()
         self._clear_search()
-        for grid in (self.home_grid, self.subs_grid):
+        for grid in (self.home_grid, self.subs_grid, self.history_grid):
             grid.set_items([])
+        self.history_shorts.set_items([], self.loader)
         self._home_loaded = False
         self._subs_loaded = False
+        self._history_loaded = False
         if self._logged():
             self._ensure_later_known()
         if self._current_page == "home":
             self._on_show_home()
         elif self._current_page == "subscriptions":
             self._on_show_subscriptions()
+        elif self._current_page == "history":
+            self._on_show_history()
         elif self._current_page == "later":
             self._on_show_later()
         self._refresh_later_button_on_video_page()
@@ -1237,6 +1449,7 @@ class YouTubeWorkspace(PlatformWorkspace):
             pass
         if self._current_page == "video" and request.id != self._video_id:
             self._load_video(request.id, force=True)
+        self._history_dirty = True
 
     # ---- deep link ------------------------------------------------------------------
     def open_deep_link(self, value: str) -> None:

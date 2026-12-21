@@ -10,8 +10,8 @@ com esse mesmo dicionário. Campos usados (todos opcionais exceto kind/title):
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from .icons import icon
 from .util import ellipsis, format_count, format_duration
-from .widgets import AvatarWidget, ClickableFrame, CoverLabel, ElidedLabel, HorizontalScroll, set_title_tooltip
+from .widgets import AvatarWidget, ClickableFrame, CoverLabel, ElidedLabel, HorizontalScroll
 
 PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0033"}
 PLATFORM_NAMES = {"kick": "KICK", "twitch": "TWITCH", "youtube": "YOUTUBE"}
@@ -177,21 +177,30 @@ class LiveCard(ClickableFrame):
     channelRequested = Signal(dict)
     laterToggled = Signal(dict)
 
+    BODY_HEIGHT = 70
+
     def __init__(self, item: dict, loader, parent: QWidget | None = None,
                  *, show_channel_btn: bool = True, show_later: bool = False) -> None:
         super().__init__(parent)
         self.item = item
         self.setObjectName("card")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFixedHeight(282)
-        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
+        self.setMaximumWidth(360)
+        self._hover = False
+        self._thumb_h = 160
+        self.setFixedHeight(8 + self._thumb_h + 8 + self.BODY_HEIGHT + 8)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 9)
-        lay.setSpacing(7)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
 
-        self.thumb = ThumbView(radius=8)
-        self.thumb.setFixedHeight(146)
+        # miniatura 16:9 com ações rápidas sobrepostas (aparecem no hover)
+        self.thumb_wrap = QWidget(self)
+        tg = QGridLayout(self.thumb_wrap)
+        tg.setContentsMargins(0, 0, 0, 0)
+        tg.setSpacing(0)
+        self.thumb = ThumbView(radius=10)
+        self.thumb.setFixedHeight(self._thumb_h)
         self.thumb.set_source(item.get("thumbnail") or "", loader, (item.get("channel") or "?")[:1])
         live = bool(item.get("live") or item.get("kind") == "live")
         dur_txt = item.get("duration_text") or (format_duration(item.get("duration")) if item.get("duration") else "")
@@ -203,71 +212,108 @@ class LiveCard(ClickableFrame):
         self.thumb.set_badges(
             live_text=live_txt,
             duration_text="" if live else dur_txt,
-            category_text=item.get("category") or "",
         )
-        lay.addWidget(self.thumb)
+        tg.addWidget(self.thumb, 0, 0)
 
+        self.action_bar = QWidget(self.thumb_wrap)
+        self.action_bar.setStyleSheet("background: transparent;")
+        ab = QHBoxLayout(self.action_bar)
+        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setSpacing(6)
+        self.play_btn = self._action_button(
+            "play", self._play_tip(item), "thumbPlayBtn", 38, 18)
+        self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
+        ab.addWidget(self.play_btn)
+        self.multi_btn = self._action_button(
+            "plus", "Adicionar em outra tela do multiview (até 4 telas)", "thumbActionBtn", 32, 16)
+        self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
+        ab.addWidget(self.multi_btn)
+        self.later_btn: QPushButton | None = None
+        if show_later:
+            self.later_btn = self._action_button(
+                "check" if item.get("later") else "watch_later",
+                "Remover de Assistir mais tarde" if item.get("later") else "Salvar em Assistir mais tarde",
+                "thumbActionBtn", 32, 16,
+            )
+            self.later_btn.setCheckable(True)
+            self.later_btn.setChecked(bool(item.get("later")))
+            self.later_btn.clicked.connect(lambda _c=False: self.laterToggled.emit(self.item))
+            ab.addWidget(self.later_btn)
+        self.channel_btn: QPushButton | None = None
+        if show_channel_btn:
+            self.channel_btn = self._action_button(
+                "external", "Abrir a página do canal", "thumbActionBtn", 32, 16)
+            self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
+            ab.addWidget(self.channel_btn)
+        tg.addWidget(self.action_bar, 0, 0, Qt.AlignBottom | Qt.AlignRight)
+        self.action_bar.setVisible(False)
+        lay.addWidget(self.thumb_wrap)
+
+        # informações: avatar + título (até 2 linhas) + canal + metadados
         row = QHBoxLayout()
-        row.setSpacing(8)
-        avatar = AvatarWidget(32)
+        row.setSpacing(10)
+        avatar = AvatarWidget(34)
         avatar.set_avatar(item.get("avatar") or "", item.get("channel") or item.get("title") or "?", loader)
         row.addWidget(avatar, 0, Qt.AlignTop)
 
         col = QVBoxLayout()
-        col.setSpacing(1)
-        name_row = QHBoxLayout()
-        name_row.setSpacing(4)
-        name = ElidedLabel(item.get("channel") or item.get("channel_slug") or "")
-        name.setStyleSheet("font-weight: 700; font-size: 12px;")
-        name_row.addWidget(name, 1)
-        if item.get("verified"):
-            check = QLabel()
-            check.setPixmap(icon("check", "#ff7a1a", 12).pixmap(12, 12))
-            check.setToolTip("Canal verificado")
-            name_row.addWidget(check, 0)
-        col.addLayout(name_row)
-
+        col.setSpacing(2)
         title = QLabel(item.get("title") or "Sem título")
         title.setWordWrap(True)
         title.setTextFormat(Qt.PlainText)
-        title.setStyleSheet("color: #adadb8; font-size: 11px;")
-        title.setFixedHeight(30)
+        title.setStyleSheet("color: #efeff1; font-size: 12px; font-weight: 700; background: transparent;")
+        title.setFixedHeight(34)
         title.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         col.addWidget(title)
 
-        meta_parts = []
+        ch_line = QHBoxLayout()
+        ch_line.setSpacing(4)
+        ch_name = ElidedLabel(item.get("channel") or item.get("channel_slug") or "")
+        ch_name.setStyleSheet("color: #adadb8; font-size: 11px; font-weight: 600; background: transparent;")
+        ch_line.addWidget(ch_name, 1)
+        if item.get("verified"):
+            check = QLabel()
+            check.setPixmap(icon("check", "#ff7a1a", 11).pixmap(11, 11))
+            check.setStyleSheet("background: transparent;")
+            ch_line.addWidget(check, 0)
+        col.addLayout(ch_line)
+
+        meta_parts: list[str] = []
         if item.get("category"):
             meta_parts.append(str(item["category"]))
         if item.get("published"):
             meta_parts.append(str(item["published"]))
-        meta = QLabel(" · ".join(meta_parts))
-        meta.setObjectName("mutedSmall")
-        meta.setTextFormat(Qt.PlainText)
-        col.addWidget(meta)
+        if meta_parts:
+            meta = ElidedLabel(" · ".join(meta_parts))
+            meta.setStyleSheet("color: #7a7a85; font-size: 11px; background: transparent;")
+            col.addWidget(meta)
         row.addLayout(col, 1)
         lay.addLayout(row)
 
-        # ações
-        actions = QHBoxLayout()
-        actions.setSpacing(5)
-        self.play_btn = chip_button("Assistir", "play", tip=self._play_tip(item))
-        self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
-        actions.addWidget(self.play_btn)
-        self.multi_btn = chip_button("Multiview", "plus", tip="Adicionar em outra tela do multiview (até 4 telas)")
-        self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
-        actions.addWidget(self.multi_btn)
-        self.later_btn: QPushButton | None = None
-        if show_later:
-            self.later_btn = self._make_later_btn(item)
-            actions.addWidget(self.later_btn)
-        actions.addStretch(1)
-        if show_channel_btn:
-            self.channel_btn = chip_button("Canal", "", tip="Abrir a página do canal")
-            self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
-            actions.addWidget(self.channel_btn)
-        lay.addLayout(actions)
+        # garante que o hover do cartão funcione também sobre miniatura, textos e botões
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
+        self.installEventFilter(self)
 
         self.clicked.connect(lambda: self.playRequested.emit(self.item))
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() in (QEvent.Enter, QEvent.Leave, QEvent.HoverEnter, QEvent.HoverLeave,
+                            QEvent.MouseMove):
+            QTimer.singleShot(0, self._sync_hover)
+        return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _action_button(icon_name: str, tip: str, object_name: str, size: int, icon_size: int) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName(object_name)
+        btn.setFixedSize(size, size)
+        btn.setIcon(icon(icon_name, "#ffffff", icon_size))
+        btn.setIconSize(QSize(icon_size, icon_size))
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(tip)
+        btn.setFocusPolicy(Qt.NoFocus)
+        return btn
 
     @staticmethod
     def _play_tip(item: dict) -> str:
@@ -278,22 +324,38 @@ class LiveCard(ClickableFrame):
             return "Assistir ao vídeo na tela selecionada"
         return "Assistir ao VOD na tela selecionada"
 
-    def _make_later_btn(self, item: dict) -> QPushButton:
-        later = bool(item.get("later"))
-        btn = chip_button("Depois" if not later else "No Depois", "watch_later" if not later else "check",
-                          object_name="chipBtn", tip="Salvar em Assistir mais tarde" if not later else "Remover de Assistir mais tarde")
-        btn.setCheckable(True)
-        btn.setChecked(later)
-        btn.clicked.connect(lambda _c=False: self.laterToggled.emit(self.item))
-        return btn
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self._hover = True
+        self.action_bar.setVisible(True)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        QTimer.singleShot(0, self._sync_hover)
+
+    def _sync_hover(self) -> None:
+        inside = self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+        self._hover = inside
+        self.action_bar.setVisible(inside)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        w = max(140, self.width() - 16)
+        th = max(120, min(280, int(round(w * 9 / 16))))
+        if th != self._thumb_h:
+            self._thumb_h = th
+            self.thumb.setFixedHeight(th)
+            self.setFixedHeight(8 + th + 8 + self.BODY_HEIGHT + 8)
 
     def set_later(self, later: bool) -> None:
         if self.later_btn is None:
             return
-        self.later_btn.setChecked(bool(later))
-        self.later_btn.setText(" Depois" if not later else " No Depois")
-        self.later_btn.setIcon(icon("watch_later" if not later else "check", "#efeff1", 13))
-        self.later_btn.setToolTip("Salvar em Assistir mais tarde" if not later else "Remover de Assistir mais tarde")
+        later = bool(later)
+        self.later_btn.blockSignals(True)
+        self.later_btn.setChecked(later)
+        self.later_btn.blockSignals(False)
+        self.later_btn.setIcon(icon("check" if later else "watch_later", "#ffffff", 16))
+        self.later_btn.setToolTip("Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +376,6 @@ class VideoRow(ClickableFrame):
         self.item = item
         self.setObjectName("vodRow")
         self.setFixedHeight(100)
-        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(9, 8, 9, 8)
         lay.setSpacing(11)
@@ -494,8 +555,8 @@ class CardGrid(QWidget):
     laterToggled = Signal(dict)
 
     def __init__(self, loader, parent: QWidget | None = None, *, show_channel_btn: bool = True,
-                 show_later: bool = False, later_mode: bool = False, min_col_width: int = 280,
-                 max_cols: int = 5) -> None:
+                 show_later: bool = False, later_mode: bool = False, min_col_width: int = 250,
+                 max_cols: int = 4) -> None:
         super().__init__(parent)
         self.loader = loader
         self.show_channel_btn = show_channel_btn
@@ -520,9 +581,9 @@ class CardGrid(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.host = QWidget()
         self.grid = QGridLayout(self.host)
-        self.grid.setContentsMargins(0, 4, 6, 14)
-        self.grid.setHorizontalSpacing(12)
-        self.grid.setVerticalSpacing(12)
+        self.grid.setContentsMargins(0, 6, 8, 18)
+        self.grid.setHorizontalSpacing(16)
+        self.grid.setVerticalSpacing(18)
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.scroll.setWidget(self.host)
         lay.addWidget(self.scroll, 1)
@@ -711,8 +772,7 @@ class ShortCard(ClickableFrame):
         super().__init__(parent)
         self.item = item
         self.setObjectName("shortCard")
-        self.setFixedSize(172, 304)
-        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
+        self.setFixedSize(160, 284)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(0)
@@ -735,7 +795,7 @@ class ShortsShelf(QWidget):
         self.loader = loader
         self._cards: list[ShortCard] = []
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setFixedHeight(350)
+        self.setFixedHeight(326)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 6, 0, 2)
         root.setSpacing(7)
@@ -776,7 +836,7 @@ class ShortsShelf(QWidget):
         root.addLayout(head)
 
         self.scroll = HorizontalScroll(spacing=12)
-        self.scroll.setFixedHeight(310)
+        self.scroll.setFixedHeight(290)
         root.addWidget(self.scroll)
         bar = self.scroll.horizontalScrollBar()
         bar.valueChanged.connect(self._update_arrows)

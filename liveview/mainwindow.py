@@ -294,6 +294,12 @@ class MainWindow(QMainWindow):
         ws.authInvalid.connect(self._on_auth_invalid)
         ws.toastRequested.connect(self.show_toast)
         ws.followedChanged.connect(lambda pid=platform: self._load_followed(pid, force=True))
+        if platform == "youtube":
+            try:
+                ws.subscriptionChanged.connect(self.player.page.on_external_subscription)
+                self.player.page.subscriptionChanged.connect(ws._on_external_subscription)
+            except Exception:  # noqa: BLE001
+                pass
         self.workspaces[platform] = ws
         self.browse_stack.addWidget(ws)
         return ws
@@ -405,6 +411,7 @@ class MainWindow(QMainWindow):
         ws = self.workspaces.get(request.platform)
         if ws is not None:
             ws.on_player_stream(request, plan)
+            self.player.page.refresh_top()
 
     def _on_playback_ended(self, idx: int) -> None:
         self._refresh_sidebar_active()
