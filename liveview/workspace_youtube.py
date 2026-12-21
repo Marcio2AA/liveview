@@ -26,7 +26,8 @@ from PySide6.QtWidgets import (
 
 from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, chip_button, page_header
 from .icons import icon
-from .platforms.youtube import ACCENT, YouTubeAdapter
+from .platforms.youtube import YouTubeAdapter
+from .rating import RatingControl
 from .util import ellipsis
 from .widgets import AvatarWidget, ElidedLabel, HorizontalScroll, make_scroll
 from .workers import run_async
@@ -942,24 +943,12 @@ class YouTubeWorkspace(PlatformWorkspace):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.like_btn = QPushButton("Gostar")
-        self.like_btn.setObjectName("likeBtn")
-        self.like_btn.setCheckable(True)
-        self.like_btn.setIcon(icon("thumb_up", "#efeff1", 16))
-        self.like_btn.setIconSize(QSize(16, 16))
-        self.like_btn.setCursor(Qt.PointingHandCursor)
-        self.like_btn.setToolTip("Curtir este vídeo (requer login)")
-        self.like_btn.clicked.connect(self._on_like_clicked)
-        actions.addWidget(self.like_btn)
-        self.dislike_btn = QPushButton("Não gostei")
-        self.dislike_btn.setObjectName("likeBtn")
-        self.dislike_btn.setCheckable(True)
-        self.dislike_btn.setIcon(icon("thumb_down", "#efeff1", 16))
-        self.dislike_btn.setIconSize(QSize(16, 16))
-        self.dislike_btn.setCursor(Qt.PointingHandCursor)
-        self.dislike_btn.setToolTip("Não gostei deste vídeo (requer login)")
-        self.dislike_btn.clicked.connect(self._on_dislike_clicked)
-        actions.addWidget(self.dislike_btn)
+        self.rating = RatingControl(variant="surface")
+        self.rating.likeRequested.connect(self._on_like_clicked)
+        self.rating.dislikeRequested.connect(self._on_dislike_clicked)
+        self.like_btn = self.rating.like_btn
+        self.dislike_btn = self.rating.dislike_btn
+        actions.addWidget(self.rating)
         self.later_btn = chip_button("Assistir mais tarde", "watch_later", tip="Salvar/remover de Assistir mais tarde")
         self.later_btn.setCheckable(True)
         self.later_btn.setFixedHeight(34)
@@ -1071,21 +1060,10 @@ class YouTubeWorkspace(PlatformWorkspace):
         info = self._video_info or {}
         status = str(info.get("like_status") or "INDIFFERENT")
         count = str(info.get("like_count") or "").strip()
-        liked = status == "LIKE"
-        disliked = status == "DISLIKE"
-        for btn, active in ((self.like_btn, liked), (self.dislike_btn, disliked)):
-            btn.blockSignals(True)
-            btn.setChecked(active)
-            btn.blockSignals(False)
-        self.like_btn.setIcon(icon("thumb_up", ACCENT if liked else "#efeff1", 16))
-        self.dislike_btn.setIcon(icon("thumb_down", ACCENT if disliked else "#efeff1", 16))
-        label = "Gostei" if liked else "Gostar"
-        if count:
-            label += f"  {count}"
-        self.like_btn.setText(label)
-        can_rate = bool(self.video_id_is_loaded())
-        self.like_btn.setEnabled(bool(info) and not self._rating_busy)
-        self.dislike_btn.setEnabled(bool(info) and not self._rating_busy)
+        self.rating.set_state(
+            status == "LIKE", status == "DISLIKE", count,
+            busy=(not info) or self._rating_busy,
+        )
         self.vid_channel_btn.setEnabled(bool(info.get("channel_id") or info.get("channel_ref")))
         self.later_btn.setEnabled(bool(self._video_id))
         self._refresh_later_button_on_video_page()

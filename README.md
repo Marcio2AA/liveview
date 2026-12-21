@@ -300,7 +300,9 @@ liveview/
 
 - **Chat limpo e curtidas no player (0.8.3):** removidos os selos/etiquetas (SUB, MOD, MEMBRO,
   VOCÊ etc.) exibidos antes do nick do remetente nas três plataformas; no player do YouTube,
-  botões de texto **Gostar** e **Não gostei** aparecem dentro do vídeo/live ao passar o mouse.
+  um controle segmentado **Gostar | Não gostei** aparece dentro do vídeo/live ao passar o mouse
+  (like com ícone + contagem ou “Gostar/Gostei”, não gostar só com ícone e tooltip, estado ativo
+  em laranja, foco de teclado e estados de hover/ocupado), usando o mesmo componente da página do vídeo.
 - **Emotes externos e animados (0.8.2):** provedores 7TV, BetterTTV e FrankerFaceZ (globais e
   por canal) para Twitch e Kick, reconhecimento por código no texto (inclusive códigos com
   pontuação como `:tf:`), seletor com abas 7TV/BTTV/FFZ + paginação e animação de GIF/WebP/APNG

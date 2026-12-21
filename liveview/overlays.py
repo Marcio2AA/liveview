@@ -9,11 +9,10 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
-    QPushButton,
     QWidget,
 )
 
-from .icons import icon
+from .rating import RatingControl
 from .workers import run_async
 
 
@@ -174,7 +173,7 @@ class AdBlockBadgeManager(QObject):
 
 
 class YouTubeLikeOverlay(QWidget):
-    """Botões de texto “Gostar”/“Não gostei” flutuando dentro do vídeo do YouTube."""
+    """Controle flutuante “Gostar | Não gostei” exibido ao passar o mouse sobre o vídeo do YouTube."""
 
     likeRequested = Signal()
     dislikeRequested = Signal()
@@ -188,52 +187,18 @@ class YouTubeLikeOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setStyleSheet(
-            "QPushButton { background-color: rgba(16, 16, 20, 205); color: #efeff1;"
-            " border: 1px solid rgba(255, 255, 255, 45); border-radius: 15px;"
-            " padding: 5px 11px; font-size: 12px; font-weight: 700; }"
-            "QPushButton:hover { background-color: rgba(42, 42, 50, 235);"
-            " border-color: rgba(255, 255, 255, 90); }"
-            "QPushButton:checked { color: #ff6b81; border-color: #ff0033;"
-            " background-color: rgba(255, 0, 51, 55); }"
-            "QPushButton:disabled { color: #8f8f99; }"
-        )
+        self.rating = RatingControl(self, variant="overlay", focusable=False)
+        self.like_btn = self.rating.like_btn
+        self.dislike_btn = self.rating.dislike_btn
+        self.rating.likeRequested.connect(self.likeRequested.emit)
+        self.rating.dislikeRequested.connect(self.dislikeRequested.emit)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        self.like_btn = QPushButton("Gostar")
-        self.like_btn.setCheckable(True)
-        self.like_btn.setFocusPolicy(Qt.NoFocus)
-        self.like_btn.setCursor(Qt.PointingHandCursor)
-        self.like_btn.setIcon(icon("thumb_up", "#efeff1", 14))
-        self.like_btn.clicked.connect(self.likeRequested.emit)
-        lay.addWidget(self.like_btn)
-        self.dislike_btn = QPushButton("Não gostei")
-        self.dislike_btn.setCheckable(True)
-        self.dislike_btn.setFocusPolicy(Qt.NoFocus)
-        self.dislike_btn.setCursor(Qt.PointingHandCursor)
-        self.dislike_btn.setIcon(icon("thumb_down", "#efeff1", 14))
-        self.dislike_btn.clicked.connect(self.dislikeRequested.emit)
-        lay.addWidget(self.dislike_btn)
+        lay.setSpacing(0)
+        lay.addWidget(self.rating)
 
     def set_state(self, liked: bool, disliked: bool, count: str = "", *, busy: bool = False) -> None:
-        self.like_btn.blockSignals(True)
-        self.dislike_btn.blockSignals(True)
-        try:
-            self.like_btn.setChecked(bool(liked))
-            self.dislike_btn.setChecked(bool(disliked))
-        finally:
-            self.like_btn.blockSignals(False)
-            self.dislike_btn.blockSignals(False)
-        self.like_btn.setIcon(icon("thumb_up", "#ff6b81" if liked else "#efeff1", 14))
-        self.dislike_btn.setIcon(icon("thumb_down", "#ff6b81" if disliked else "#efeff1", 14))
-        label = "Gostei" if liked else "Gostar"
-        count = str(count or "").strip()
-        if count:
-            label += f"  {count}"
-        self.like_btn.setText(label)
-        self.like_btn.setEnabled(not busy)
-        self.dislike_btn.setEnabled(not busy)
+        self.rating.set_state(liked, disliked, count, busy=busy)
         self.adjustSize()
 
 

@@ -668,23 +668,6 @@ QPushButton#dangerChipBtn {{
 QPushButton#dangerChipBtn:hover {{
     background: #3a1c20;
 }}
-QPushButton#likeBtn {{
-    background: #26262c;
-    border: 1px solid #2f2f35;
-    border-radius: 17px;
-    color: #efeff1;
-    font-size: 12px;
-    font-weight: 700;
-    padding: 7px 14px;
-}}
-QPushButton#likeBtn:hover {{
-    background: #303038;
-}}
-QPushButton#likeBtn:checked {{
-    background: #16324a;
-    border-color: #3ea6ff;
-    color: #8fcaff;
-}}
 #sectionHeader {{
     font-size: 15px;
     font-weight: 800;
