@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.liveview.LiveView</id>
+  <name>LiveView</name>
+  <summary>Lives, vídeos e chats da Kick, Twitch e YouTube em um só player</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>LiveView reúne Kick, Twitch e YouTube em um único aplicativo desktop para Linux:</p>
+    <ul>
+      <li>Player central com multiview de até 4 telas misturando as três plataformas;</li>
+      <li>Chat ao vivo de cada tela e comentários de vídeos do YouTube;</li>
+      <li>Início do YouTube com assuntos personalizados e Shorts;</li>
+      <li>Bloqueio interno de anúncios nas lives da Twitch;</li>
+      <li>Login pelos cookies do navegador do sistema e escolha de canal do YouTube.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">liveview.desktop</launchable>
+  <provides>
+    <binary>liveview</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+    <category>Network</category>
+    <category>Chat</category>
+  </categories>
+  <url type="homepage">https://github.com/Marcio2AA/liveview</url>
+  <developer id="com.liveview">
+    <name>LiveView contributors</name>
+  </developer>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-info">moderate</content_attribute>
+  </content_rating>
+</component>

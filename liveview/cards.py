@@ -1,0 +1,855 @@
+"""Cartões e linhas reutilizáveis (Kick, Twitch, YouTube): lives, vídeos/VODs, canais e busca.
+
+Os widgets são “burros”: recebem um dicionário `item` normalizado e emitem sinais
+com esse mesmo dicionário. Campos usados (todos opcionais exceto kind/title):
+    kind: "live" | "vod" | "video"
+    platform, id, title, channel, channel_slug, avatar, thumbnail,
+    live (bool), viewers (int|None), category, verified (bool),
+    duration (s), duration_text, published, description, later (bool), extra (dict)
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .icons import icon
+from .util import ellipsis, format_count, format_duration
+from .widgets import AvatarWidget, ClickableFrame, CoverLabel, ElidedLabel, HorizontalScroll, set_title_tooltip
+
+PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0033"}
+PLATFORM_NAMES = {"kick": "KICK", "twitch": "TWITCH", "youtube": "YOUTUBE"}
+
+
+class AsyncCover(CoverLabel):
+    """CoverLabel com carregamento assíncrono de uma URL."""
+
+    def __init__(self, parent: QWidget | None = None, radius: int = 10) -> None:
+        super().__init__(parent, radius=radius)
+        self._url = ""
+        self._loader = None
+        self._connected = False
+
+    def set_source(self, url: str | None, loader, initial: str = "") -> None:
+        self._url = (url or "").strip()
+        self.set_initial(initial)
+        if loader is not None and not self._connected:
+            loader.loaded.connect(self._on_loaded)
+            self._connected = True
+        self._loader = loader
+        img = None
+        if loader is not None and self._url:
+            img = loader.get(self._url)
+        self.set_image(img)
+
+    def _on_loaded(self, url: str, image: QImage) -> None:
+        if url and url == self._url:
+            self.set_image(image)
+
+
+class ThumbView(AsyncCover):
+    """Miniatura 16:9 com selos desenhados (AO VIVO, duração, categoria, espectadores)."""
+
+    def __init__(self, parent: QWidget | None = None, radius: int = 9) -> None:
+        super().__init__(parent, radius=radius)
+        self._live_text = ""
+        self._duration_text = ""
+        self._category_text = ""
+        self._category_right = False
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_badges(self, *, live_text: str = "", duration_text: str = "", category_text: str = "",
+                   category_right: bool = False) -> None:
+        self._live_text = live_text or ""
+        self._duration_text = duration_text or ""
+        self._category_text = category_text or ""
+        self._category_right = bool(category_right)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not (self._live_text or self._duration_text or self._category_text):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        pad_x, pill_h = 6, 18
+
+        def draw_pill(text: str, x: float, y: float, bg: QColor, fg: str) -> None:
+            tw = fm.horizontalAdvance(text)
+            rect = QRectF(x, y, tw + pad_x * 2, pill_h)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(rect, 4, 4)
+            painter.setPen(QColor(fg))
+            painter.drawText(rect, Qt.AlignCenter, text)
+
+        if self._live_text:
+            draw_pill(self._live_text, 6, 6, QColor("#eb0400"), "#ffffff")
+        if self._duration_text:
+            tw = fm.horizontalAdvance(self._duration_text)
+            draw_pill(self._duration_text, w - tw - pad_x * 2 - 6, h - pill_h - 6, QColor(0, 0, 0, 200), "#ffffff")
+        if self._category_text:
+            shown = ellipsis(self._category_text, 20)
+            tw = fm.horizontalAdvance(shown)
+            x = 6 if not self._category_right else w - tw - pad_x * 2 - 6
+            draw_pill(shown, x, h - pill_h - 6, QColor(15, 18, 24, 215), "#efeff1")
+        painter.end()
+
+
+def chip_button(text: str, icon_name: str = "", *, object_name: str = "chipBtn", tip: str = "") -> QPushButton:
+    btn = QPushButton(f" {text}" if text else "")
+    btn.setObjectName(object_name)
+    if icon_name:
+        btn.setIcon(icon(icon_name, "#efeff1", 13))
+        btn.setIconSize(QSize(13, 13))
+    btn.setCursor(Qt.PointingHandCursor)
+    if tip:
+        btn.setToolTip(tip)
+    btn.setFixedHeight(26)
+    return btn
+
+
+def _platform_chip(item: dict) -> QLabel:
+    platform = str(item.get("platform") or "")
+    lbl = QLabel(PLATFORM_NAMES.get(platform, platform.upper()))
+    lbl.setStyleSheet(
+        f"font-size: 9px; font-weight: 800; color: {PLATFORM_COLORS.get(platform, '#9aa4b2')};"
+    )
+    return lbl
+
+
+def _item_tooltip(item: dict) -> tuple[str, str]:
+    """(título, subtítulo) exibidos no tooltip ao passar o mouse sobre uma live/vídeo."""
+    title = str(item.get("title") or item.get("channel") or "Sem título").strip()
+    if item.get("short"):
+        bits = ["Shorts"]
+        views = str(item.get("category") or item.get("views_text") or "").strip()
+        if views:
+            bits.append(views)
+        return title, " · ".join(bits)
+    bits: list[str] = []
+    channel = str(item.get("channel") or "").strip()
+    if channel:
+        bits.append(channel)
+    is_live = bool(item.get("live") or item.get("kind") == "live")
+    if is_live:
+        bits.append("AO VIVO")
+        viewers = item.get("viewers")
+        if isinstance(viewers, (int, float)) and viewers > 0:
+            bits.append(f"{format_count(viewers)} assistindo")
+    category = str(item.get("category") or "").strip()
+    if category:
+        bits.append(category)
+    if not is_live:
+        dur = item.get("duration_text") or (format_duration(item.get("duration")) if item.get("duration") else "")
+        if dur:
+            bits.append(str(dur))
+    published = str(item.get("published") or "").strip()
+    if published:
+        bits.append(published)
+    return title, " · ".join(bits)
+
+
+# ---------------------------------------------------------------------------
+# Cartão de live/vídeo (grade)
+# ---------------------------------------------------------------------------
+
+class LiveCard(ClickableFrame):
+    playRequested = Signal(dict)
+    multiRequested = Signal(dict)
+    channelRequested = Signal(dict)
+    laterToggled = Signal(dict)
+
+    def __init__(self, item: dict, loader, parent: QWidget | None = None,
+                 *, show_channel_btn: bool = True, show_later: bool = False) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("card")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(282)
+        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 9)
+        lay.setSpacing(7)
+
+        self.thumb = ThumbView(radius=8)
+        self.thumb.setFixedHeight(146)
+        self.thumb.set_source(item.get("thumbnail") or "", loader, (item.get("channel") or "?")[:1])
+        live = bool(item.get("live") or item.get("kind") == "live")
+        dur_txt = item.get("duration_text") or (format_duration(item.get("duration")) if item.get("duration") else "")
+        live_txt = ""
+        if live:
+            live_txt = "● AO VIVO"
+            if item.get("viewers") is not None:
+                live_txt += f" · {format_count(item.get('viewers'))}"
+        self.thumb.set_badges(
+            live_text=live_txt,
+            duration_text="" if live else dur_txt,
+            category_text=item.get("category") or "",
+        )
+        lay.addWidget(self.thumb)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        avatar = AvatarWidget(32)
+        avatar.set_avatar(item.get("avatar") or "", item.get("channel") or item.get("title") or "?", loader)
+        row.addWidget(avatar, 0, Qt.AlignTop)
+
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(4)
+        name = ElidedLabel(item.get("channel") or item.get("channel_slug") or "")
+        name.setStyleSheet("font-weight: 700; font-size: 12px;")
+        name_row.addWidget(name, 1)
+        if item.get("verified"):
+            check = QLabel()
+            check.setPixmap(icon("check", "#ff7a1a", 12).pixmap(12, 12))
+            check.setToolTip("Canal verificado")
+            name_row.addWidget(check, 0)
+        col.addLayout(name_row)
+
+        title = QLabel(item.get("title") or "Sem título")
+        title.setWordWrap(True)
+        title.setTextFormat(Qt.PlainText)
+        title.setStyleSheet("color: #adadb8; font-size: 11px;")
+        title.setFixedHeight(30)
+        title.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        col.addWidget(title)
+
+        meta_parts = []
+        if item.get("category"):
+            meta_parts.append(str(item["category"]))
+        if item.get("published"):
+            meta_parts.append(str(item["published"]))
+        meta = QLabel(" · ".join(meta_parts))
+        meta.setObjectName("mutedSmall")
+        meta.setTextFormat(Qt.PlainText)
+        col.addWidget(meta)
+        row.addLayout(col, 1)
+        lay.addLayout(row)
+
+        # ações
+        actions = QHBoxLayout()
+        actions.setSpacing(5)
+        self.play_btn = chip_button("Assistir", "play", tip=self._play_tip(item))
+        self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
+        actions.addWidget(self.play_btn)
+        self.multi_btn = chip_button("Multiview", "plus", tip="Adicionar em outra tela do multiview (até 4 telas)")
+        self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
+        actions.addWidget(self.multi_btn)
+        self.later_btn: QPushButton | None = None
+        if show_later:
+            self.later_btn = self._make_later_btn(item)
+            actions.addWidget(self.later_btn)
+        actions.addStretch(1)
+        if show_channel_btn:
+            self.channel_btn = chip_button("Canal", "", tip="Abrir a página do canal")
+            self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
+            actions.addWidget(self.channel_btn)
+        lay.addLayout(actions)
+
+        self.clicked.connect(lambda: self.playRequested.emit(self.item))
+
+    @staticmethod
+    def _play_tip(item: dict) -> str:
+        kind = item.get("kind")
+        if kind == "live":
+            return "Assistir ao vivo na tela selecionada"
+        if kind == "video":
+            return "Assistir ao vídeo na tela selecionada"
+        return "Assistir ao VOD na tela selecionada"
+
+    def _make_later_btn(self, item: dict) -> QPushButton:
+        later = bool(item.get("later"))
+        btn = chip_button("Depois" if not later else "No Depois", "watch_later" if not later else "check",
+                          object_name="chipBtn", tip="Salvar em Assistir mais tarde" if not later else "Remover de Assistir mais tarde")
+        btn.setCheckable(True)
+        btn.setChecked(later)
+        btn.clicked.connect(lambda _c=False: self.laterToggled.emit(self.item))
+        return btn
+
+    def set_later(self, later: bool) -> None:
+        if self.later_btn is None:
+            return
+        self.later_btn.setChecked(bool(later))
+        self.later_btn.setText(" Depois" if not later else " No Depois")
+        self.later_btn.setIcon(icon("watch_later" if not later else "check", "#efeff1", 13))
+        self.later_btn.setToolTip("Salvar em Assistir mais tarde" if not later else "Remover de Assistir mais tarde")
+
+
+# ---------------------------------------------------------------------------
+# Linha de vídeo / VOD
+# ---------------------------------------------------------------------------
+
+class VideoRow(ClickableFrame):
+    playRequested = Signal(dict)
+    multiRequested = Signal(dict)
+    channelRequested = Signal(dict)
+    laterToggled = Signal(dict)
+    removeRequested = Signal(dict)
+
+    def __init__(self, item: dict, loader, parent: QWidget | None = None,
+                 *, show_channel_btn: bool = False, show_later: bool = False,
+                 show_remove: bool = False) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("vodRow")
+        self.setFixedHeight(100)
+        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(9, 8, 9, 8)
+        lay.setSpacing(11)
+
+        thumb = ThumbView(radius=7)
+        thumb.setFixedSize(148, 83)
+        thumb.set_source(item.get("thumbnail") or "", loader, "VOD")
+        live = bool(item.get("live") or item.get("kind") == "live")
+        dur_txt = item.get("duration_text") or (format_duration(item.get("duration")) if item.get("duration") else "")
+        thumb.set_badges(
+            live_text=("● AO VIVO" + (f" · {format_count(item.get('viewers'))}" if item.get("viewers") is not None else "")) if live else "",
+            duration_text="" if live else dur_txt,
+        )
+        lay.addWidget(thumb)
+
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        title = QLabel(item.get("title") or "Sem título")
+        title.setWordWrap(True)
+        title.setTextFormat(Qt.PlainText)
+        title.setStyleSheet("font-weight: 700; font-size: 13px;")
+        title.setFixedHeight(36)
+        title.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        col.addWidget(title)
+
+        meta_parts = []
+        if item.get("channel"):
+            meta_parts.append(str(item["channel"]))
+        if item.get("published"):
+            meta_parts.append(str(item["published"]))
+        if item.get("viewers") is not None and not live:
+            meta_parts.append(f"{format_count(item['viewers'])} visualizações")
+        elif item.get("viewers") is not None and live:
+            meta_parts.append(f"{format_count(item['viewers'])} assistindo")
+        if item.get("duration") and not live and not item.get("duration_text"):
+            meta_parts.append(format_duration(item["duration"]))
+        if item.get("category"):
+            meta_parts.append(str(item["category"]))
+        meta = QLabel(" · ".join(meta_parts))
+        meta.setObjectName("mutedSmall")
+        meta.setTextFormat(Qt.PlainText)
+        col.addWidget(meta)
+        desc = item.get("description") or ""
+        if desc:
+            d = ElidedLabel(str(desc).replace("\n", " "))
+            d.setObjectName("mutedSmall")
+            col.addWidget(d)
+        col.addStretch(1)
+        lay.addLayout(col, 1)
+
+        btns = QVBoxLayout()
+        btns.setSpacing(3)
+        row1 = QHBoxLayout()
+        row1.setSpacing(4)
+        play_btn = chip_button("Assistir", "play", tip="Assistir na tela selecionada")
+        play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
+        row1.addWidget(play_btn)
+        multi_btn = chip_button("", "plus", tip="Adicionar em outra tela do multiview")
+        multi_btn.setFixedWidth(28)
+        multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
+        row1.addWidget(multi_btn)
+        btns.addLayout(row1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(4)
+        if show_later:
+            later = bool(item.get("later"))
+            self.later_btn = chip_button("No Depois" if later else "Depois", "check" if later else "watch_later",
+                                         tip="Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
+            self.later_btn.clicked.connect(lambda: self.laterToggled.emit(self.item))
+            row2.addWidget(self.later_btn)
+        else:
+            self.later_btn = None
+        if show_remove:
+            rm = chip_button("Remover", "close", object_name="dangerChipBtn", tip="Remover deste item")
+            rm.clicked.connect(lambda: self.removeRequested.emit(self.item))
+            row2.addWidget(rm)
+        if show_channel_btn:
+            ch = chip_button("Canal", "", tip="Abrir a página do canal")
+            ch.clicked.connect(lambda: self.channelRequested.emit(self.item))
+            row2.addWidget(ch)
+        if row2.count():
+            btns.addLayout(row2)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        self.clicked.connect(lambda: self.playRequested.emit(self.item))
+
+    def set_later(self, later: bool) -> None:
+        if self.later_btn is None:
+            return
+        self.later_btn.setText(" No Depois" if later else " Depois")
+        self.later_btn.setIcon(icon("check" if later else "watch_later", "#efeff1", 13))
+
+
+# ---------------------------------------------------------------------------
+# Linha de canal (busca / seguindo / inscrições)
+# ---------------------------------------------------------------------------
+
+class ChannelRow(ClickableFrame):
+    openRequested = Signal(dict)
+    playRequested = Signal(dict)
+    multiRequested = Signal(dict)
+
+    def __init__(self, item: dict, loader, parent: QWidget | None = None,
+                 *, show_play: bool = True, show_multi: bool = True) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("searchRow")
+        self.setFixedHeight(72)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 9, 12, 9)
+        lay.setSpacing(11)
+
+        avatar = AvatarWidget(46)
+        avatar.set_avatar(item.get("avatar") or "", item.get("channel") or item.get("channel_slug") or "?", loader)
+        lay.addWidget(avatar)
+
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        if item.get("platform"):
+            name_row.addWidget(_platform_chip(item))
+        name = ElidedLabel(item.get("channel") or item.get("channel_slug") or "")
+        name.setStyleSheet("font-weight: 700; font-size: 14px;")
+        name.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        name_row.addWidget(name)
+        if item.get("verified"):
+            check = QLabel()
+            check.setPixmap(icon("check", "#ff7a1a", 14).pixmap(14, 14))
+            check.setToolTip("Canal verificado")
+            name_row.addWidget(check)
+        if item.get("live"):
+            pill = QLabel("● AO VIVO")
+            pill.setObjectName("livePill")
+            name_row.addWidget(pill)
+        name_row.addStretch(1)
+        col.addLayout(name_row)
+
+        meta_parts = []
+        if item.get("viewers") is not None and item.get("live"):
+            meta_parts.append(f"{format_count(item['viewers'])} assistindo")
+        if item.get("title"):
+            meta_parts.append(str(item["title"]))
+        if item.get("category"):
+            meta_parts.append(str(item["category"]))
+        if not meta_parts and item.get("subtitle"):
+            meta_parts.append(str(item["subtitle"]))
+        meta = ElidedLabel(" · ".join(meta_parts) or (item.get("subtitle") or ""))
+        meta.setObjectName("muted")
+        col.addWidget(meta)
+        lay.addLayout(col, 1)
+
+        if show_play and item.get("live"):
+            play_btn = chip_button("Assistir", "play", tip="Assistir ao vivo na tela selecionada")
+            play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
+            lay.addWidget(play_btn)
+        if show_multi and item.get("live"):
+            multi_btn = chip_button("Multiview", "plus", tip="Adicionar em outra tela do multiview")
+            multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
+            lay.addWidget(multi_btn)
+        open_lbl = QLabel("Abrir canal →")
+        open_lbl.setStyleSheet("color: #ff7a1a; font-weight: 700; font-size: 12px;")
+        lay.addWidget(open_lbl)
+        self.clicked.connect(lambda: self.openRequested.emit(self.item))
+
+
+# ---------------------------------------------------------------------------
+# Grade responsiva de cartões com rolagem
+# ---------------------------------------------------------------------------
+
+class CardGrid(QWidget):
+    """Grade responsiva de `LiveCard` dentro de uma área de rolagem."""
+
+    playRequested = Signal(dict)
+    multiRequested = Signal(dict)
+    channelRequested = Signal(dict)
+    laterToggled = Signal(dict)
+
+    def __init__(self, loader, parent: QWidget | None = None, *, show_channel_btn: bool = True,
+                 show_later: bool = False, later_mode: bool = False, min_col_width: int = 280,
+                 max_cols: int = 5) -> None:
+        super().__init__(parent)
+        self.loader = loader
+        self.show_channel_btn = show_channel_btn
+        self.show_later = show_later
+        self.later_mode = later_mode
+        self.min_col_width = min_col_width
+        self.max_cols = max_cols
+        self._cards: list[LiveCard] = []
+        self._items: list[dict] = []
+        self._cols = 0
+        self._empty_text = "Nada encontrado."
+        self._empty_label: QLabel | None = None
+        self._suppress_later = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.host = QWidget()
+        self.grid = QGridLayout(self.host)
+        self.grid.setContentsMargins(0, 4, 6, 14)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(12)
+        self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.scroll.setWidget(self.host)
+        lay.addWidget(self.scroll, 1)
+
+    def set_items(self, items: list[dict], *, empty_text: str = "Nada encontrado.") -> None:
+        self._items = list(items or [])
+        self._empty_text = empty_text
+        self._rebuild()
+
+    def items(self) -> list[dict]:
+        return list(self._items)
+
+    def _clear(self) -> None:
+        for card in self._cards:
+            self.grid.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+        self._cards = []
+        if self._empty_label is not None:
+            self.grid.removeWidget(self._empty_label)
+            self._empty_label.setParent(None)
+            self._empty_label.deleteLater()
+            self._empty_label = None
+
+    def _rebuild(self) -> None:
+        self._clear()
+        if not self._items:
+            self._cols = 0
+            self._empty_label = QLabel(self._empty_text)
+            self._empty_label.setObjectName("muted")
+            self._empty_label.setWordWrap(True)
+            self._empty_label.setStyleSheet("padding: 28px 8px;")
+            self.grid.addWidget(self._empty_label, 0, 0)
+            return
+        for item in self._items:
+            card = LiveCard(item, self.loader, show_channel_btn=self.show_channel_btn, show_later=self.show_later)
+            card.playRequested.connect(self.playRequested.emit)
+            card.multiRequested.connect(self.multiRequested.emit)
+            card.channelRequested.connect(self.channelRequested.emit)
+            card.laterToggled.connect(self._on_later_clicked)
+            self._cards.append(card)
+        self._relayout(force=True)
+
+    def _on_later_clicked(self, item: dict) -> None:
+        # atualiza o estado visual do cartão imediatamente (o workspace confirma/recarrega)
+        item["later"] = not bool(item.get("later"))
+        for card in self._cards:
+            if card.item is item or card.item.get("id") == item.get("id"):
+                card.set_later(bool(card.item.get("later")))
+        self.laterToggled.emit(item)
+
+    def set_later_for(self, video_id: str, later: bool) -> None:
+        for card in self._cards:
+            if str(card.item.get("id") or "") == str(video_id):
+                card.item["later"] = bool(later)
+                card.set_later(bool(later))
+
+    def _cols_for_width(self) -> int:
+        w = max(300, self.scroll.viewport().width() - 10)
+        return max(1, min(self.max_cols, w // self.min_col_width))
+
+    def _relayout(self, force: bool = False) -> None:
+        if not self._cards:
+            return
+        cols = self._cols_for_width()
+        if not force and cols == self._cols:
+            return
+        self._cols = cols
+        for c in range(self.max_cols + 1):
+            self.grid.setColumnStretch(c, 0)
+        for card in self._cards:
+            self.grid.removeWidget(card)
+        for i, card in enumerate(self._cards):
+            r, c = divmod(i, cols)
+            self.grid.addWidget(card, r, c, Qt.AlignTop)
+        for c in range(cols):
+            self.grid.setColumnStretch(c, 1)
+        self.grid.setRowStretch((len(self._cards) + cols - 1) // cols + 1, 1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._cards:
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(0, self._relayout)
+
+
+# ---------------------------------------------------------------------------
+# Shorts (cartões verticais 9:16 + prateleira horizontal)
+# ---------------------------------------------------------------------------
+
+def _wrap_title_lines(fm, text: str, width: float, max_lines: int = 2) -> list[str]:
+    text = " ".join(str(text or "").split())
+    if not text:
+        return []
+    if fm.horizontalAdvance(text) <= width:
+        return [text]
+    words = text.split(" ")
+    lines: list[str] = []
+    cur = ""
+    i = 0
+    while i < len(words) and len(lines) < max_lines:
+        w = words[i]
+        cand = w if not cur else f"{cur} {w}"
+        if fm.horizontalAdvance(cand) <= width:
+            cur = cand
+            i += 1
+        elif cur:
+            lines.append(cur)
+            cur = ""
+        else:
+            lines.append(fm.elidedText(w, Qt.ElideRight, int(width)))
+            i += 1
+            break
+    if cur:
+        if len(lines) < max_lines:
+            lines.append(cur)
+        else:
+            lines[-1] = fm.elidedText(lines[-1] + " " + cur, Qt.ElideRight, int(width))
+    if i < len(words) and lines:
+        tail = " ".join(words[i:])
+        lines[-1] = fm.elidedText(lines[-1] + " " + tail, Qt.ElideRight, int(width))
+    return lines[:max_lines]
+
+
+class ShortThumb(AsyncCover):
+    """Miniatura vertical 9:16 do Short com degradê, título e visualizações sobrepostos."""
+
+    def __init__(self, parent: QWidget | None = None, radius: int = 10) -> None:
+        super().__init__(parent, radius=radius)
+        self._title = ""
+        self._views = ""
+
+    def set_content(self, title: str, views: str) -> None:
+        self._title = title or ""
+        self._views = views or ""
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, w, h), 10, 10)
+        painter.setClipPath(path)
+        grad = QLinearGradient(0, h * 0.42, 0, h)
+        grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+        grad.setColorAt(0.55, QColor(0, 0, 0, 135))
+        grad.setColorAt(1.0, QColor(0, 0, 0, 235))
+        painter.fillRect(self.rect(), grad)
+        pad = 10
+        ya = h - pad - 14
+        if self._views:
+            font = QFont(self.font())
+            font.setPixelSize(10)
+            font.setBold(False)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            txt = fm.elidedText(self._views, Qt.ElideRight, max(20, w - pad * 2))
+            painter.setPen(QColor("#d7d7de"))
+            painter.drawText(QRectF(pad, ya, w - pad * 2, 14), Qt.AlignLeft | Qt.AlignVCenter, txt)
+            ya -= 17
+        if self._title:
+            font = QFont(self.font())
+            font.setPixelSize(12)
+            font.setBold(True)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            lines = _wrap_title_lines(fm, self._title, max(30, w - pad * 2), 2)
+            painter.setPen(QColor("#ffffff"))
+            top = ya - len(lines) * 16
+            for i, line in enumerate(lines):
+                painter.drawText(QRectF(pad, top + i * 16, w - pad * 2, 16), Qt.AlignLeft | Qt.AlignVCenter, line)
+        painter.end()
+
+
+class ShortCard(ClickableFrame):
+    """Cartão vertical de Short (9:16) clicável; abre o vídeo no player."""
+
+    playRequested = Signal(dict)
+
+    def __init__(self, item: dict, loader, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("shortCard")
+        self.setFixedSize(172, 304)
+        set_title_tooltip(self, lambda it=item: _item_tooltip(it))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
+        thumb = ShortThumb(radius=10)
+        thumb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        thumb.set_source(item.get("thumbnail") or "", loader, "")
+        views = str(item.get("category") or item.get("views_text") or "")
+        thumb.set_content(str(item.get("title") or ""), views)
+        lay.addWidget(thumb)
+        self.clicked.connect(lambda: self.playRequested.emit(self.item))
+
+
+class ShortsShelf(QWidget):
+    """Prateleira horizontal de Shorts com setas e rolagem por roda do mouse."""
+
+    playRequested = Signal(dict)
+
+    def __init__(self, loader, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.loader = loader
+        self._cards: list[ShortCard] = []
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(350)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 6, 0, 2)
+        root.setSpacing(7)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        badge = QLabel()
+        badge.setAttribute(Qt.WA_StyledBackground, True)
+        badge.setFixedSize(24, 24)
+        badge.setAlignment(Qt.AlignCenter)
+        badge.setPixmap(icon("play", "#ffffff", 12).pixmap(12, 12))
+        badge.setStyleSheet("background: #ff0033; border-radius: 7px; padding: 0px;")
+        head.addWidget(badge)
+        title = QLabel("Shorts")
+        title.setStyleSheet("font-size: 16px; font-weight: 800; color: #efeff1; background: transparent;")
+        head.addWidget(title)
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("mutedSmall")
+        head.addWidget(self.count_label)
+        head.addStretch(1)
+        self.left_btn = QPushButton()
+        self.left_btn.setObjectName("iconBtn")
+        self.left_btn.setFixedSize(28, 28)
+        self.left_btn.setIconSize(QSize(18, 18))
+        self.left_btn.setCursor(Qt.PointingHandCursor)
+        self.left_btn.setToolTip("Rolar os Shorts para a esquerda")
+        self.left_btn.clicked.connect(lambda: self._scroll(-360))
+        head.addWidget(self.left_btn)
+        self.right_btn = QPushButton()
+        self.right_btn.setObjectName("iconBtn")
+        self.right_btn.setFixedSize(28, 28)
+        self.right_btn.setIconSize(QSize(18, 18))
+        self.right_btn.setCursor(Qt.PointingHandCursor)
+        self.right_btn.setToolTip("Rolar os Shorts para a direita")
+        self.right_btn.clicked.connect(lambda: self._scroll(360))
+        head.addWidget(self.right_btn)
+        root.addLayout(head)
+
+        self.scroll = HorizontalScroll(spacing=12)
+        self.scroll.setFixedHeight(310)
+        root.addWidget(self.scroll)
+        bar = self.scroll.horizontalScrollBar()
+        bar.valueChanged.connect(self._update_arrows)
+        bar.rangeChanged.connect(lambda _a, _b: self._update_arrows())
+        self.setVisible(False)
+        self._update_arrows()
+
+    def set_items(self, items: list[dict], loader=None) -> None:
+        for card in self._cards:
+            self.scroll.lay.removeWidget(card)
+            card.setParent(None)
+            card.deleteLater()
+        self._cards = []
+        if loader is not None:
+            self.loader = loader
+        items = [it for it in (items or []) if isinstance(it, dict)]
+        if not items:
+            self.setVisible(False)
+            self._update_arrows()
+            return
+        for it in items:
+            card = ShortCard(it, self.loader, self.scroll.host)
+            card.playRequested.connect(self.playRequested.emit)
+            self.scroll.lay.insertWidget(self.scroll.lay.count() - 1, card)
+            self._cards.append(card)
+        self.count_label.setText(f"{len(items)}")
+        self.setVisible(True)
+        QTimer.singleShot(0, self._update_arrows)
+
+    def _scroll(self, dx: int) -> None:
+        self.scroll.scroll_by(dx)
+        QTimer.singleShot(0, self._update_arrows)
+
+    def _update_arrows(self) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        overflow = bar.maximum() > bar.minimum()
+        left, right = self.scroll.can_scroll()
+        self.left_btn.setVisible(overflow)
+        self.right_btn.setVisible(overflow)
+        self.left_btn.setEnabled(overflow and left)
+        self.right_btn.setEnabled(overflow and right)
+        self.left_btn.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 18))
+        self.right_btn.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 18))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._update_arrows)
+
+
+# ---------------------------------------------------------------------------
+# Utilidades para páginas
+# ---------------------------------------------------------------------------
+
+def page_header(title: str, subtitle: str = "", *, right_widgets: list[QWidget] | None = None) -> tuple[QWidget, QVBoxLayout]:
+    """Cabeçalho padrão de página: título + subtítulo + widgets à direita."""
+    host = QWidget()
+    outer = QVBoxLayout(host)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(6)
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    col = QVBoxLayout()
+    col.setSpacing(2)
+    t = QLabel(title)
+    t.setObjectName("title")
+    col.addWidget(t)
+    if subtitle:
+        s = QLabel(subtitle)
+        s.setObjectName("pageSubtitle")
+        s.setWordWrap(True)
+        col.addWidget(s)
+    row.addLayout(col, 1)
+    for w in right_widgets or []:
+        row.addWidget(w, 0, Qt.AlignTop)
+    outer.addLayout(row)
+    return host, outer

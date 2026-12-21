@@ -1,0 +1,423 @@
+# LiveView
+
+Aplicativo desktop para **Linux, Windows 11 e macOS ARM64** (Python + PySide6) para assistir e
+participar de lives, vídeos e chats da **Kick**, **Twitch** e **YouTube** em um só lugar — com **um player central único**
+(multiview de até 4 telas, misturando plataformas), chat da tela selecionada, login pela interface
+usando o seu navegador de verdade (sem depender de navegador embutido), escolha de conta/canal do
+YouTube e **bloqueio interno de anúncios da Twitch**. Identidade visual em cinza-escuro com
+**laranja do app** (`#ff7a1a`) na logo e no contorno da live selecionada, mantendo a cor de cada
+plataforma nas abas (Twitch roxo, Kick verde, YouTube vermelho).
+
+## Interface (estilo TeleSpec)
+
+```
+┌──────────────────────┬──────────────────────────────────────────────┬───────────────────┐
+│  ▶ LiveView  «  (avatar) │  [←] (avatar) Canal  AO VIVO · espectadores │  chat da tela     │
+│  [Twitch][K][YouTube]│      título da live / vídeo                  │  selecionada      │
+│  Buscar na …         │  ┌────────────────────────────────────────┐  │  (abas quando há  │
+│  ♥ Seguindo / Início │  │  player central (1..4 telas, 16:9)      │  │   várias telas)   │
+│  ↗ Em alta           │  │  Kick + Twitch + YouTube juntos         │  │                   │
+│  CANAIS SEGUIDOS  ⟳  │  └────────────────────────────────────────┘  │  mensagens…       │
+│   • canal ao vivo ● 208│  ▶ ❚❚ 🔊 ── AO VIVO  canal  ⚙ qualidade    │                   │
+│     offline…         │  1x  áudio  ✕(fechar)  💬(chat)  ⛶          │  [mensagem…]      │
+│  [Tocando agora ×]   │                                              │                   │
+└──────────────────────┴──────────────────────────────────────────────┴───────────────────┘
+```
+
+- **Barra lateral (260 px)**: logo laranja com o "Live" em laranja + "View" claro e o play
+  centralizado + botão de ocultar + **avatar** (abre o menu de contas:
+  conectar/trocar de conta/sair em cada plataforma); **seletor de plataforma único e segmentado**
+  (`Twitch | Kick | YouTube` — a escolhida mostra o nome e as outras só o selo); aviso “Sem conta …
+  conectada” com botão **Conectar**; campo de **busca** da plataforma; itens de navegação
+  (Kick/Twitch: **Em alta**, **Seguindo**; YouTube: **Início**, **Inscrições**, **Assistir mais
+  tarde**); lista **CANAIS SEGUIDOS / INSCRIÇÕES DO YOUTUBE** (ao vivo primeiro, com ponto vermelho
+  e espectadores; ao passar o mouse numa live aparecem **Canal ›** e **+** para abrir no multiview;
+  clicar numa live toca no player; clicar num canal offline abre a página do canal); e o bloco
+  **Tocando agora** quando o player está minimizado (clique volta ao player, ✕ fecha todas as telas).
+- **Centro**: mostra as **páginas de navegação** da plataforma escolhida (Em alta/Início com
+  cartões, Seguindo/Inscrições, Assistir mais tarde, Buscar, Canal, Vídeo) **ou** a página do
+  **player central**. Ao tocar qualquer live/vídeo o centro vai para o player; o botão `←` (ou o
+  “Tocando agora”) alterna entre o player e a navegação sem parar os vídeos.
+- **Player central (único para as três plataformas)**: as telas ocupadas (até 4, de qualquer
+  plataforma) são organizadas automaticamente em retângulos 16:9 que maximizam o vídeo (1 = área
+  toda; 2 = lado a lado ou empilhadas; 3–4 = grade 2x2). Com 3–4 telas há o botão de alternar
+  **grade / destaque** (a tela selecionada grande à esquerda e as demais numa coluna à direita).
+  A tela selecionada ganha **borda laranja (cor do app)** e é a única com som; **um clique** em
+  qualquer vídeo seleciona a tela na hora (os cliques atravessam a janela do mpv), clique duplo
+  alterna tela cheia. O layout é recalculado junto com a janela (inclusive ao maximizar/redimensionar)
+  e as janelas do mpv são sincronizadas com cada retângulo. Com uma só tela aparece a barra superior
+  com voltar, avatar, nome do canal (clique abre a página do canal), selo AO VIVO, espectadores,
+  categoria e título. A barra inferior controla a tela selecionada: **play/pause, mudo, volume,
+  AO VIVO ou tempo + barra de seek (VOD/vídeo), qualidade** (lista todas, inclusive **1440p e
+  2160p/4K** quando existem), **velocidade (0,25×–2×)**, **faixa de áudio** (dublagens/IA do
+  YouTube), **fechar tela (✕)**, **mostrar/ocultar chat** e **tela cheia**. O mpv é iniciado sem
+  menu de contexto no botão direito e sem atalhos/OSC próprios: tudo é controlado pela UI do app.
+- **Estatísticas nerds (pop-up)**: o botão de gráfico no rodapé (ou **N**) abre uma janela
+  flutuante com dados da **transmissão** e do **player**: espectadores agora, seguidores/inscritos,
+  curtidas, categoria, início da live + tempo no ar, idioma, tags, IDs, qualidade/faixa de áudio
+  selecionadas e origem do stream; e do mpv: resolução decodificada, tamanho na tela, FPS
+  (estimado/contêiner/tela), codec e bitrate de vídeo/áudio, pixel/HDR, aceleração por hardware,
+  frames perdidos, canais/taxa de amostragem, saída de vídeo/áudio, formato, buffer, estado do
+  buffer, velocidade de download, tempo, velocidade e volume. As APIs usadas são: **Kick** —
+  `GET /api/v2/channels/{slug}` (`livestream`: `viewer_count`, `start_time`, `language`, `tags`,
+  `categories`, `is_mature`, além de `followers_count`); **Twitch** — GQL
+  `user(login){ followers roles stream{ viewersCount createdAt game } }` + token/usher (e o proxy
+  local anti-anúncio quando ativo); **YouTube** — InnerTube `player`
+  (`videoDetails` + `microformat.playerMicroformatRenderer.liveBroadcastDetails.isLiveNow/startTimestamp`
+  + `streamingData`) e `next` (assistindo agora, inscritos, curtidas), combinados com o yt-dlp.
+- **Chat à direita (splitter redimensionável, 300–480 px, padrão 348 px)**: mostra o chat da tela
+  selecionada, delimitado do vídeo por uma divisória de 5 px (realça em laranja ao arrastar); quando há várias telas, abas no
+  topo permitem escolher o chat de qualquer uma delas. Em **vídeos do YouTube** o mesmo painel vira
+  **Comentários**: lista os comentários (autor, texto, “há X anos”, gostei e respostas), e o
+  compositor publica o seu comentário na conta conectada (`comment/create_comment` com o
+  `createCommentParams` do vídeo). Quando a live/vídeo termina ou a tela é fechada, o chat ou os
+  comentários fecham junto; ao substituir uma live por um vídeo na mesma tela, o chat antigo é
+  descartado e os comentários abrem no lugar. Barra lateral, topo, barra de controles e chat usam a
+  mesma superfície (`#18181b`), com o chat sem fundo preto misturado.
+
+### Atalhos do player
+
+- **1–4**: seleciona a 1ª…4ª tela aberta (Shift+1–4 também funciona)
+- **Espaço**: play/pause · **M**: mudo · **←/→**: −10 s/+10 s (VOD/vídeo) · **↑/↓**: volume
+- **C**: mostrar/ocultar chat · **N**: estatísticas nerds da tela selecionada
+- **F**: tela cheia (modo cinema) · **Esc**: sair da tela cheia
+- **Ctrl+B** (ou o botão no rodapé): mostrar/ocultar a barra lateral de canais
+
+## Funcionalidades
+
+| Pedido | Como o LiveView atende |
+| --- | --- |
+| 1. Login pela UI, como na Kick | Menu do avatar (ou botão **Conectar** na barra lateral). O app abre o site no seu navegador padrão (Firefox, Zen, LibreWolf, Chrome, Chromium, Brave, Edge, GNOME Web…) e lê os cookies de sessão direto do banco de cookies do perfil, validando antes de aceitar. **Kick:** `session_token`; **Twitch:** `auth-token`; **YouTube:** cookies da conta Google/YouTube. |
+| YouTube: contas Google e **canais** de cada uma | O login do YouTube lista **todas as contas Google logadas** nos perfis do navegador e **todos os canais de cada conta** — o canal pessoal e os **canais de marca** (`account/accounts_list`, normal e “Mudar de canal”, confirmados em `account/account_menu` com `X-Goog-AuthUser` + `X-Goog-PageId`). Se houver mais de uma opção, aparece uma lista (nome do canal, @handle, inscritos, e-mail, “canal de marca”) para você **escolher qual canal usar**. Dá para trocar depois em avatar → YouTube → **Trocar conta / canal…**. Inscrições, curtidas e “Assistir mais tarde” são os do canal escolhido. |
+| 2. Canais seguidos, VODs e página do streamer | **Kick/Twitch:** lista Seguindo na barra lateral (ao vivo primeiro), página **Seguindo**, página do canal (Ao Vivo / VODs / Sobre), Seguir/Seguindo. **YouTube:** Inscrições na barra lateral e na página, canal (Vídeos / Ao Vivo / Sobre), página do vídeo. |
+| 3. Assistir a todas as lives/vídeos | Player central único com até **4 telas** misturando Kick, Twitch e YouTube; som só da tela selecionada; qualidades acima de 1080p listadas nas 3 plataformas; velocidade; áudio; tela cheia. **Twitch:** bloqueio interno de anúncios por proxy HLS local (lógica do TwitchAdSolutions/vaft): detecta o marcador `stitched`, troca para uma sessão reserva sem anúncio (`autoplay`/`embed`/`popout`) e corta segmentos de anúncio, mantendo a qualidade e sem recarregar o mpv; se o proxy falhar, toca direto. **YouTube:** o yt-dlp recebe todos os cookies (inclusive `__Secure-*`) e tenta clients alternativos (`tv`, `web_safari`, `mweb`) e releitura do perfil do navegador se o YouTube pedir verificação anti-bot. |
+| Chat de todas as lives, selecionável; se a live fechar o chat fecha | Abas de chat por tela; clique na aba ou na tela troca o chat; fim da live (EOF do HLS, evento da Kick, verificação periódica de `is_live`, fim do chat do YouTube) → tela liberada e chat fechado. |
+| 4. Escrever sem limite de texto e ver todo o texto | Compositor ilimitado; divisão automática em partes conforme o limite da plataforma (Kick ≈500 caracteres/2048 bytes; Twitch 500; YouTube 200); exibição completa, sem truncamento; falha devolve o texto ao compositor. |
+| 5. Ver e usar todos os emojis | Kick: emotes oficiais/globais/canal + Unicode com busca; Twitch: emotes nativos como imagem (tag `emotes`, inclusive `emotesv2_*`) + Unicode; YouTube: emojis customizados do chat + Unicode. |
+| YouTube: entrar no canal, ver vídeo, curtir/não curtir | Botão **Canal** e nome do canal (inclusive na barra superior do player) abrem a página do canal; página do vídeo com título, canal, inscritos, visualizações, data, descrição, **Gostar / Não gostei** (estado + contagem sincronizados) e relacionados. |
+| YouTube: Início, Inscrições, Assistir mais tarde | **Início** (recomendações da conta), **Inscrições** (novidades dos canais inscritos), **Assistir mais tarde** (playlist `WL`: listar, salvar pelo botão **Depois** nos cartões/linhas/página do vídeo, remover). |
+| YouTube: qualidade, velocidade e tradução por IA | Qualidades até 4K+; velocidade 0,25×–2×; seletor de **faixa de áudio** com os idiomas do vídeo (original + dublagens automáticas por IA; ex.: `565uU9Y18` → English (original), Japanese, Polish, Portuguese, Russian, Turkish, Vietnamese). |
+
+## Requisitos
+
+**Linux:**
+- Sessão gráfica X11 ou Wayland com XWayland (`DISPLAY` definido); o app usa Qt `xcb` para embutir o
+  vídeo do mpv (`--wid`).
+- **mpv** instalado (`sudo apt install mpv`; no Arch, `mpv`).
+- **yt-dlp** 2026.12.12+ (usado no YouTube) com um runtime JavaScript disponível (`deno`, `node`
+  ou `bun`) para resolver os desafios do YouTube.
+- Python 3.11+ com `PySide6` (QtWebEngine só para o fallback de login), `requests`, `websockets`,
+  `pillow`, `cryptography` (decifra cookies de perfis Chromium).
+- Fontes de emoji coloridas para os emojis Unicode (ex.: `fonts-noto-color-emoji`).
+
+**Windows 11 (x64) e macOS ARM64:**
+- Use os pacotes prontos (`LiveView-Setup-…-x64.exe` / `.zip` portátil no Windows;
+  `LiveView-…-macos-arm64.dmg` no macOS): eles já incluem Python, PySide6, **libmpv**, **Deno**,
+  yt-dlp e todas as dependências.
+- Para rodar do código-fonte: Python 3.12+, dependências do `requirements.txt` e a **libmpv**
+  (`libmpv-2.dll` no Windows ou `libmpv.2.dylib` no macOS, via Homebrew `mpv`); o app procura a
+  biblioteca ao lado do executável/pacote ou em `LIVEVIEW_LIBMPV`.
+- No Windows/macOS o vídeo é renderizado pelo **libmpv em processo** (`MPV_RENDER_API_TYPE_SW`)
+  no próprio widget Qt — não é mais necessária janela nativa X11 nem `--wid`.
+
+O projeto usa um `.venv` (link para `../.venv`, com `--system-site-packages`, reaproveitando
+PySide6 e yt-dlp do sistema). Para recriar em outra máquina:
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install PySide6 requests websockets pillow cryptography yt-dlp
+```
+
+## Como executar
+
+```bash
+./run.sh                     # abre na última plataforma usada (padrão: Kick → Em alta)
+./run.sh xqc                 # Kick: abre o canal xqc
+./run.sh twitch:gaules       # Twitch: abre o canal gaules
+./run.sh youtube:dQw4w9WgXcQ # YouTube: abre o vídeo
+./run.sh youtube:@mkbhd      # YouTube: abre o canal
+./run.sh --version
+```
+
+Equivalente sem o script: `.venv/bin/python -m liveview [canal]`.
+
+## Login e privacidade
+
+- **Por que o navegador do sistema?** Kick e Google bloqueiam o login em navegadores internos de
+  apps (Kick: “muitas tentativas, tente mais tarde”/HTTP 429; Google: “navegador não seguro”). O
+  fluxo padrão abre o site no seu navegador e lê os cookies de sessão do perfil (cópia temporária
+  do SQLite, sem alterar nem travar o navegador).
+- **Kick:** cookie `session_token` (e `XSRF-TOKEN`); validado em `GET /api/v1/user`.
+- **Twitch:** cookie `auth-token`; validado em GQL `CoreAuthCurrentUser` (`Authorization: OAuth`).
+- **YouTube:** cookies de `.youtube.com`/`.google.com` (o yt-dlp recebe o jar completo, inclusive os
+  cookies `__Secure-*`, necessários para lives autenticadas); a conta/canal escolhidos são guardados como
+  `authuser` (índice da conta Google) + `page_id` (canal de marca, quando houver). Cada canal de
+  marca usa `X-Goog-PageId` e `onBehalfOfUser` nas chamadas autenticadas. Se o Google rotacionar os
+  cookies, o app tenta reler automaticamente do mesmo perfil do navegador ao validar a sessão.
+- Sessões em `~/.config/liveview/auth.json` no Linux (`0600`, diretório `0700`),
+  `%APPDATA%\LiveView\auth.json` no Windows e `~/Library/Application Support/LiveView/auth.json`
+  no macOS, uma entrada por plataforma (`kick`, `twitch`, `youtube`). Sessões antigas do KickView
+  (`~/.config/kickview/auth.json`) são migradas automaticamente na primeira execução no Linux.
+- **Cookies por sistema:** no Linux os cookies Chromium usam o chaveiro do sistema (ou o fallback
+  `peanuts`) e o formato OSCrypt v10/v11; no Windows usam DPAPI + AES-GCM com a chave do `Local
+  State` do navegador; no macOS usam a senha do Keychain (`Chrome/Chromium/Brave/Microsoft Edge Safe
+  Storage`) com PBKDF2 (1003 iterações). Cookies Firefox/Zen/LibreWolf funcionam sem criptografia em
+  todos os sistemas. No Windows, cookies `v20` do Chrome recente (criptografia vinculada ao app)
+  podem não ser decifráveis sem privilégio de sistema — nesse caso use Firefox/Chromium ou cole o
+  cookie manualmente. No macOS não há leitura do Safari (use Chrome, Edge, Brave, Chromium ou
+  Firefox/Zen/LibreWolf).
+- Alternativas no diálogo de login: aba “Navegador integrado” (QtWebEngine, criado só sob demanda;
+  prefira o navegador do sistema) e “Colar token/cookies manualmente” (sempre validado antes de
+  entrar).
+- URLs de reprodução assinadas (HLS/DASH) ficam só em memória e nunca são gravadas nem exibidas
+  nos logs do app.
+
+## Estrutura do projeto
+
+```
+liveview/
+  app.py             entrada Qt (força xcb, cria QApplication/ícone, aceita canal/URL na linha de comando)
+  mainwindow.py      janela principal: barra lateral + centro (navegação ou player) + chat; contas, login,
+                     listas de seguidos/inscrições da barra lateral, "Tocando agora", tela cheia, teclado
+  sidebar.py         barra lateral estilo TeleSpec (logo/avatar/menu, seletor de plataforma, busca, nav,
+                     canais seguidos com "Canal ›" e "+", "Tocando agora")
+  playerpage.py      PlayerController (dono do MultiView + ChatHub compartilhados; abre/fecha chats,
+                     verifica lives) e PlayerPage (barra superior + multiview + chat)
+  multiview.py       player central: VideoArea (layout 16:9 automático grade/destaque), StreamSlot (vídeo
+                     nativo + placeholder; clique seleciona, clique duplo tela cheia) e MultiViewWidget
+                     (barra de controles da tela selecionada: play, volume, seek, qualidade, velocidade,
+                     áudio, fechar, chat, tela cheia); cliques atravessam a janela do mpv via XShape e as
+                     janelas nativas são sincronizadas no redimensionamento
+  player.py          MpvController (mpv via IPC JSON + --wid, sem UI própria; velocidade; áudio externo)
+  workspace_base.py  base dos "browse controllers" de plataforma (páginas + delegação ao player)
+  workspace_kick.py  páginas da Kick (Em alta, Seguindo, Buscar, Canal)
+  workspace_twitch.py páginas da Twitch (Em alta, Seguindo, Buscar, Canal)
+  workspace_youtube.py páginas do YouTube (Início, Inscrições, Assistir mais tarde, Buscar, Canal, Vídeo)
+  adblock.py         proxy HLS local anti-anúncio da Twitch (porte do TwitchAdSolutions/vaft)
+  chathub.py         abas de chat (um ChatPanel por tela) + seleção
+  chat.py            ChatPanel genérico (histórico, renderização completa, emotes, envio em partes)
+  chat_utils.py      HTML de mensagens/emotes/badges/links, divisão de mensagens longas (grafemas/bytes)
+  auth.py            LoginDialog genérico (navegador do sistema, integrado sob demanda, manual, escolha de contas/canais)
+  browsers.py        leitura de cookies dos navegadores reais (Firefox/Zen/LibreWolf…, Chrome/Chromium/Brave/Edge…)
+  config.py          diretórios, auth.json por plataforma (0600) e preferências (migra dados do KickView)
+  statspopup.py      pop-up flutuante de “estatísticas nerds” (API da plataforma + propriedades do mpv)
+  cards.py           cartões e linhas reutilizáveis (lives, vídeos, canais, grade responsiva)
+  emotes.py          seletor de emotes (abas + busca) e normalização de emotes da Kick
+  images.py          carregador assíncrono de imagens com cache
+  widgets.py / icons.py / theme.py / util.py / workers.py   apoio de UI
+  platforms/
+    base.py          modelos comuns (StreamRequest, PlaybackPlan, Variant, AudioTrack, ChatAdapter, PlatformAdapter, LoginSpec)
+    kick.py          Kick: API, HLS, chat Centrifugo, login por cookie
+    twitch.py        Twitch: GQL, tokens+usher (HLS), chat IRC WebSocket, login por cookie
+    youtube.py       YouTube: InnerTube (feeds, busca, canal, curtir, Assistir mais tarde, contas/canais), yt-dlp, chat ao vivo
+  docs/research/     relatórios das APIs pesquisadas ao vivo (twitch.md, youtube.md) e scripts de sondagem
+```
+
+## Como funciona o chat em cada plataforma
+
+- **Kick:** histórico `GET /api/v2/channels/{id}/messages` + tempo real Centrifugo (WebSocket);
+  envio por `POST /api/v2/messages/send/{chatroomId}` com fallback para
+  `POST web.kick.com/api/v1/channels/{channelId}/chat/messages`.
+- **Twitch:** IRC via WebSocket (`wss://irc-ws.chat.twitch.tv:443`): leitura anônima
+  (`justinfan…`) com tags (emotes, badges, cores, respostas, bits, USERNOTICE, CLEARCHAT…); envio
+  autenticado com `PASS oauth:<auth-token>` + `PRIVMSG #canal :texto` (≈500 caracteres; o adaptador
+  espaça os envios em ~1,6 s para respeitar o limite de 20 msgs/30 s).
+- **YouTube:** `live_chat/get_live_chat` (InnerTube) com polling pela continuação/invalidação; texto,
+  emojis customizados, Super Chat, membros, presentes, avisos, mensagens removidas e banner fixado;
+  envio por `live_chat/send_message` com cookies do navegador (melhor esforço). Limite ~200
+  caracteres por mensagem.
+- O composer mostra o contador e divide textos longos automaticamente em partes conforme os limites
+  de cada plataforma.
+
+## O que foi verificado ao vivo (20/12/2026) e o que não foi
+
+**Verificado ao vivo com dados/sessões reais deste computador:**
+
+- **Kick:** login pela captura do cookie do Zen Browser (conta real validada), Em alta, Seguindo
+  (barra lateral + página), canal + VODs, reprodução ao vivo e VOD no mpv, troca de qualidade
+  (1080p60/720p60), seek, velocidade, chat (histórico + tempo real + envio em partes com API
+  simulada e reconciliação).
+- **Twitch:** login pela captura do `auth-token` real, Em alta (24 lives), busca, canal, VODs,
+  reprodução ao vivo (1080p50) e VOD (até 1080p60) com tokens GQL + usher, troca de qualidade
+  preservando posição, chat IRC com emotes e badges, lista de seguidos na barra lateral (100 itens,
+  ao vivo primeiro), roteamento de áudio entre telas.
+- **YouTube (correção 0.5.0 — live fechando sozinha):** o check periódico de “live acabou” usava
+  `player` anônimo, que respondia `LOGIN_REQUIRED` (isLive ausente) e derrubava a tela e o chat com
+  “A live terminou” a cada ~45 s. Agora o estado é consultado com a sessão autenticada
+  (`player` + `liveBroadcastDetails.isLiveNow`), retorna `None` quando incerto (não fecha nada) e o
+  chat do YouTube só encerra a tela depois de confirmar o fim. Testado: live da Lofi Girl seguiu
+  tocando e com chat conectado após o check de 45 s e até 65 s; vídeo continuou após 32 s.
+- **Estatísticas nerds + botões do rodapé (0.5.0):** testados com live da Kick, Twitch (proxy
+  anti-anúncio ativo, 53 mil espectadores, 7 qualidades, mpv 1080p60 vaapi, H.264, AAC 160 kbps,
+  buffer ~10 s, 4,9 MB/s) e YouTube (6.859 assistindo agora, 15,8 mi inscritos, HLS 1080p30, 752 kbps);
+  botão da barra lateral oculta/mostra a sidebar e troca o ícone/tooltip; atalho N abre o pop-up.
+- **Miniaturas pretas no layout destaque (correção 0.6.1):** ao alternar a tela grande/miniaturas
+  com 3+ telas (ex.: 2 lives + 1 vídeo), o Qt não movia a janela nativa X11 da VideoFrame quando só
+  a posição mudava (o tamanho continuava igual), deixando uma miniatura preta/sobreposta. Agora a
+  geometria X11 da VideoFrame é sincronizada explicitamente com o layout Qt (além da janela do
+  mpv), testado alternando seleção entre lives e vídeo e substituindo transmissões em todas as
+  posições do layout destaque sem nenhuma miniatura preta.
+- **Comentários de vídeo do YouTube (0.6.0):** abertos automaticamente no painel direito ao tocar
+  um vídeo (20 comentários da primeira página em `dQw4w9WgXcQ`, com autor, tempo relativo, curtidas
+  e respostas; vídeos com comentários desativados mostram aviso no mesmo painel). O envio foi
+  validado na interface com resposta simulada do `post_comment` (compositor → pendente → comentário
+  “VOCÊ” sem duplicar); a chamada real `comment/create_comment` foi implementada a partir do
+  `createCommentParams` obtido ao vivo, sem postar comentário real na conta durante o teste.
+  Ciclo de vida testado: live → vídeo na mesma tela descartou o chat da live e abriu os comentários;
+  fechar a tela fechou os comentários; “fechar tudo” (`close_all`) fechou todos os chats.
+- **Início do YouTube com assuntos e Shorts (0.6.0):** 20 chips carregados do perfil (Tudo
+  selecionado em branco, Ao vivo, Jogos, Música, etc.), filtro “Música” retornou 48–58 vídeos,
+  “Ao vivo” 24 lives, “Tudo” restaurou 20–21 vídeos + 18 Shorts; clique em um Short tocou o vídeo
+  no player; setas de rolagem dos chips e da prateleira de Shorts funcionando.
+- **Avatares:** verificado na interface: YouTube 21/21 cartões do Início, 104/104 cartões de
+  Inscrições, 45/45 canais na sidebar (Inscrições), 14/14 no Assistir mais tarde, 23/23 na busca;
+  Twitch 100/100 na sidebar; Kick 7/7 na sidebar.
+- **YouTube (correção 0.4.0):** o yt-dlp passou a receber também os cookies `__Secure-*` e a ter
+  fallback de clients; **live** (Lofi Girl, chat ao vivo conectando) e **vídeo** tocaram normalmente
+  no player central (VOD com 6 qualidades e faixa de áudio; live HLS).
+- **Twitch anti-anúncio:** live tocada pelo proxy local (`http://127.0.0.1:<porta>/live/…`), playlist
+  servida sem anúncios (12 segmentos `,live`, 0 segmentos `Amazon|…`/`stitched`), avançando a sequência
+  e fechando a sessão ao fechar a tela; reprodução no mpv em ~4 s.
+- **Player/UI (0.4.0):** seleção de tela com **um único clique real** (XTest), roteamento de som/chat
+  junto, contorno da tela ativa em laranja, clique duplo em tela cheia, redimensionamento mantendo o
+  alinhamento das duas telas, fechar tela pelo botão ✕ fechando o chat correspondente; logo "Live"
+  laranja com play alinhado e superfícies do chat/sidebar/barras unificadas.
+- **YouTube:** login com **4 canais enumerados** em 3 contas Google — incluindo o **canal de marca**
+  `Marcio2AA` (@Marcio2AA, 24 inscritos) ao lado do canal pessoal @marcioalves2773, além de
+  @marcioalves109 e Yeda — e escolha do canal de marca na lista; com o canal de marca: **Início**
+  (21 recomendações), **Inscrições** (104 itens), **Assistir mais tarde** (14 itens), busca (23
+  vídeos), canal (Vídeos/Ao Vivo/Sobre), página do vídeo, **Gostar/Não gostei** (ida e volta
+  LIKE → INDIFFERENT confirmada), reprodução de VOD até 2160p (teste 4K 60fps), troca de qualidade
+  preservando posição, **faixas de áudio/dublagens** (7 idiomas; troca para Português confirmada),
+  live HLS e **chat ao vivo** (~60 mensagens em 15 s).
+- **Player central (novo)**: player único misturando **Kick + Twitch + YouTube** — testado com 1, 2,
+  3 e **4 telas ao mesmo tempo** (grade 2x2 e modo destaque), som só da tela selecionada (clique no
+  vídeo seleciona), abas de chat para cada tela, fechar tela pela barra (fecha o chat), “Tocando
+  agora” ao voltar para a navegação, tela cheia (F/Esc), troca de plataforma na barra lateral
+  mantendo as transmissões tocando.
+- **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
+  `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
+
+- **Portabilidade multiplataforma (0.8.0):** o mesmo código roda em **Linux**, **Windows 11** e
+  **macOS ARM64** com uma camada de plataforma (`liveview/platform_support.py`):
+  - caminhos de configuração/cache por SO (XDG no Linux, `%APPDATA%`/`%LOCALAPPDATA%` no Windows,
+    `Library/Application Support`/`Library/Caches` no macOS);
+  - leitura de cookies de navegadores reais nos três sistemas (descoberta de perfis e decifração
+    OSCrypt por SO, veja “Login e privacidade”);
+  - backend de vídeo `libmpv` em processo via ctypes + render API por software
+    (`liveview/libmpv_backend.py`), usado no Windows e no macOS, mantendo o backend X11
+    (`mpv --wid`) intacto no Linux; a fábrica fica em `liveview/video.py`
+    (`LIVEVIEW_VIDEO_BACKEND=libmpv|x11` permite forçar o backend para testes);
+  - `--self-test MIDIA` roda um autoteste headless do libmpv (carrega um vídeo local, renderiza
+    quadros e verifica imagem não preta + avanço do tempo), usado nos builds de CI/pacotes;
+  - GitHub Actions (`.github/workflows/ci.yml` e `release.yml`) testa Linux/Windows/macOS e, em
+    tags `v*`, gera e publica automaticamente pacote Arch, AppImage, instalador+zip Windows e DMG
+    macOS ARM64. Runners padrão de repositório público são gratuitos.
+
+**Não verificado ao vivo / limitações conhecidas:**
+
+- **Seguir/deixar de seguir canais na Twitch** (mutações GQL `followUser`/`unfollowUser`): montado
+  conforme o schema atual, mas não executado para não alterar a sua conta.
+- **Enviar mensagens reais na Twitch e no YouTube**: implementado com tratamento de erro (o texto
+  volta ao compositor se recusado), mas não enviamos mensagens na sua conta. Na Kick o envio foi
+  validado com API simulada.
+- **Seguindo da Twitch**: a Twitch bloqueia a paginação (`after`) com verificação de integridade;
+  o LiveView mostra os **primeiros 100 canais seguidos** e avisa quando há mais.
+- **Início do YouTube** depende de a conta/canal ter histórico de recomendações: sem histórico o
+  YouTube devolve feed vazio (o app avisa para trocar de canal ou ver Inscrições).
+- **YouTube chat**: envio pode ser recusado pelo anti-bot em algumas contas/lives; chat replay de
+  VODs não é exibido.
+- **Canais “marca”** são listados (um por canal de marca de cada conta Google); “Inscrever-se” no
+  YouTube não foi implementado (curtidas, Inscrições e Assistir mais tarde sim).
+- **Login integrado (QtWebEngine)** continua sujeito aos bloqueios anti-bot; use o navegador do
+  sistema.
+
+## Pacotes instaláveis
+
+Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
+tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
+
+### Arch Linux (`dist/liveview-0.8.0-1-any.pkg.tar.zst`)
+
+Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
+
+```bash
+sudo pacman -U dist/liveview-0.8.0-1-any.pkg.tar.zst
+```
+
+- Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
+  `python-pillow`, `python-cryptography`, `yt-dlp`, `mpv`, `libx11`, `libxext`; opcionais:
+  `qt6-webengine` (navegador integrado), `noto-fonts-emoji`, `libva-mesa-driver`, `xdg-utils`.
+- Instala `/usr/bin/liveview`, o pacote Python em `/usr/lib/python<versão>/site-packages/liveview`,
+  `.desktop`, ícones hicolor (SVG + 128/256/512 PNG), metainfo AppStream e licença.
+- Para reconstruir: `packaging/arch/build-package.sh`.
+  `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
+  (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
+
+### AppImage universal (`dist/LiveView-0.8.0-x86_64.AppImage`)
+
+```bash
+chmod +x dist/LiveView-0.8.0-x86_64.AppImage
+./dist/LiveView-0.8.0-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+```
+
+- Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
+  **PySide6-Essentials 6.9.3** (manylinux_2_28) + requests, websockets, Pillow, cryptography
+  (manylinux_2_28), yt-dlp 2026.12.12 + yt-dlp-ejs, **mpv 0.42.0** com bibliotecas próprias
+  (build anylinux do pkgforge-dev), **Deno 2.9.9** (runtime JS do yt-dlp) e bibliotecas auxiliares
+  XCB (`libxcb-cursor`, `libxcb-icccm`, `libxcb-image`, `libxcb-keysyms`, `libxcb-render-util`,
+  `libxcb-util` do Debian buster).
+- Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
+  (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
+  glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.0-x86_64.AppImage --appimage-extract-and-run`.
+- Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
+  empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
+  opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
+
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.0-x64.exe` e `dist/LiveView-0.8.0-windows-x64-portable.zip`)
+
+- **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
+  exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
+  **versão portátil `.zip`** (descompacte e rode `LiveView.exe`).
+- PyInstaller `--onedir` com Python 3.12, PySide6-Essentials 6.9.3, requests/websockets/Pillow/
+  cryptography, yt-dlp + yt-dlp-ejs, **libmpv-2.dll** (build shinchiro) e **deno.exe** 2.9.9.
+- Sem assinatura Authenticode: o SmartScreen pode pedir “Mais informações → Executar assim mesmo”.
+- Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
+  automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
+
+### macOS ARM64 (`dist/LiveView-0.8.0-macos-arm64.dmg`)
+
+- `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
+  `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.
+- Assinatura **ad-hoc** (sem conta Apple Developer/notarização): no primeiro acesso use clique
+  direito → **Abrir** ou `xattr -dr com.apple.quarantine /Applications/LiveView.app`.
+- Reconstruir em um Mac Apple Silicon: `packaging/macos/build.sh` (Instala `mpv` e `dylibbundler`
+  via Homebrew, gera o `.app`, re-assina e cria o `.dmg`; roda o autoteste libmpv antes do DMG).
+
+### GitHub Actions
+
+- `CI`: em push para `main`, pull requests e manual — roda compilação, testes unitários e o
+  autoteste libmpv no Linux.
+- `Pacotes e Release`: em tags `v*` compila todas as plataformas em paralelo, roda os autotestes
+  libmpv nos pacotes Windows/macOS, gera `SHA256SUMS.txt` e publica a release; em
+  `workflow_dispatch` gera os artefatos sem publicar release (útil para testar uma plataforma).
+
+## Limitações e notas
+
+- No Linux o player embutido depende de X11/XWayland (`QT_QPA_PLATFORM=xcb`). No Windows/macOS o
+  vídeo é renderizado em processo pelo libmpv com o render API por software (usa CPU; ótimo para
+  janelas normais e multiview, sem depender de driver OpenGL), então telas 4K em tela cheia podem
+  consumir mais CPU do que o backend GPU/X11.
+- Até 4 players podem rodar ao mesmo tempo (um por tela): no Linux, até 4 processos mpv; no
+  Windows/macOS, até 4 instâncias libmpv em processo.
+- Os pacotes Windows/macOS foram validados no CI com carregamento do libmpv, renderização de
+  vídeo local e APIs multiplataforma; o teste ao vivo com login e reprodução de Kick/Twitch/YouTube
+  em cada sistema deve ser feito na sua máquina (o fluxo de login/APIs é o mesmo do Linux).
+- No YouTube a primeira reprodução leva ~10–14 s (yt-dlp extrai os formatos e as URLs só valem após
+  `available_at`); trocas de qualidade/áudio refazem a extração. URLs expiram (~6 h) e são ligadas
+  ao IP; se falhar, recarregue.
+- O seletor de emotes da Twitch/YouTube oferece emojis Unicode (os emotes nativos da Twitch
+  digitados pelo nome são renderizados como imagem nas mensagens).
+- O histórico do chat da Kick carrega as 25 mensagens mais recentes por canal; o painel mantém até
+  400 mensagens por chat em memória.

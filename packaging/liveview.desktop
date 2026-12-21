@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=LiveView
+GenericName=Stream Player
+Comment=Assista e participe de lives, vídeos e chats da Kick, Twitch e YouTube
+Comment[pt_BR]=Assista e participe de lives, vídeos e chats da Kick, Twitch e YouTube
+Exec=liveview %u
+Icon=liveview
+Terminal=false
+Categories=AudioVideo;Player;
+Keywords=live;stream;twitch;kick;youtube;chat;video;multiview;
+StartupNotify=true
+StartupWMClass=LiveView

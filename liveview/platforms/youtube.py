@@ -1,0 +1,2853 @@
+"""Plataforma YouTube: InnerTube (Início, Inscrições, Assistir mais tarde, busca, canal, curtir),
+reprodução via yt-dlp + mpv (qualidades até 4K+, velocidades, faixas de áudio/dublagens),
+chat ao vivo (InnerTube live_chat), login por cookies do navegador com escolha de conta Google.
+
+Pesquisa ao vivo e detalhes: docs/research/youtube.md.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import html as html_mod
+import json
+import re
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+from PySide6.QtCore import QObject
+
+from .base import (
+    AudioTrack,
+    ChatAdapter,
+    LoginCandidate,
+    LoginSpec,
+    PlatformAdapter,
+    PlaybackPlan,
+    StreamRequest,
+    Variant,
+)
+from .. import browsers, config
+from ..chat_utils import body_from_parts, chips_html
+from ..util import ellipsis
+from ..workers import run_async
+
+ACCENT = "#ff0033"
+ORIGIN = "https://www.youtube.com"
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/131.0.0.0 Safari/537.36")
+FALLBACK_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+FALLBACK_CV = "2.20261217.11.00"
+FALLBACK_STS = 20802001
+
+COOKIE_NAMES = (
+    "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "SID", "HSID", "SSID", "APISID",
+    "__Secure-3PSID", "__Secure-1PSID", "LOGIN_INFO", "__Secure-3PSIDTS", "__Secure-1PSIDTS",
+    "SIDCC", "__Secure-3PSIDCC", "__Secure-1PSIDCC", "VISITOR_INFO1_LIVE", "PREF",
+    "__Secure-3PSIDTS", "ACCOUNT_CHOOSER", "LSID",
+)
+
+TAB_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA"
+TAB_LIVE = "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"
+TAB_ABOUT = "EgVhYm91dLgBAJIDAPIGBgoCMgBKAA%3D%3D"
+
+LANG_NAMES = {
+    "en": "English", "pt": "Português", "es": "Español", "ja": "日本語", "pl": "Polski",
+    "ru": "Русский", "tr": "Türkçe", "vi": "Tiếng Việt", "de": "Deutsch", "fr": "Français",
+    "it": "Italiano", "ko": "한국어", "zh": "中文", "ar": "العربية", "hi": "हिन्दी",
+    "id": "Bahasa Indonesia", "nl": "Nederlands", "uk": "Українська", "th": "ไทย",
+}
+
+_AUTHOR_COLORS = ["#ff7043", "#42a5f5", "#66bb6a", "#ab47bc", "#ffca28", "#26c6da",
+                  "#ec407a", "#9ccc65", "#7e57c2", "#ffa726", "#5c6bc0", "#8d6e63"]
+
+
+class YouTubeAPIError(Exception):
+    def __init__(self, message: str, status: int | None = None, auth_error: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.auth_error = auth_error
+
+
+# ---------------------------------------------------------------------------
+# Utilidades de parsing do InnerTube
+# ---------------------------------------------------------------------------
+
+def _text(node) -> str:
+    if not node:
+        return ""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        if isinstance(node.get("simpleText"), str):
+            return node["simpleText"]
+        if isinstance(node.get("content"), str):
+            return node["content"]
+        if isinstance(node.get("runs"), list):
+            return "".join(str(r.get("text") or "") for r in node["runs"] if isinstance(r, dict))
+    return ""
+
+
+def _find_key(obj, key: str):
+    """Gera todos os valores de dicionários que contenham a chave `key` (busca em profundidade)."""
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            if key in cur:
+                yield cur[key]
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for v in cur:
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+
+
+def _find_first(obj, key: str):
+    for v in _find_key(obj, key):
+        return v
+    return None
+
+
+def _badge_overlays(lv: dict) -> list[dict]:
+    tv = (((lv.get("contentImage") or {}).get("thumbnailViewModel")) or {})
+    out: list[dict] = []
+    for ov in (tv.get("overlays") or []):
+        if not isinstance(ov, dict):
+            continue
+        for b in (((ov.get("thumbnailBottomOverlayViewModel") or {}).get("badges")) or []):
+            vm = (b or {}).get("thumbnailBadgeViewModel")
+            if isinstance(vm, dict):
+                out.append(vm)
+    return out
+
+
+def _find_avatar_url(obj) -> str:
+    """Procura uma URL de avatar de canal em renderizações do YouTube (lockup, videoRenderer, etc.)."""
+    if not isinstance(obj, (dict, list)):
+        return ""
+    for key in ("decoratedAvatarViewModel", "channelThumbnailWithLinkRenderer"):
+        node = _find_first(obj, key)
+        if isinstance(node, dict):
+            srcs = ((((node.get("avatar") or {}).get("avatarViewModel") or {}).get("image") or {}).get("sources")) or []
+            if srcs:
+                return str(srcs[-1].get("url") or "")
+            thumbs = (((node.get("thumbnail") or {}).get("thumbnails")) or [])
+            if thumbs:
+                return str(thumbs[-1].get("url") or "")
+    stack = _find_first(obj, "avatarStackViewModel")
+    if isinstance(stack, dict):
+        for av in (stack.get("avatars") or []):
+            if not isinstance(av, dict):
+                continue
+            srcs = (((av.get("avatarViewModel") or {}).get("image") or {}).get("sources")) or []
+            if srcs:
+                return str(srcs[-1].get("url") or "")
+    return ""
+
+
+def parse_lockup(lv: dict) -> dict | None:
+    """Normaliza um `lockupViewModel` (cartões atuais do YouTube)."""
+    if not isinstance(lv, dict):
+        return None
+    vid = str(lv.get("contentId") or "")
+    ctype = str(lv.get("contentType") or "")
+    is_short_type = ctype == "LOCKUP_CONTENT_TYPE_SHORTS"
+    if ctype and ctype != "LOCKUP_CONTENT_TYPE_VIDEO" and not is_short_type:
+        return None
+    if not vid or len(vid) != 11:
+        # alguns lockups de shorts/playlists não têm id de vídeo de 11 caracteres
+        if not ((ctype or "").endswith("VIDEO") or is_short_type):
+            return None
+    md = (((lv.get("metadata") or {}).get("lockupMetadataViewModel")) or {})
+    title = _text(md.get("title"))
+    rows = ((((md.get("metadata") or {}).get("contentMetadataViewModel")) or {}).get("metadataRows")) or []
+    texts: list[str] = []
+    channel = ""
+    channel_id = ""
+    channel_ref = ""
+    for row in rows:
+        for part in ((row or {}).get("metadataParts") or []):
+            t = ((part or {}).get("text")) or {}
+            content = str(t.get("content") or _text(t) or "").strip()
+            if content:
+                texts.append(content)
+            if not channel_id:
+                for run in (t.get("commandRuns") or []):
+                    cmd = (((run or {}).get("onTap") or {}).get("innertubeCommand") or {})
+                    ep = cmd.get("browseEndpoint") or {}
+                    bid = str(ep.get("browseId") or "")
+                    if bid.startswith("UC"):
+                        channel_id = bid
+                        channel_ref = str(ep.get("canonicalBaseUrl") or "")
+                        break
+    if not channel_id:
+        dec = ((md.get("image") or {}).get("decoratedAvatarViewModel") or {})
+        cmd = (((((dec.get("rendererContext") or {}).get("commandContext") or {}).get("onTap") or {})
+                .get("innertubeCommand")) or {})
+        ep = cmd.get("browseEndpoint") or {}
+        bid = str(ep.get("browseId") or "")
+        if bid.startswith("UC"):
+            channel_id = bid
+            channel_ref = str(ep.get("canonicalBaseUrl") or "")
+    if texts:
+        channel = texts[0]
+    views_text = texts[1] if len(texts) > 1 else ""
+    published = texts[2] if len(texts) > 2 else ""
+    tv = (((lv.get("contentImage") or {}).get("thumbnailViewModel")) or {})
+    sources = (((tv.get("image") or {}).get("sources")) or [])
+    thumb = str(sources[-1].get("url") or "") if sources else ""
+    avatar = _find_avatar_url(md)
+    live = False
+    dur_text = ""
+    for b in _badge_overlays(lv):
+        style = str(b.get("badgeStyle") or "")
+        txt = str(b.get("text") or "")
+        if "LIVE" in style or txt.upper() in ("LIVE", "AO VIVO", "UPCOMING"):
+            live = "UPCOMING" not in txt.upper()
+            if txt.upper() in ("UPCOMING", "EM BREVE"):
+                live = False
+            continue
+        if re.match(r"^\d+:\d{2}(:\d{2})?$", txt):
+            dur_text = txt
+    if not live:
+        live = "liveBadgeText" in json.dumps(md.get("image") or {})
+    # link do watch
+    on_tap = _find_first(lv, "watchEndpoint")
+    if not vid and isinstance(on_tap, dict):
+        vid = str(on_tap.get("videoId") or "")
+    if not vid:
+        return None
+    return {
+        "video_id": vid, "title": title or "Sem título", "channel": channel,
+        "channel_id": channel_id, "channel_ref": channel_ref, "thumbnail": thumb,
+        "avatar": avatar,
+        "live": live, "short": is_short_type,
+        "duration_text": dur_text, "views_text": views_text, "published": published,
+        "set_video_id": "", "later": False,
+    }
+
+
+def parse_video_renderer(v: dict) -> dict | None:
+    """Normaliza `videoRenderer`/`gridVideoRenderer` (resultados de busca e layouts antigos)."""
+    if not isinstance(v, dict):
+        return None
+    vid = str(v.get("videoId") or "")
+    if not vid:
+        return None
+    title = _text(v.get("title"))
+    owner = (v.get("ownerText") or v.get("shortBylineText") or v.get("longBylineText") or {})
+    channel = ""
+    channel_id = ""
+    channel_ref = ""
+    if isinstance(owner, dict) and owner.get("runs"):
+        r0 = owner["runs"][0] if isinstance(owner["runs"][0], dict) else {}
+        channel = str(r0.get("text") or "")
+        be = (((r0.get("navigationEndpoint") or {}).get("browseEndpoint")) or {})
+        channel_id = str(be.get("browseId") or "")
+        channel_ref = str(be.get("canonicalBaseUrl") or "")
+    thumbs = (((v.get("thumbnail") or {}).get("thumbnails")) or [])
+    thumb = str(thumbs[-1].get("url") or "") if thumbs else ""
+    live = False
+    for b in (v.get("badges") or []):
+        mr = (b or {}).get("metadataBadgeRenderer") or {}
+        if mr.get("style") == "BADGE_STYLE_TYPE_LIVE_NOW" or str(mr.get("label") or "").upper() in ("LIVE", "AO VIVO"):
+            live = True
+    views_text = _text(v.get("viewCountText"))
+    if not views_text and isinstance(v.get("shortViewCountText"), dict):
+        views_text = _text(v.get("shortViewCountText"))
+    dur = _text(v.get("lengthText"))
+    avatar = _find_avatar_url(v)
+    if not avatar:
+        othumbs = ((v.get("owner") or {}).get("thumbnail") or {}).get("thumbnails") if isinstance(v.get("owner"), dict) else None
+        if othumbs:
+            avatar = str(othumbs[-1].get("url") or "")
+    return {
+        "video_id": vid, "title": title or "Sem título", "channel": channel,
+        "channel_id": channel_id, "channel_ref": channel_ref, "thumbnail": thumb,
+        "avatar": avatar,
+        "live": live, "duration_text": dur, "views_text": views_text,
+        "published": _text(v.get("publishedTimeText")), "set_video_id": "", "later": False,
+    }
+
+
+def parse_playlist_video(pv: dict) -> dict | None:
+    if not isinstance(pv, dict):
+        return None
+    vid = str(pv.get("videoId") or "")
+    if not vid:
+        return None
+    thumbs = (((pv.get("thumbnail") or {}).get("thumbnails")) or [])
+    thumb = str(thumbs[-1].get("url") or "") if thumbs else ""
+    title = _text(pv.get("title"))
+    if not title and isinstance(pv.get("title"), dict):
+        title = _text(pv["title"])
+    byline = _text(pv.get("shortBylineText")) or ""
+    channel_ref = ""
+    channel_id = ""
+    owner = pv.get("shortBylineText") or {}
+    if isinstance(owner, dict) and owner.get("runs"):
+        r0 = owner["runs"][0] if isinstance(owner["runs"][0], dict) else {}
+        be = (((r0.get("navigationEndpoint") or {}).get("browseEndpoint")) or {})
+        channel_id = str(be.get("browseId") or "")
+        channel_ref = str(be.get("canonicalBaseUrl") or "")
+    avatar = _find_avatar_url(pv)
+    return {
+        "video_id": vid, "title": title or "Sem título", "channel": byline,
+        "channel_id": channel_id, "channel_ref": channel_ref, "thumbnail": thumb,
+        "avatar": avatar,
+        "live": False, "duration_text": _text(pv.get("lengthText")), "views_text": "",
+        "published": "", "set_video_id": str(pv.get("setVideoId") or ""), "later": False,
+    }
+
+
+def parse_channel_renderer(c: dict) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    cid = str(c.get("channelId") or "")
+    if not cid:
+        return None
+    title = _text(c.get("title"))
+    handle = _text(c.get("subscriberCountText"))  # não é handle; mantido separado abaixo
+    handle_txt = _text(c.get("videoCountText"))
+    subscriber_text = _text(c.get("subscriberCountText"))
+    thumbs = (((c.get("thumbnail") or {}).get("thumbnails")) or [])
+    thumb = str(thumbs[-1].get("url") or "") if thumbs else ""
+    return {
+        "channel_id": cid, "title": title or "Canal", "channel": title or "Canal",
+        "handle": "", "subscriber_text": subscriber_text, "video_count_text": handle_txt,
+        "avatar": thumb, "description": _text(c.get("descriptionSnippet")),
+    }
+
+
+def parse_shorts(sv: dict) -> dict | None:
+    """Normaliza `shortsLockupViewModel` (Short do YouTube)."""
+    if not isinstance(sv, dict):
+        return None
+    tap = sv.get("onTap") if isinstance(sv.get("onTap"), dict) else {}
+    rw = _find_first(tap, "reelWatchEndpoint")
+    vid = ""
+    if isinstance(rw, dict):
+        vid = str(rw.get("videoId") or "")
+    if not vid:
+        ent = str(sv.get("entityId") or "")
+        if "-" in ent:
+            cand = ent.rsplit("-", 1)[-1]
+            if len(cand) == 11:
+                vid = cand
+    if not vid:
+        # fallback pela URL /shorts/<id>
+        sjson = json.dumps(sv, ensure_ascii=False)
+        m = re.search(r"/shorts/([A-Za-z0-9_-]{11})", sjson)
+        if m:
+            vid = m.group(1)
+    if not vid:
+        return None
+    ov = sv.get("overlayMetadata") if isinstance(sv.get("overlayMetadata"), dict) else {}
+    primary = ov.get("primaryText")
+    title = str(primary.get("content") or _text(primary) or "") if isinstance(primary, dict) else _text(primary)
+    if not title:
+        acc = str(sv.get("accessibilityText") or "")
+        title = acc.split(" - ver o Shorts")[0].split(",")[0].strip() if acc else "Shorts"
+    views_text = ""
+    second = ov.get("secondRow") if isinstance(ov.get("secondRow"), dict) else {}
+    for part in (second.get("metadataParts") or []):
+        txt = _text((part or {}).get("text")) if isinstance(part, dict) else ""
+        if txt:
+            views_text = txt
+            break
+    thumb = ""
+    tv = ((sv.get("thumbnailViewModel") or {}).get("thumbnailViewModel") or {}).get("image") or {}
+    srcs = tv.get("sources") or []
+    if srcs:
+        thumb = str((srcs[-1] or {}).get("url") or "")
+    if not thumb and isinstance(rw, dict):
+        th = ((rw.get("thumbnail") or {}).get("thumbnails")) or []
+        if th:
+            thumb = str((th[-1] or {}).get("url") or "")
+    return {
+        "video_id": vid, "title": title or "Shorts", "channel": "Shorts",
+        "channel_id": "", "channel_ref": "", "thumbnail": thumb, "avatar": "",
+        "live": False, "short": True, "duration_text": "Shorts",
+        "views_text": views_text, "published": "", "set_video_id": "", "later": False,
+    }
+
+
+def walk_items(obj) -> list[dict]:
+    """Extrai todos os vídeos/lives (lockup/videoRenderer/playlistVideoRenderer) de uma resposta."""
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(item: dict | None) -> None:
+        if not item:
+            return
+        vid = item.get("video_id")
+        if not vid or vid in seen:
+            return
+        seen.add(vid)
+        out.append(item)
+
+    def visit(node) -> None:
+        if isinstance(node, dict):
+            if "lockupViewModel" in node and isinstance(node["lockupViewModel"], dict):
+                add(parse_lockup(node["lockupViewModel"]))
+            for sk in ("shortsLockupViewModel", "shortLockupViewModel"):
+                if sk in node and isinstance(node[sk], dict):
+                    add(parse_shorts(node[sk]))
+            if "videoRenderer" in node and isinstance(node["videoRenderer"], dict):
+                add(parse_video_renderer(node["videoRenderer"]))
+            if "gridVideoRenderer" in node and isinstance(node["gridVideoRenderer"], dict):
+                add(parse_video_renderer(node["gridVideoRenderer"]))
+            if "playlistVideoRenderer" in node and isinstance(node["playlistVideoRenderer"], dict):
+                add(parse_playlist_video(node["playlistVideoRenderer"]))
+            for k, v in node.items():
+                if k in ("lockupViewModel", "videoRenderer", "gridVideoRenderer", "playlistVideoRenderer",
+                         "shortsLockupViewModel", "shortLockupViewModel"):
+                    continue
+                if isinstance(v, (dict, list)):
+                    visit(v)
+        elif isinstance(node, list):
+            for v in node:
+                visit(v)
+
+    visit(obj)
+    return out
+
+
+def _parse_channel_header(data: dict) -> dict:
+    md = ((data.get("metadata") or {}).get("channelMetadataRenderer")) or {}
+    header = data.get("header") or {}
+    ph = header.get("pageHeaderRenderer") or {}
+    title = str(md.get("title") or ph.get("pageTitle") or "")
+    avatar = ""
+    md_thumbs = ((md.get("avatar") or {}).get("thumbnails")) or []
+    if md_thumbs:
+        avatar = str(md_thumbs[-1].get("url") or "")
+    handle = ""
+    subscribers = ""
+    rows = (((((ph.get("content") or {}).get("pageHeaderViewModel") or {}).get("metadata") or {})
+             .get("contentMetadataViewModel") or {}).get("metadataRows")) or []
+    for row in rows:
+        for part in ((row or {}).get("metadataParts") or []):
+            t = ((part or {}).get("text")) or {}
+            txt = str(t.get("content") or _text(t) or "").strip()
+            if txt.startswith("@") and not handle:
+                handle = txt
+            if ("inscrit" in txt.lower() or "subscriber" in txt.lower()) and not subscribers:
+                subscribers = txt
+    if not avatar:
+        dec = ((((ph.get("content") or {}).get("pageHeaderViewModel") or {}).get("image") or {})
+               .get("decoratedAvatarViewModel") or {})
+        srcs = ((((dec.get("avatar") or {}).get("avatarViewModel") or {}).get("image") or {}).get("sources")) or []
+        if srcs:
+            avatar = str(srcs[-1].get("url") or "")
+    vanity = str(md.get("vanityChannelUrl") or "")
+    if not handle and "@" in vanity:
+        handle = "@" + vanity.split("@", 1)[1].strip("/")
+    return {
+        "channel_id": str(md.get("externalId") or ""), "title": title, "handle": handle,
+        "avatar": avatar, "description": str(md.get("description") or "").strip(),
+        "subscriber_text": subscribers, "vanity_url": vanity,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cliente InnerTube
+# ---------------------------------------------------------------------------
+
+class YouTubeClient:
+    def __init__(self) -> None:
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"})
+        self._boot: dict | None = None
+        self._avatar_cache: dict[str, str] = {}
+        self.cookies: dict[str, str] = {}
+        self.authuser = "0"
+        self.page_id = ""
+
+    # -- bootstrap (chave, versão do client, visitor, STS) -------------------------
+    def _boot_file(self) -> Path:
+        return config.cache_dir() / "youtube_boot.json"
+
+    def _load_boot_cache(self) -> dict | None:
+        try:
+            data = json.loads(self._boot_file().read_text(encoding="utf-8"))
+            if isinstance(data, dict) and time.time() - float(data.get("ts") or 0) < 6 * 3600 and data.get("key"):
+                return data
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def boot(self, force: bool = False) -> dict:
+        if self._boot is not None and not force:
+            return self._boot
+        cached = None if force else self._load_boot_cache()
+        if cached is not None:
+            self._boot = cached
+            return cached
+        boot: dict = {}
+        try:
+            html = self.session.get(ORIGIN + "/?hl=pt-BR&gl=BR", timeout=25).text
+            m = re.search(r"ytcfg\.set\((\{.*?\})\);", html)
+            if m:
+                cfg = json.loads(m.group(1))
+                key = str(cfg.get("INNERTUBE_API_KEY") or "")
+                cv = str(cfg.get("INNERTUBE_CLIENT_VERSION") or cfg.get("INNERTUBE_CONTEXT_CLIENT_VERSION") or "")
+                if key and cv:
+                    client_ctx = dict(((cfg.get("INNERTUBE_CONTEXT") or {}).get("client")) or {})
+                    visitor = str(cfg.get("VISITOR_DATA") or client_ctx.get("visitorData") or "")
+                    hl = str(cfg.get("INNERTUBE_CONTEXT_HL") or client_ctx.get("hl") or "pt")
+                    gl = str(cfg.get("INNERTUBE_CONTEXT_GL") or client_ctx.get("gl") or "BR")
+                    boot = {
+                        "key": key, "cv": cv, "visitor": visitor,
+                        "sts": int(cfg.get("STS") or FALLBACK_STS),
+                        "ctx": {"client": {"hl": hl, "gl": gl, "visitorData": visitor,
+                                           "clientName": "WEB", "clientVersion": cv}},
+                        "ts": time.time(),
+                    }
+        except Exception:  # noqa: BLE001
+            boot = {}
+        if not boot:
+            boot = {
+                "key": FALLBACK_KEY, "cv": FALLBACK_CV, "visitor": "", "sts": FALLBACK_STS,
+                "ctx": {"client": {"hl": "pt", "gl": "BR", "visitorData": "", "clientName": "WEB",
+                                   "clientVersion": FALLBACK_CV}},
+                "ts": time.time(),
+            }
+        self._boot = boot
+        try:
+            self._boot_file().write_text(json.dumps(boot), encoding="utf-8")
+        except OSError:
+            pass
+        return boot
+
+    # -- autenticação por cookies ----------------------------------------------------
+    def set_auth(self, cookies: dict | None, authuser: str = "0", page_id: str = "") -> None:
+        clean: dict[str, str] = {}
+        for k, v in (cookies or {}).items():
+            if isinstance(k, str) and isinstance(v, str) and k in COOKIE_NAMES and v:
+                clean[k] = v
+        self.cookies = clean
+        self.authuser = str(authuser or "0")
+        self.page_id = str(page_id or "")
+
+    def clear_auth(self) -> None:
+        self.cookies = {}
+        self.authuser = "0"
+        self.page_id = ""
+
+    @property
+    def logged_in(self) -> bool:
+        return bool(self.cookies.get("LOGIN_INFO") and (self.cookies.get("SAPISID") or self.cookies.get("__Secure-3PAPISID") or self.cookies.get("__Secure-1PAPISID")))
+
+    def _cookie_header(self) -> str:
+        return "; ".join(f"{k}={v}" for k, v in self.cookies.items() if k in COOKIE_NAMES)
+
+    def _auth_headers(self, authuser: str | None = None, page_id: str | None = None) -> dict:
+        ts = str(int(time.time()))
+        parts: list[str] = []
+        for prefix, name in (("SAPISIDHASH", "SAPISID"), ("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")):
+            val = self.cookies.get(name)
+            if not val and name == "SAPISID":
+                val = self.cookies.get("__Secure-3PAPISID") or self.cookies.get("__Secure-1PAPISID")
+            if val:
+                h = hashlib.sha1(f"{ts} {val} {ORIGIN}".encode("utf-8")).hexdigest()
+                parts.append(f"{prefix} {ts}_{h}")
+        headers = {
+            "Authorization": " ".join(parts), "X-Origin": ORIGIN, "Origin": ORIGIN,
+            "X-Goog-AuthUser": str(authuser if authuser is not None else self.authuser),
+            "Cookie": self._cookie_header(), "X-Youtube-Bootstrap-Logged-In": "true",
+        }
+        pid = self.page_id if page_id is None else page_id
+        if pid:
+            headers["X-Goog-PageId"] = pid
+        return headers
+
+    def _context_for(self, page_id: str) -> dict:
+        ctx = json.loads(json.dumps(self.boot()["ctx"]))
+        if page_id:
+            user = ctx.get("user") if isinstance(ctx.get("user"), dict) else {}
+            user["onBehalfOfUser"] = page_id
+            ctx["user"] = user
+        return ctx
+
+    def innertube(self, endpoint: str, body: dict, *, auth: bool = False, authuser: str | None = None,
+                 referer: str | None = None, timeout: int | tuple = 25, page_id: str | None = None) -> dict:
+        boot = self.boot()
+        pid = self.page_id if page_id is None else page_id
+        headers = {
+            "Content-Type": "application/json", "Accept": "application/json",
+            "X-YouTube-Client-Name": "1", "X-YouTube-Client-Version": boot["cv"],
+            "X-Goog-Visitor-Id": boot.get("visitor") or "", "Origin": ORIGIN,
+            "Referer": referer or (ORIGIN + "/"), "X-Goog-Api-Format-Version": "1",
+        }
+        if auth and self.cookies:
+            headers.update(self._auth_headers(authuser, page_id))
+            if referer:
+                headers["Referer"] = referer
+        url = f"{ORIGIN}/youtubei/v1/{endpoint}?key={boot['key']}&prettyPrint=false"
+        # `onBehalfOfUser` (canal de marca) só faz sentido em chamadas autenticadas; em chamadas
+        # anônimas o YouTube recusaria o contexto pedindo credenciais.
+        ctx_pid = pid if (auth and self.cookies) else ""
+        try:
+            r = self.session.post(url, headers=headers, json={"context": self._context_for(ctx_pid), **body}, timeout=timeout)
+        except requests.RequestException as exc:
+            raise YouTubeAPIError(f"Falha de rede ao falar com o YouTube: {exc}") from exc
+        if r.status_code in (401, 403):
+            raise YouTubeAPIError("Sessão do YouTube expirada ou sem permissão. Entre na sua conta novamente.", status=r.status_code, auth_error=True)
+        if r.status_code >= 400:
+            raise YouTubeAPIError(f"O YouTube recusou a requisição (HTTP {r.status_code}).", status=r.status_code)
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise YouTubeAPIError("Resposta inválida do YouTube.") from exc
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _assert_logged_in(data: dict) -> None:
+        s = json.dumps(data)
+        if re.search(r'"key":\s*"logged_in",\s*"value":\s*"0"', s):
+            raise YouTubeAPIError("Sua sessão do YouTube expirou. Entre na sua conta novamente.", status=401, auth_error=True)
+
+    # -- leituras públicas -----------------------------------------------------------
+    def search(self, query: str, *, live_only: bool = False) -> dict:
+        body: dict = {"query": query}
+        if live_only:
+            body["params"] = "EgJAAQ%3D%3D"
+        data = self.innertube("search", body)
+        videos = walk_items(data)
+        channels: list[dict] = []
+        seen: set[str] = set()
+        for cr in _find_key(data, "channelRenderer"):
+            ch = parse_channel_renderer(cr if isinstance(cr, dict) else {})
+            if ch and ch["channel_id"] not in seen:
+                seen.add(ch["channel_id"])
+                channels.append(ch)
+        videos = self._fill_missing_avatars(videos, fetch=True)
+        return {"videos": videos, "channels": channels}
+
+    def player_info(self, video_id: str, *, auth: bool = False) -> dict:
+        """Metadados do `player` (sem URLs de mídia; usado para estado da live e estatísticas).
+
+        Usa a sessão autenticada (`auth=True`) quando há login: sem os cookies o YouTube responde
+        LOGIN_REQUIRED ("confirme que você não é um robô") e o estado da live viria vazio/falso.
+        """
+        boot = self.boot()
+        data = self.innertube("player", {
+            "videoId": video_id,
+            "contentCheckOk": True, "racyCheckOk": True,
+            "context": dict(boot["ctx"], client=dict(boot["ctx"]["client"])),
+            "playbackContext": {"contentPlaybackContext": {"signatureTimestamp": boot.get("sts") or FALLBACK_STS}},
+        }, auth=bool(auth))
+        vd = data.get("videoDetails") or {}
+        ps = data.get("playabilityStatus") or {}
+        pm = ((data.get("microformat") or {}).get("playerMicroformatRenderer") or {})
+        lbd = pm.get("liveBroadcastDetails") if isinstance(pm.get("liveBroadcastDetails"), dict) else {}
+        sd = data.get("streamingData") if isinstance(data.get("streamingData"), dict) else {}
+        status = str(ps.get("status") or "")
+        is_live_content = "isLiveContent" in vd
+        is_live = bool(vd.get("isLive"))
+        if isinstance(lbd, dict) and lbd:
+            if "isLiveNow" in lbd:
+                is_live = bool(lbd.get("isLiveNow"))
+            elif lbd.get("endTimestamp") and not lbd.get("startTimestamp"):
+                is_live = False
+        return {
+            "video_id": video_id, "title": str(vd.get("title") or pm.get("title") or ""),
+            "is_live": is_live,
+            "is_live_content": bool(vd.get("isLiveContent")) if is_live_content else False,
+            "live_now": (bool(lbd.get("isLiveNow")) if (isinstance(lbd, dict) and "isLiveNow" in lbd) else None),
+            "status": status,
+            "reason": str(ps.get("reason") or ""),
+            "channel_id": str(vd.get("channelId") or pm.get("externalChannelId") or ""),
+            "author": str(vd.get("author") or pm.get("ownerChannelName") or ""),
+            "view_count": str(vd.get("viewCount") or pm.get("viewCount") or ""),
+            "start_timestamp": str(lbd.get("startTimestamp") or "") if isinstance(lbd, dict) else "",
+            "end_timestamp": str(lbd.get("endTimestamp") or "") if isinstance(lbd, dict) else "",
+            "category": str(pm.get("category") or ""),
+            "publish_date": str(pm.get("publishDate") or ""),
+            "duration": int(vd.get("lengthSeconds") or 0),
+            "hls_manifest_url": bool(sd.get("hlsManifestUrl")),
+            "live_stream_offline": status == "LIVE_STREAM_OFFLINE",
+        }
+
+    def stream_live_state(self, video_id: str) -> bool | None:
+        """True = ao vivo, False = encerrado/offline, None = incerto (não fechar a tela)."""
+        try:
+            info = self.player_info(video_id, auth=self.logged_in)
+        except Exception:  # noqa: BLE001
+            return None
+        status = info.get("status") or ""
+        if info.get("live_now") is not None:
+            if info.get("live_now"):
+                return True
+            if status == "LIVE_STREAM_OFFLINE" or info.get("is_live_content") or info.get("end_timestamp"):
+                return False
+            return False if status == "OK" else None
+        if status == "LIVE_STREAM_OFFLINE":
+            return False
+        if status == "OK":
+            if info.get("is_live"):
+                return True
+            if info.get("is_live_content"):
+                return False
+            # não é mais uma live (ex.: virou vídeo comum) — para uma tela de live, encerrou
+            return False if info.get("title") else None
+        # LOGIN_REQUIRED / ERROR / UNPLAYABLE: o YouTube não confirmou nada
+        if info.get("is_live"):
+            return True
+        return None
+
+    def next_info(self, video_id: str, *, auth: bool | None = None) -> dict:
+        """Informações da página de assistir: título, canal, curtidas, chat, relacionados."""
+        use_auth = self.logged_in if auth is None else bool(auth)
+        data = self.innertube("next", {"videoId": video_id}, auth=use_auth, referer=f"{ORIGIN}/watch?v={video_id}")
+        info: dict = {
+            "video_id": video_id, "title": "", "channel": "", "channel_id": "", "channel_ref": "",
+            "avatar": "", "subscriber_text": "", "views_text": "", "published": "", "description": "",
+            "is_live": False, "like_status": "INDIFFERENT", "like_count": "",
+            "chat_continuation": "", "chat_replay": False, "chat_available": False, "chat_message": "",
+            "related": [],
+        }
+        contents = data.get("contents") or {}
+        twocol = contents.get("twoColumnWatchNextResults") or {}
+        results = ((twocol.get("results") or {}).get("results") or {}).get("contents") or []
+        primary = None
+        secondary = None
+        for c in results:
+            if not isinstance(c, dict):
+                continue
+            if "videoPrimaryInfoRenderer" in c and primary is None:
+                primary = c["videoPrimaryInfoRenderer"]
+            if "videoSecondaryInfoRenderer" in c and secondary is None:
+                secondary = c["videoSecondaryInfoRenderer"]
+        if isinstance(primary, dict):
+            info["title"] = _text(primary.get("title"))
+            vcr = (((primary.get("viewCount") or {}).get("videoViewCountRenderer")) or {})
+            info["views_text"] = _text(vcr.get("viewCount")) or ""
+            info["is_live"] = bool(vcr.get("isLive"))
+            info["published"] = _text(primary.get("relativeDateText")) or _text(primary.get("dateText"))
+            ps = json.dumps(primary, ensure_ascii=False)
+            ms = re.search(r'"likeStatus":\s*"(LIKE|DISLIKE|INDIFFERENT)"', ps)
+            if ms:
+                info["like_status"] = ms.group(1)
+            mc = re.search(
+                r'"(?:expandedLikeCountIfIndifferent|likeCountIfIndifferent|expandedLikeCountIfLiked|likeCountIfLiked'
+                r'|expandedLikeCountIfDisliked|likeCountIfDisliked)":\s*(?:\{[^{}]*?"content":\s*)?"([^"]+)"', ps)
+            if mc:
+                info["like_count"] = mc.group(1)
+        if isinstance(secondary, dict):
+            owner = ((((secondary.get("owner") or {}).get("videoOwnerRenderer")) or {}))
+            oruns = ((owner.get("title") or {}).get("runs")) or []
+            if oruns and isinstance(oruns[0], dict):
+                info["channel"] = str(oruns[0].get("text") or "")
+                be = (((oruns[0].get("navigationEndpoint") or {}).get("browseEndpoint")) or {})
+                info["channel_id"] = str(be.get("browseId") or "")
+                info["channel_ref"] = str(be.get("canonicalBaseUrl") or "")
+            othumbs = ((owner.get("thumbnail") or {}).get("thumbnails")) or []
+            if othumbs:
+                info["avatar"] = str(othumbs[-1].get("url") or "")
+            info["subscriber_text"] = _text(owner.get("subscriberCountText"))
+            desc = secondary.get("attributedDescription") or {}
+            if isinstance(desc, dict) and desc.get("content"):
+                info["description"] = str(desc.get("content") or "")
+            elif isinstance(secondary.get("description"), dict):
+                info["description"] = _text(secondary.get("description")) or ""
+        # chat
+        bar = twocol.get("conversationBar") or {}
+        lcr = bar.get("liveChatRenderer") if isinstance(bar, dict) else None
+        if isinstance(lcr, dict):
+            conts = lcr.get("continuations") or []
+            cont = ""
+            if conts and isinstance(conts[0], dict):
+                cont = str((((conts[0].get("reloadContinuationData") or {}).get("continuation"))) or "")
+            if cont:
+                info["chat_available"] = True
+                info["chat_continuation"] = cont
+                info["chat_replay"] = bool(lcr.get("isReplay"))
+        elif isinstance(bar, dict) and bar.get("conversationBarRenderer"):
+            msg = _find_first(bar, "messageRenderer")
+            info["chat_message"] = _text(msg.get("text")) if isinstance(msg, dict) else ""
+        # relacionados
+        sec = ((twocol.get("secondaryResults") or {}).get("secondaryResults") or {})
+        rel = walk_items(sec.get("results") or [])
+        info["related"] = [r for r in rel if r.get("video_id") != video_id]
+        return info
+
+    # -- comentários de vídeos ---------------------------------------------------------
+    @staticmethod
+    def _truthy(v) -> bool:
+        return v is True or (isinstance(v, str) and v.strip().lower() in ("true", "1"))
+
+    @staticmethod
+    def _comment_section_token(data: dict) -> str:
+        for sec in _find_key(data, "itemSectionRenderer"):
+            if isinstance(sec, dict) and str(sec.get("sectionIdentifier") or "") == "comment-item-section":
+                tok = _find_first(sec, "token")
+                if tok:
+                    return str(tok)
+        return ""
+
+    def _parse_comments_page(self, data: dict) -> dict:
+        """Traduz uma resposta de /next com comentários (porta da lógica do TeleSpec)."""
+        page: dict = {"total": "", "comments": [], "next": "", "sorts": [], "create_params": "", "disabled": False}
+        ents: dict[str, dict] = {}
+        for muts in _find_key(data, "mutations"):
+            if not isinstance(muts, list):
+                continue
+            for m in muts:
+                if isinstance(m, dict) and m.get("entityKey"):
+                    pl = m.get("payload")
+                    if isinstance(pl, dict):
+                        ents[str(m["entityKey"])] = pl
+
+        def ent(key, kind):
+            pl = ents.get(str(key or ""))
+            if not isinstance(pl, dict):
+                return None
+            val = pl.get(kind)
+            return val if isinstance(val, dict) else None
+
+        def one(vm: dict, is_reply: bool, replies=None):
+            e = ent(vm.get("commentKey"), "commentEntityPayload")
+            if not e:
+                return None
+            p = e.get("properties") if isinstance(e.get("properties"), dict) else {}
+            tb = e.get("toolbar") if isinstance(e.get("toolbar"), dict) else {}
+            au = e.get("author") if isinstance(e.get("author"), dict) else {}
+            likes = str(tb.get("likeCountNotliked") or "").strip()
+            if not likes or not any(ch.isdigit() for ch in likes) or likes == "0":
+                likes = ""
+            surf = ent(vm.get("toolbarSurfaceKey"), "engagementToolbarSurfaceEntityPayload")
+            reply_params = str(_find_first(surf or {}, "createReplyParams") or "")
+            replies_token = ""
+            reply_count = str(tb.get("replyCount") or "").strip()
+            if isinstance(replies, dict):
+                rr = replies.get("commentRepliesRenderer") if isinstance(replies.get("commentRepliesRenderer"), dict) else {}
+                replies_token = str(_find_first(rr, "token") or _find_first(replies, "token") or "")
+            return {
+                "id": str(p.get("commentId") or vm.get("commentId") or ""),
+                "author": str(au.get("displayName") or ""),
+                "channel_id": str(au.get("channelId") or ""),
+                "avatar": str(au.get("avatarThumbnailUrl") or ""),
+                "text": _text(p.get("content")),
+                "time": str(p.get("publishedTime") or ""),
+                "likes": likes,
+                "replies": reply_count if (reply_count and reply_count != "0") else "",
+                "replies_token": replies_token,
+                "reply_params": reply_params,
+                "creator": self._truthy(au.get("isCreator")),
+                "mine": self._truthy(au.get("isCurrentUser")),
+                "is_reply": is_reply,
+            }
+
+        for items in _find_key(data, "continuationItems"):
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                if isinstance(it.get("commentsHeaderRenderer"), dict):
+                    h = it["commentsHeaderRenderer"]
+                    page["total"] = _text(h.get("countText"))
+                    cr = h.get("createRenderer") if isinstance(h.get("createRenderer"), dict) else {}
+                    page["create_params"] = str(_find_first(cr, "createCommentParams") or "")
+                    for sub in _find_key(h, "subMenuItems"):
+                        if not isinstance(sub, list):
+                            continue
+                        for sitem in sub:
+                            if not isinstance(sitem, dict):
+                                continue
+                            tok = _find_first(sitem, "token")
+                            if tok:
+                                title = sitem.get("title")
+                                title = _text(title) if not isinstance(title, str) else title
+                                page["sorts"].append((title or str(title), str(tok)))
+                elif isinstance(it.get("commentThreadRenderer"), dict):
+                    t = it["commentThreadRenderer"]
+                    vm = ((t.get("commentViewModel") or {}).get("commentViewModel")) if isinstance(t.get("commentViewModel"), dict) else {}
+                    if isinstance(vm, dict):
+                        c = one(vm, False, t.get("replies"))
+                        if c:
+                            page["comments"].append(c)
+                elif isinstance(it.get("commentViewModel"), dict):
+                    c = one(it["commentViewModel"], True, None)
+                    if c:
+                        page["comments"].append(c)
+                elif isinstance(it.get("continuationItemRenderer"), dict):
+                    tok = _find_first(it["continuationItemRenderer"], "token")
+                    if tok:
+                        page["next"] = str(tok)
+        return page
+
+    def comments_page(self, token: str) -> dict:
+        data = self.innertube("next", {"continuation": token}, auth=bool(self.cookies))
+        return self._parse_comments_page(data)
+
+    def comments(self, video_id: str) -> dict:
+        """Primeira página de comentários do vídeo (ordenação Principais)."""
+        d = self.innertube("next", {"videoId": video_id}, auth=bool(self.cookies),
+                           referer=f"{ORIGIN}/watch?v={video_id}")
+        tok = self._comment_section_token(d)
+        if not tok:
+            return {"total": "", "comments": [], "next": "", "sorts": [], "create_params": "",
+                    "disabled": True, "video_id": video_id}
+        page = self.comments_page(tok)
+        page["video_id"] = video_id
+        return page
+
+    def post_comment(self, video_id: str, text: str, create_params: str = "") -> dict:
+        """Publica um comentário na conta conectada. Retorna {"id": ...}."""
+        if not self.logged_in:
+            raise YouTubeAPIError("Entre na sua conta YouTube para comentar.", status=401, auth_error=True)
+        msg = (text or "").strip()
+        if not msg:
+            raise YouTubeAPIError("Escreva um comentário antes de enviar.")
+        params = str(create_params or "")
+        if not params:
+            page = self.comments(video_id)
+            params = str(page.get("create_params") or "")
+        if not params:
+            raise YouTubeAPIError("O YouTube não liberou comentar neste vídeo (comentários desativados ou restritos).")
+        data = self.innertube(
+            "comment/create_comment",
+            {"createCommentParams": params, "commentText": msg},
+            auth=True, referer=f"{ORIGIN}/watch?v={video_id}",
+        )
+        ok = False
+        for key in ("commentThreadRenderer", "commentViewModel", "commentRenderer"):
+            if _find_first(data, key) is not None:
+                ok = True
+                break
+        if not ok:
+            actions = data.get("actions")
+            if isinstance(actions, list) and actions and _find_first(data, "errorMessage") is None:
+                ok = True
+        if not ok:
+            err = _find_first(data, "errorMessage")
+            detail = ""
+            if isinstance(err, dict):
+                detail = _text(err.get("message")) or _text(err)
+            elif isinstance(err, str):
+                detail = err
+            if not detail:
+                detail = _text(_find_first(data, "error")) or ""
+            raise YouTubeAPIError(
+                "O YouTube recusou o comentário" + (f": {ellipsis(detail, 160)}" if detail else "."),
+                status=401 if "login" in detail.lower() or "sign in" in detail.lower() else None,
+                auth_error=("login" in detail.lower() or "sign in" in detail.lower()),
+            )
+        cid = ""
+        for payload in _find_key(data, "commentEntityPayload"):
+            if isinstance(payload, dict):
+                props = payload.get("properties") if isinstance(payload.get("properties"), dict) else {}
+                cid = str(props.get("commentId") or "")
+                if cid:
+                    break
+        if not cid:
+            cid = "posted-" + uuid.uuid4().hex[:11]
+        return {"id": cid}
+
+    def resolve_channel_ref(self, ref: str) -> str:
+        ref = (ref or "").strip()
+        if re.match(r"^UC[0-9A-Za-z_-]{22}$", ref):
+            return ref
+        url = ref if ref.startswith("http") else f"{ORIGIN}/{ref.lstrip('/')}"
+        try:
+            data = self.innertube("navigation/resolve_url", {"url": url})
+            bid = str((((data.get("endpoint") or {}).get("browseEndpoint")) or {}).get("browseId") or "")
+            if bid.startswith("UC"):
+                return bid
+        except YouTubeAPIError:
+            pass
+        raise YouTubeAPIError("Canal do YouTube não encontrado.")
+
+    def get_channel(self, channel_id: str, tab: str = "videos") -> dict:
+        body: dict = {"browseId": channel_id}
+        if tab == "videos":
+            body["params"] = TAB_VIDEOS
+        elif tab == "live":
+            body["params"] = TAB_LIVE
+        data = self.innertube("browse", body)
+        header = _parse_channel_header(data)
+        header["channel_id"] = header.get("channel_id") or channel_id
+        header["items"] = walk_items(data)
+        header["tab"] = tab
+        return header
+
+    def channel_avatar(self, ref: str) -> str:
+        """Avatar do canal (cacheado): usado para completar listas que não trazem a imagem."""
+        ref = (ref or "").strip()
+        if not ref:
+            return ""
+        key = ref.lower()
+        if key in self._avatar_cache:
+            return self._avatar_cache[key]
+        cid = ref
+        try:
+            if not re.match(r"^UC[0-9A-Za-z_-]{22}$", ref):
+                cid = self.resolve_channel_ref(ref)
+        except Exception:  # noqa: BLE001
+            cid = ""
+        avatar = ""
+        if cid:
+            try:
+                data = self.innertube("browse", {"browseId": cid})
+                header = _parse_channel_header(data)
+                avatar = str(header.get("avatar") or "")
+            except Exception:  # noqa: BLE001
+                avatar = ""
+        self._avatar_cache[key] = avatar
+        if cid:
+            self._avatar_cache[str(cid).lower()] = avatar
+        return avatar
+
+    def _fill_missing_avatars(self, items: list[dict], *, fetch: bool = True) -> list[dict]:
+        """Preenche `avatar` dos itens usando irmãos do mesmo canal e, se preciso, o canal no YouTube."""
+        if not items:
+            return items
+        known: dict[str, str] = {}
+        for it in items:
+            av = str(it.get("avatar") or "")
+            if not av:
+                continue
+            for k in (it.get("channel_id"), it.get("channel_ref"), it.get("channel")):
+                kk = str(k or "").strip().lower()
+                if kk:
+                    known.setdefault(kk, av)
+        for it in items:
+            if it.get("avatar"):
+                continue
+            for k in (it.get("channel_id"), it.get("channel_ref"), it.get("channel")):
+                kk = str(k or "").strip().lower()
+                if kk and kk in known:
+                    it["avatar"] = known[kk]
+                    break
+        if not fetch:
+            return items
+        missing: list[tuple[dict, str]] = []
+        refs: set[str] = set()
+        for it in items:
+            if it.get("avatar"):
+                continue
+            ref = str(it.get("channel_id") or it.get("channel_ref") or "").strip()
+            if ref:
+                missing.append((it, ref))
+                refs.add(ref)
+        if not refs:
+            return items
+        fetched: dict[str, str] = {}
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                futs = {r: ex.submit(self.channel_avatar, r) for r in list(refs)[:24]}
+                for r, fut in futs.items():
+                    try:
+                        fetched[r] = fut.result(timeout=8)
+                    except Exception:  # noqa: BLE001
+                        fetched[r] = ""
+        except Exception:  # noqa: BLE001
+            pass
+        for it, ref in missing:
+            av = fetched.get(ref) or self._avatar_cache.get(ref.lower(), "")
+            if av:
+                it["avatar"] = av
+        return items
+
+    # -- feeds autenticados -------------------------------------------------------------
+    def _parse_home_chips(self, data: dict) -> list[dict]:
+        chips: list[dict] = []
+        seen: set[str] = set()
+        for bar in _find_key(data, "feedFilterChipBarRenderer"):
+            if not isinstance(bar, dict):
+                continue
+            for item in (bar.get("contents") or []):
+                if not isinstance(item, dict):
+                    continue
+                r = item.get("chipCloudChipRenderer")
+                if not isinstance(r, dict):
+                    continue
+                title = _text(r.get("text")).strip()
+                if not title or title.lower() in seen:
+                    continue
+                seen.add(title.lower())
+                tok = ""
+                nav = r.get("navigationEndpoint") if isinstance(r.get("navigationEndpoint"), dict) else {}
+                cc = nav.get("continuationCommand") if isinstance(nav.get("continuationCommand"), dict) else {}
+                tok = str(cc.get("token") or _find_first(nav, "token") or "")
+                chips.append({"title": title, "token": tok, "selected": bool(r.get("isSelected"))})
+        if chips and not any(c.get("selected") for c in chips):
+            chips[0]["selected"] = True
+        return chips
+
+    def home_bundle(self) -> dict:
+        """Início do YouTube: chips de assuntos (puxados do perfil) + vídeos/lives/Shorts."""
+        data = self.innertube("browse", {"browseId": "FEwhat_to_watch"}, auth=True)
+        self._assert_logged_in(data)
+        chips = self._parse_home_chips(data)
+        items = self._fill_missing_avatars(walk_items(data), fetch=False)
+        return {"chips": chips, "items": items}
+
+    def home_chip(self, token: str) -> list[dict]:
+        """Feed filtrado por um chip de assunto do Início (continuação do browse)."""
+        data = self.innertube("browse", {"continuation": token}, auth=True)
+        self._assert_logged_in(data)
+        return self._fill_missing_avatars(walk_items(data), fetch=False)
+
+    def home(self) -> list[dict]:
+        data = self.innertube("browse", {"browseId": "FEwhat_to_watch"}, auth=True)
+        self._assert_logged_in(data)
+        return self._fill_missing_avatars(walk_items(data), fetch=False)
+
+    def subscriptions(self) -> list[dict]:
+        data = self.innertube("browse", {"browseId": "FEsubscriptions"}, auth=True)
+        self._assert_logged_in(data)
+        return self._fill_missing_avatars(walk_items(data))
+
+    def watch_later(self) -> list[dict]:
+        data = self.innertube("browse", {"browseId": "VLWL"}, auth=True)
+        self._assert_logged_in(data)
+        items = self._fill_missing_avatars(walk_items(data))
+        for it in items:
+            it["later"] = True
+        return items
+
+    def edit_watch_later(self, video_id: str, add: bool) -> bool:
+        if not self.logged_in:
+            raise YouTubeAPIError("Entre na sua conta YouTube para usar “Assistir mais tarde”.", status=401, auth_error=True)
+        action = ({"action": "ACTION_ADD_VIDEO", "addedVideoId": video_id} if add
+                  else {"action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video_id})
+        data = self.innertube("browse/edit_playlist", {"playlistId": "WL", "actions": [action]}, auth=True)
+        status = str(data.get("status") or "")
+        if status == "STATUS_SUCCEEDED":
+            return True
+        s = json.dumps(data)
+        if "sign" in s.lower() and ("login" in s.lower() or "signin" in s.lower()):
+            raise YouTubeAPIError("Entre na sua conta YouTube para usar “Assistir mais tarde”.", status=401, auth_error=True)
+        if status == "STATUS_FAILED":
+            raise YouTubeAPIError("O YouTube não permitiu atualizar “Assistir mais tarde”.")
+        return True
+
+    def set_rating(self, video_id: str, action: str) -> bool:
+        """action: 'like' | 'dislike' | 'none'."""
+        if not self.logged_in:
+            raise YouTubeAPIError("Entre na sua conta YouTube para curtir ou descurtir vídeos.", status=401, auth_error=True)
+        ep = {"like": "like/like", "dislike": "like/dislike", "none": "like/removelike"}.get(action)
+        if ep is None:
+            raise YouTubeAPIError("Ação de avaliação inválida.")
+        referer = f"{ORIGIN}/watch?v={video_id}"
+        body: dict = {"target": {"videoId": video_id}}
+        # o cliente web envia um `params` opaco por ação (obtido na página de assistir)
+        try:
+            nxt = self.innertube("next", {"videoId": video_id}, auth=True, referer=referer)
+            ns = json.dumps(nxt, ensure_ascii=False)
+            key = {"like": "likeParams", "dislike": "dislikeParams", "none": "removeLikeParams"}[action]
+            m = re.search(r'"' + key + r'":\s*"([^"]+)"', ns)
+            if m:
+                body["params"] = m.group(1)
+        except YouTubeAPIError:
+            pass
+        self.innertube(ep, body, auth=True, referer=referer)
+        return True
+
+    # -- contas Google ---------------------------------------------------------------------
+    def account_menu(self, authuser: str | None = None, timeout=20, page_id: str | None = None) -> dict | None:
+        data = self.innertube("account/account_menu", {}, auth=True, authuser=authuser, timeout=timeout, page_id=page_id)
+        pop = None
+        for a in (data.get("actions") or []):
+            if isinstance(a, dict):
+                mp = ((((a.get("openPopupAction") or {}).get("popup") or {}).get("multiPageMenuRenderer")) or {})
+                if mp:
+                    pop = mp
+        hdr = (pop or {}).get("header") or {}
+        act = hdr.get("activeAccountHeaderRenderer") or {}
+        name = _text(act.get("accountName"))
+        handle = _text(act.get("channelHandle"))
+        photo = ((((act.get("accountPhoto") or {}).get("thumbnails")) or [{}])[0].get("url") or "")
+        g = hdr.get("googleAccountHeaderRenderer") or {}
+        email = _text(g.get("email"))
+        gname = _text(g.get("name"))
+        if not (name or handle or gname):
+            return None
+        return {"name": name or gname or handle, "email": email, "handle": handle, "avatar": str(photo or "")}
+
+    def enumerate_accounts(self, cookies: dict, max_index: int = 10) -> list[dict]:
+        """Lista as contas Google válidas no jar de cookies (X-Goog-AuthUser 0..N)."""
+        saved = (self.cookies, self.authuser, self.page_id)
+        self.set_auth(cookies, "0", "")
+        out: list[dict] = []
+        misses = 0
+        try:
+            if not self.logged_in:
+                return []
+            for idx in range(max_index):
+                self.authuser = str(idx)
+                info = None
+                try:
+                    info = self.account_menu(str(idx), timeout=(3.5, 4.5))
+                except YouTubeAPIError as exc:
+                    if exc.status is None:
+                        # falha de rede/timeout: não insiste neste perfil (sessão provavelmente morta)
+                        break
+                    if exc.status in (400, 401, 403, 404) or exc.auth_error:
+                        info = None
+                    else:
+                        raise
+                if not info:
+                    misses += 1
+                    # índices inválidos seguidos encerram a varredura (perfis sem sessão válida custam
+                    # no máximo 3 requisições; contas válidas normalmente são contíguas)
+                    if (out and misses >= 2) or (not out and misses >= 3):
+                        break
+                    continue
+                misses = 0
+                out.append({"authuser": str(idx), **info})
+        finally:
+            self.cookies, self.authuser, self.page_id = saved
+        return out
+
+    @staticmethod
+    def _identity_of_account_item(a: dict) -> tuple[str, str]:
+        page = ""
+        auth = ""
+        tokens = ((((a.get("serviceEndpoint") or {}).get("selectActiveIdentityEndpoint")) or {}).get("supportedTokens")) or []
+        for t in tokens:
+            if not isinstance(t, dict):
+                continue
+            if isinstance(t.get("pageIdToken"), dict):
+                page = str((t.get("pageIdToken") or {}).get("pageId") or "")
+            su = str(((t.get("accountSigninToken") or {}).get("signinUrl")) or "")
+            m = re.search(r"[?&]authuser=(\d+)", su)
+            if m:
+                auth = m.group(1)
+        return auth, page
+
+    @staticmethod
+    def _channel_from_item(a: dict, authuser: str, default_name: str = "", email: str = "") -> dict:
+        thumbs = (((a.get("accountPhoto") or {}).get("thumbnails")) or [])
+        avatar = str(thumbs[-1].get("url") or "") if thumbs else ""
+        name = _text(a.get("accountName")) or default_name
+        handle = _text(a.get("channelHandle"))
+        has_channel = a.get("hasChannel")
+        if has_channel is None:
+            has_channel = True
+        return {
+            "authuser": str(authuser), "page_id": "", "name": name, "handle": handle, "avatar": avatar,
+            "has_channel": bool(has_channel), "email": email, "account_name": default_name,
+            "byline": _text(a.get("accountByline")),
+        }
+
+    def list_channels(self, cookies: dict | None = None) -> list[dict]:
+        """Lista TODOS os canais do YouTube de cada login Google do jar (canal pessoal + canais de marca).
+
+        Usa `account/accounts_list` (normal e a variante "Mudar de canal", que devolve todos os
+        canais de cada conta Google) e confirma cada canal em `account/account_menu` com
+        (authuser, page_id). Retorna itens: authuser, page_id, name, handle, avatar, email, etc.
+
+        Quando `cookies` é informado, trabalha num cliente temporário: não mexe na sessão ativa
+        (importante porque o diálogo de login valida outros perfis em segundo plano).
+        """
+        if cookies is not None:
+            tmp = YouTubeClient()
+            tmp._boot = self._boot if self._boot is not None else self.boot()
+            tmp.session = self.session
+            tmp.set_auth(cookies, "0", "")
+            return tmp._list_channels_active()
+        return self._list_channels_active()
+
+    def _list_channels_active(self) -> list[dict]:
+        if True:
+            if not self.logged_in:
+                return []
+            found: dict[str, dict] = {}
+            emails: set[str] = set()
+            for n in range(0, 10):
+                try:
+                    d = self.innertube("account/accounts_list", {}, auth=True, authuser=str(n), page_id="", timeout=(4, 6))
+                except YouTubeAPIError as exc:
+                    if exc.status in (400, 401, 403, 404) or exc.auth_error or exc.status is None:
+                        break
+                    raise
+                new_any = False
+                for sec in _find_key(d, "accountSectionListRenderer"):
+                    if not isinstance(sec, dict):
+                        continue
+                    hdr = ((sec.get("header") or {}).get("googleAccountHeaderRenderer") or {})
+                    email = _text(hdr.get("email"))
+                    acc_name = _text(hdr.get("name"))
+                    repeat = bool(email and email in emails)
+                    items = list(_find_key(sec, "accountItem")) + list(_find_key(sec, "accountItemRenderer"))
+                    for a in items:
+                        if not isinstance(a, dict):
+                            continue
+                        auth, page = self._identity_of_account_item(a)
+                        if not auth:
+                            auth = str(n)
+                        if repeat:
+                            continue
+                        ch = self._channel_from_item(a, auth, acc_name, email)
+                        ch["page_id"] = page
+                        bucket = found.setdefault(str(n), {"name": acc_name, "email": email, "channels": {}})
+                        if email:
+                            bucket["email"] = email
+                        if acc_name:
+                            bucket["name"] = acc_name
+                        if page not in bucket["channels"]:
+                            bucket["channels"][page] = ch
+                            new_any = True
+                    if email:
+                        emails.add(email)
+                if not new_any:
+                    break
+            # variante "Mudar de canal": lista completa de canais por conta (inclui canais de marca)
+            for auth in list(found.keys()):
+                try:
+                    body = {"requestType": "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER",
+                            "callCircumstance": "SWITCHING_USERS_FULL"}
+                    d = self.innertube("account/accounts_list", body, auth=True, authuser=auth, page_id="", timeout=(4, 6))
+                except YouTubeAPIError:
+                    continue
+                bucket = found[auth]
+                for a in _find_key(d, "accountItemRenderer"):
+                    if not isinstance(a, dict):
+                        continue
+                    _, page = self._identity_of_account_item(a)
+                    if page in bucket["channels"]:
+                        continue
+                    ch = self._channel_from_item(a, auth, bucket["name"], bucket["email"])
+                    ch["page_id"] = page
+                    bucket["channels"][page] = ch
+            # confirma cada canal escolhendo-o no account_menu (authuser + page_id)
+            out: list[dict] = []
+            for auth in sorted(found.keys(), key=lambda x: int(x) if x.isdigit() else 99):
+                bucket = found[auth]
+                for page, ch in bucket["channels"].items():
+                    if not ch.get("has_channel"):
+                        continue
+                    try:
+                        info = self.account_menu(auth, timeout=(4, 6), page_id=page)
+                    except YouTubeAPIError:
+                        info = None
+                    if not info:
+                        continue
+                    ch = dict(ch)
+                    ch["name"] = info.get("name") or ch.get("name") or ""
+                    ch["handle"] = info.get("handle") or ch.get("handle") or ""
+                    ch["avatar"] = info.get("avatar") or ch.get("avatar") or ""
+                    ch["email"] = bucket.get("email") or ch.get("email") or ""
+                    ch["account_name"] = bucket.get("name") or ch.get("account_name") or ""
+                    ch["has_channel"] = True
+                    out.append(ch)
+            return out
+
+    # -- envio no chat ao vivo ---------------------------------------------------------------
+    @staticmethod
+    def _live_message_params(video_id: str, channel_id: str) -> str:
+        def varint(n: int) -> bytes:
+            out = b""
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                out += bytes([b | 0x80]) if n else bytes([b])
+                if not n:
+                    return out
+
+        def field(num: int, data: bytes) -> bytes:
+            return varint((num << 3) | 2) + varint(len(data)) + data
+
+        def vfield(num: int, val: int) -> bytes:
+            return varint((num << 3) | 0) + varint(val)
+
+        ids = field(1, channel_id.encode("utf-8")) + field(2, video_id.encode("utf-8"))
+        msg = field(1, field(5, ids)) + vfield(2, 1) + vfield(3, 4)
+        inner = base64.b64encode(msg).decode("ascii")
+        return base64.b64encode(urllib.parse.quote(inner, safe="").encode("ascii")).decode("ascii")
+
+    def send_live_chat_message(self, video_id: str, channel_id: str, text: str, client_message_id: str) -> None:
+        if not self.logged_in:
+            raise YouTubeAPIError("Entre na sua conta YouTube para enviar mensagens no chat.", status=401, auth_error=True)
+        body = {
+            "richMessage": {"textSegments": [{"text": text}]},
+            "clientMessageId": client_message_id,
+            "params": self._live_message_params(video_id, channel_id or "UC0000000000000000000000"),
+        }
+        try:
+            data = self.innertube("live_chat/send_message", body, auth=True, referer=f"{ORIGIN}/watch?v={video_id}")
+        except YouTubeAPIError as exc:
+            if exc.status == 401:
+                raise YouTubeAPIError("O YouTube não aceitou a mensagem: faça login novamente ou verifique se você pode comentar nesta live.", status=401, auth_error=True) from exc
+            raise
+        s = json.dumps(data)
+        if "dimChatItemAction" in s or "runAttestationCommand" in s:
+            raise YouTubeAPIError("O YouTube recusou a mensagem (pode ser necessário verificação/anti-bot ou o chat está restrito).")
+        if "error" in s.lower() and "addChatItemAction" not in s:
+            raise YouTubeAPIError("O YouTube não aceitou a mensagem neste chat.")
+
+
+# ---------------------------------------------------------------------------
+# yt-dlp: reprodução (qualidades, faixas de áudio, URLs)
+# ---------------------------------------------------------------------------
+
+def _write_netscape_cookies(cookies: dict) -> str:
+    """Arquivo temporário de cookies (formato Netscape) para o yt-dlp em vídeos com restrição."""
+    lines = ["# Netscape HTTP Cookie File"]
+    for k, v in cookies.items():
+        if not k or not v or k.startswith("__Host-"):
+            continue
+        # inclui __Secure-3PSID/__Secure-3PAPISID etc.: o yt-dlp precisa deles para
+        # autenticar lives (sem eles o YouTube pede "confirme que você não é um robô").
+        for dom in (".youtube.com", ".google.com"):
+            lines.append(f"{dom}\tTRUE\t/\tTRUE\t0\t{k}\t{v}")
+    fd, path = tempfile.mkstemp(prefix="liveview-ytcookies-", suffix=".txt")
+    try:
+        import os
+        os.chmod(path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+    return path
+
+
+def _fmt_duration_text(sec) -> str:
+    try:
+        total = int(float(sec or 0))
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _quality_label(f: dict) -> str:
+    note = str(f.get("format_note") or "").strip()
+    if note and not note.lower().startswith(("default", "low", "medium", "high")):
+        return note
+    h = f.get("height") or 0
+    fps = f.get("fps") or 0
+    if h:
+        return f"{int(h)}p{int(round(fps)) if fps and fps > 30 else ''}"
+    return note or "auto"
+
+
+def _display_lang(code: str, note: str, is_original: bool) -> str:
+    name = ""
+    first = (note or "").split(",")[0].strip()
+    low = first.lower()
+    if first and not low.startswith(("low", "medium", "high", "default")):
+        name = (first.replace(" original (default)", "").replace(" original", "")
+                .replace(" - dubbed", "").replace(" - original", "").replace(" dubbed", "").strip())
+    if not name or len(name) > 28:
+        name = LANG_NAMES.get(code, code.upper() if code and code != "und" else "Original")
+    return f"{name} (original)" if is_original else name
+
+
+def _analyze_formats(info: dict) -> dict:
+    """A partir de info do yt-dlp monta: variantes de qualidade e faixas de áudio."""
+    formats = [f for f in (info.get("formats") or []) if isinstance(f, dict)]
+    is_live = bool(info.get("is_live"))
+    variants: list[dict] = []
+    audio_tracks: list[dict] = []
+    if is_live:
+        # lives: formatos HLS muxados (vídeo+áudio)
+        muxed = [f for f in formats
+                 if f.get("protocol", "").startswith("m3u8") and f.get("vcodec") not in (None, "none")
+                 and f.get("acodec") not in (None, "none")]
+        if not muxed:
+            muxed = [f for f in formats if f.get("vcodec") not in (None, "none")]
+        seen: set[str] = set()
+        for f in sorted(muxed, key=lambda x: ((x.get("height") or 0), (x.get("fps") or 0), (x.get("tbr") or 0)), reverse=True):
+            h = int(f.get("height") or 0)
+            fps = float(f.get("fps") or 0)
+            label = f"{h}p{int(round(fps)) if fps and fps > 30 else ''}" if h else _quality_label(f)
+            if label in seen:
+                continue
+            seen.add(label)
+            variants.append({"id": label, "label": label, "height": h, "fps": fps,
+                             "format_id": str(f.get("format_id") or ""), "is_live": True, "raw": f})
+        return {"is_live": True, "variants": variants, "audio_tracks": audio_tracks,
+                "lang_order": [], "original_lang": "und"}
+
+    # VOD: vídeo DASH (https, só vídeo) + progressivos muxados como fallback
+    video_only = [f for f in formats
+                  if f.get("protocol") == "https" and f.get("vcodec") not in (None, "none")
+                  and f.get("acodec") in (None, "none")]
+    muxed = [f for f in formats
+             if f.get("vcodec") not in (None, "none") and f.get("acodec") not in (None, "none")
+             and f.get("protocol") == "https"]
+    pool = video_only if video_only else muxed
+    groups: dict[str, dict] = {}
+    for f in pool:
+        label = _quality_label(f)
+        h = int(f.get("height") or 0)
+        fps = float(f.get("fps") or 0)
+        cur = groups.get(label)
+        # prefere o codec com maior bitrate médio (av01/vp9 costumam ter preferência no yt-dlp)
+        score = (float(f.get("tbr") or 0), float(f.get("preference") or 0) or -float(f.get("source_preference") or 0) * 0)
+        if cur is None or score > cur["score"]:
+            groups[label] = {"label": label, "height": h, "fps": fps, "score": score,
+                             "format_id": str(f.get("format_id") or ""), "muxed": f.get("acodec") not in (None, "none"),
+                             "raw": f}
+    items = sorted(groups.values(), key=lambda g: ((g["height"] or 0), g["fps"] or 0, g["score"][0]), reverse=True)
+    for g in items:
+        variants.append({"id": g["label"], "label": g["label"], "height": g["height"], "fps": g["fps"],
+                         "format_id": g["format_id"], "is_live": False, "muxed": g["muxed"], "raw": g["raw"]})
+
+    # áudios: formatos somente-áudio https (ignora DRC, HLS)
+    aud_groups: dict[str, dict] = {}
+    for f in formats:
+        if f.get("protocol") != "https":
+            continue
+        if f.get("vcodec") not in (None, "none"):
+            continue
+        if f.get("acodec") in (None, "none"):
+            continue
+        note = str(f.get("format_note") or "")
+        if "DRC" in note:
+            continue
+        lang = str(f.get("language") or "").strip() or "und"
+        is_original = (f.get("language_preference") == 10) or ("original" in note.lower())
+        g = aud_groups.setdefault(lang, {"lang": lang, "original": False, "formats": [], "note": note})
+        g["original"] = g["original"] or is_original
+        if is_original:
+            g["note"] = note
+        g["formats"].append(f)
+    def _aud_score(f: dict) -> tuple:
+        note = str(f.get("format_note") or "").lower()
+        q = 3 if "medium" in note else (2 if "high" in note else (1 if "low" in note else 0))
+        codec = 1 if (f.get("acodec") or "") == "opus" or f.get("ext") == "webm" else 0
+        return (q, codec, float(f.get("abr") or f.get("tbr") or 0))
+    for lang, g in aud_groups.items():
+        best = max(g["formats"], key=_aud_score)
+        audio_tracks.append({"lang": lang, "original": bool(g["original"]), "best": best,
+                             "label": _display_lang(lang, g["note"], bool(g["original"])),
+                             "height_rank": 0})
+    audio_tracks.sort(key=lambda t: (0 if t["original"] else 1, t["label"].lower()))
+    orig = next((t["lang"] for t in audio_tracks if t["original"]), audio_tracks[0]["lang"] if audio_tracks else "und")
+    return {"is_live": False, "variants": variants, "audio_tracks": audio_tracks,
+            "lang_order": [t["lang"] for t in audio_tracks], "original_lang": orig}
+
+
+# ---------------------------------------------------------------------------
+# Login (cookies do navegador + escolha de conta Google)
+# ---------------------------------------------------------------------------
+
+def _cookies_from_hits(hits: list) -> dict[str, str]:
+    """Agrupa cookies de um perfil: nomes do YouTube (host .youtube.com) têm prioridade."""
+    cookies: dict[str, str] = {}
+    # 1) google.com (base: SAPISID, SID, LSID, ACCOUNT_CHOOSER...)
+    for h in sorted(hits, key=lambda x: x.last_used):
+        if h.name in COOKIE_NAMES and ("google.com" in h.host and "youtube" not in h.host):
+            cookies[h.name] = h.value
+    # 2) youtube.com sobrescreve / adiciona (LOGIN_INFO, PREF, VISITOR_INFO1_LIVE...)
+    for h in sorted(hits, key=lambda x: x.last_used):
+        if h.name in COOKIE_NAMES and "youtube.com" in h.host:
+            cookies[h.name] = h.value
+    return cookies
+
+
+class YouTubeLoginSpec(LoginSpec):
+    platform = "youtube"
+    platform_name = "YouTube"
+    login_url = "https://www.youtube.com/"
+    site_label = "youtube.com"
+    accent = ACCENT
+    choose_among_multiple = True
+    choice_title = "Escolha a conta e o canal do YouTube que deseja usar"
+    choice_subtitle = (
+        "O LiveView encontrou as contas Google logadas no navegador e todos os canais de cada uma — "
+        "o canal pessoal e os canais de marca. Escolha qual canal usar: inscrições, curtidas e "
+        "“Assistir mais tarde” serão os desse canal. Dá para trocar depois pelo avatar no topo da barra lateral."
+    )
+    intro = (
+        "Entre na sua conta Google/YouTube pelo seu navegador de sempre (o Google bloqueia navegadores "
+        "internos de apps). O LiveView lê os cookies de sessão do perfil do navegador, lista as contas "
+        "Google logadas e os canais de cada uma — você escolhe qual canal usar."
+    )
+    steps_html = (
+        "<div style='line-height:150%'>"
+        "<b>Como entrar (leva menos de 1 minuto):</b><br>"
+        "<b>1.</b> Clique em <b>Abrir youtube.com no navegador</b> — abre no seu navegador padrão.<br>"
+        "<b>2.</b> Faça login na sua conta Google (ou adicione outras contas em “Trocar de conta → "
+        "Adicionar conta”, se quiser escolher entre elas depois) e volte para <b>youtube.com</b>.<br>"
+        "<b>3.</b> Volte para esta janela: o LiveView detecta as contas logadas e, se houver mais de "
+        "uma, mostra a lista para você escolher qual conta usar."
+        "</div>"
+    )
+    logged_out_hint = "Entre na sua conta YouTube para participar do chat."
+    manual_title = "Colar cookies manualmente"
+    manual_prompt = (
+        "Cole o cabeçalho Cookie do youtube.com (precisa ter LOGIN_INFO e SAPISID; "
+        "copie de uma aba logada do YouTube):"
+    )
+
+    def __init__(self, client: YouTubeClient) -> None:
+        self._client = client
+
+    def candidates(self) -> list[LoginCandidate]:
+        hits = browsers.find_cookie_hits(("youtube.com", "google.com"),
+                                         set(COOKIE_NAMES) | {"LOGIN_INFO"})
+        groups: dict[tuple[str, str], list] = {}
+        for h in hits:
+            groups.setdefault((h.browser, h.profile), []).append(h)
+        out: list[LoginCandidate] = []
+        for (browser, profile), group in groups.items():
+            cookies = _cookies_from_hits(group)
+            if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID"))):
+                continue
+            last = max((h.last_used for h in group), default=0)
+            sig = hashlib.sha256((cookies.get("SAPISID", "") + cookies.get("LOGIN_INFO", "")).encode()).hexdigest()[:10]
+            out.append(LoginCandidate(
+                key=f"profile:{browser}:{profile}:{sig}", label=browser,
+                sublabel=f"perfil {profile}" if profile else "youtube.com",
+                browser=browser, profile=profile, last_used=last,
+                credentials={"cookies": cookies, "browser": browser, "profile": profile},
+            ))
+        out.sort(key=lambda c: c.last_used, reverse=True)
+        return out
+
+    def expand(self, credentials: dict) -> list[tuple[dict, dict]]:
+        cookies = credentials.get("cookies") or {}
+        channels = self._client.list_channels(cookies)
+        out: list[tuple[dict, dict]] = []
+        for ch in channels:
+            auth = str(ch.get("authuser") or "0")
+            page = str(ch.get("page_id") or "")
+            creds = {
+                "cookies": dict(cookies), "authuser": auth, "page_id": page,
+                "browser": credentials.get("browser") or "", "profile": credentials.get("profile") or "",
+            }
+            handle = str(ch.get("handle") or "")
+            name = str(ch.get("name") or handle or "Conta Google")
+            email = str(ch.get("email") or "")
+            byline = str(ch.get("byline") or "")
+            unique = f"{(email or ch.get('account_name') or name).lower()}|{(handle or name).lower()}|{page or 'principal'}"
+            sub_bits = [b for b in (handle, byline, email) if b]
+            if page:
+                sub_bits.append("canal de marca")
+            account = {
+                "username": handle or name, "name": name, "handle": handle,
+                "avatar": ch.get("avatar") or "", "email": email,
+                "authuser": auth, "page_id": page, "unique_key": unique,
+                "account_label": name, "account_sublabel": " · ".join(sub_bits),
+            }
+            out.append((creds, account))
+        return out
+
+    def validate(self, credentials: dict) -> dict | None:
+        pairs = self.expand(credentials)
+        if not pairs:
+            return None
+        out = []
+        for creds, acc in pairs:
+            out.append((creds, acc))  # compat
+        return out[0][1] if len(out) == 1 else {"__multi__": True}
+
+    def parse_manual(self, text: str) -> dict | None:
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        if raw.lower().startswith("cookie:"):
+            raw = raw.split(":", 1)[1]
+        cookies: dict[str, str] = {}
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"')
+            if k in COOKIE_NAMES and v:
+                cookies[k] = v
+        if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID"))):
+            return None
+        return {"cookies": cookies}
+
+    def embedded_credentials(self, cookies: dict) -> dict | None:
+        picked = {k: v for k, v in (cookies or {}).items() if k in COOKIE_NAMES and v}
+        if picked.get("LOGIN_INFO") and (picked.get("SAPISID") or picked.get("__Secure-3PAPISID")):
+            return {"cookies": picked}
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Chat ao vivo do YouTube (live_chat/get_live_chat)
+# ---------------------------------------------------------------------------
+
+def _yt_color_for(channel_id: str, seed: str) -> str:
+    h = int(hashlib.md5((channel_id or seed or "x").encode()).hexdigest(), 16)
+    return _AUTHOR_COLORS[h % len(_AUTHOR_COLORS)]
+
+
+def _yt_badges_html(badges) -> str:
+    chips: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for b in (badges or []):
+        r = (b or {}).get("liveChatAuthorBadgeRenderer") if isinstance(b, dict) else None
+        if not isinstance(r, dict):
+            continue
+        icon = str((((r.get("icon") or {}).get("iconType")) or ""))
+        tip = str(r.get("tooltip") or "")
+        custom = r.get("customThumbnail") if isinstance(r.get("customThumbnail"), dict) else None
+        if icon == "OWNER":
+            label = ("OWNER", "#eb0400")
+        elif icon == "MODERATOR":
+            label = ("MOD", "#3b82f6")
+        elif icon == "VERIFIED":
+            label = ("✓", "#8b5cf6")
+        elif icon in ("MEMBERS", "SPONSOR") or custom:
+            months = re.search(r"(\d+)", tip)
+            label = ((f"MEMBRO {months.group(1)}" if months else "MEMBRO")[:12], "#22c55e")
+        else:
+            label = ((tip[:12].upper() or "BADGE"), "#4b5563")
+        if label[0] in seen:
+            continue
+        seen.add(label[0])
+        chips.append(label)
+    return chips_html(chips)
+
+
+def _yt_runs_parts(runs) -> list[tuple]:
+    parts: list[tuple] = []
+    for r in (runs or []):
+        if not isinstance(r, dict):
+            continue
+        if isinstance(r.get("text"), str) and r.get("text"):
+            parts.append(("text", r["text"]))
+        elif isinstance(r.get("emoji"), dict):
+            em = r["emoji"]
+            thumbs = (((em.get("image") or {}).get("thumbnails")) or [])
+            if thumbs:
+                url = str(thumbs[-1].get("url") or "")
+                alt = str((em.get("shortcuts") or [em.get("emojiId") or "emoji"])[0] if isinstance(em.get("shortcuts"), list) else em.get("emojiId") or "emoji")
+                if url:
+                    parts.append(("img", url, alt))
+            elif isinstance(em.get("emojiId"), str):
+                parts.append(("text", em["emojiId"]))
+    return parts
+
+
+def _yt_text_of_runs(runs) -> str:
+    out = []
+    for r in (runs or []):
+        if isinstance(r, dict):
+            if isinstance(r.get("text"), str):
+                out.append(r["text"])
+            elif isinstance(r.get("emoji"), dict):
+                sc = r["emoji"].get("shortcuts") or []
+                out.append(str(sc[0]) if sc else "")
+    return "".join(out)
+
+
+class YouTubeChatAdapter(ChatAdapter):
+    platform = "youtube"
+    platform_name = "YouTube"
+    supports_emotes = True
+    message_limits = (200, 800)
+    logged_out_hint = "Entre na sua conta YouTube para participar do chat."
+
+    def __init__(self, client: YouTubeClient, *, parent: QObject | None = None) -> None:
+        super().__init__(parent=parent)
+        self.client = client
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._gen = 0
+        self._video_id = ""
+        self._channel_id = ""
+        self._authors: dict[str, str] = {}
+        self._token = ""
+        self._live_ended = False
+
+    def start(self, channel: dict, account: dict | None) -> None:
+        self.stop()
+        self._gen += 1
+        gen = self._gen
+        self.channel = channel
+        self.account = account
+        self._video_id = str(channel.get("video_id") or channel.get("id") or "")
+        self._channel_id = str(channel.get("channel_id") or "")
+        self._authors = {}
+        self._live_ended = False
+        self._stop = threading.Event()
+        self.statusChanged.emit("connecting", "")
+        self._emit_unicode_emotes()
+        stop = self._stop
+        vid = self._video_id
+
+        def work() -> None:
+            try:
+                self._poll_loop(gen, stop, vid)
+            except Exception:  # noqa: BLE001
+                pass
+
+        self._thread = threading.Thread(target=work, name="liveview-yt-chat", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._gen += 1
+        self._stop.set()
+        self._thread = None
+        self.channel = None
+
+    def _emit_unicode_emotes(self) -> None:
+        from ..emotes import build_emote_sections
+
+        self.emotesReady.emit(build_emote_sections([], [], include_unicode=True))
+
+    def _poll_loop(self, gen: int, stop: threading.Event, video_id: str) -> None:
+        backoff = 2.0
+        # 1) pega a continuação do chat em `next` (precisa de Referer da página de watch)
+        info: dict | None = None
+        while not stop.is_set() and gen == self._gen:
+            try:
+                info = self.client.next_info(video_id, auth=False)
+                break
+            except YouTubeAPIError:
+                stop.wait(min(backoff, 8.0))
+                backoff = min(20.0, backoff * 1.5)
+        if info is None or gen != self._gen or stop.is_set():
+            return
+        if not self._channel_id:
+            self._channel_id = str(info.get("channel_id") or "")
+        if not info.get("chat_available") or not info.get("chat_continuation"):
+            msg = info.get("chat_message") or "O chat não está disponível para esta transmissão (chat desativado)."
+            self.noticeReceived.emit(msg, "muted")
+            self.statusChanged.emit("offline", "chat indisponível")
+            return
+        token = str(info["chat_continuation"])
+        replay = bool(info.get("chat_replay"))
+        endpoint = "live_chat/get_live_chat_replay" if replay else "live_chat/get_live_chat"
+        referer = f"{ORIGIN}/watch?v={video_id}"
+        connected_once = False
+        empty_streak = 0
+        backoff = 2.0
+        while not stop.is_set() and gen == self._gen:
+            try:
+                use_auth = self.client.logged_in
+                data = self.client.innertube(endpoint, {"continuation": token}, auth=use_auth, referer=referer)
+            except YouTubeAPIError as exc:
+                if exc.status in (400, 404):
+                    empty_streak += 1
+                    if empty_streak >= 2:
+                        state = self.client.stream_live_state(video_id)
+                        if state is False:
+                            self._finish_live(gen, "A live terminou.")
+                            return
+                        if state is True:
+                            # o chat expirou/foi encerrado, mas a transmissão continua
+                            self.statusChanged.emit("offline", "chat encerrado")
+                            return
+                        stop.wait(min(backoff, 8.0))
+                        backoff = min(20.0, backoff * 1.5)
+                        continue
+                if gen == self._gen and not stop.is_set():
+                    self.statusChanged.emit("reconnecting", f"reconectando em {int(backoff)}s…")
+                stop.wait(backoff)
+                backoff = min(20.0, backoff * 1.5)
+                continue
+            lcc = ((data.get("continuationContents") or {}).get("liveChatContinuation")) or {}
+            actions = lcc.get("actions") or []
+            next_token = ""
+            timeout_ms = 8000
+            conts = lcc.get("continuations") or []
+            if conts and isinstance(conts[0], dict):
+                c0 = conts[0]
+                icd = c0.get("invalidationContinuationData") or c0.get("timedContinuationData") or c0.get("liveChatReplayContinuationData") or {}
+                next_token = str(icd.get("continuation") or "")
+                try:
+                    timeout_ms = int(icd.get("timeoutMs") or (icd.get("timeUntilLastMessageMsec") or 8000))
+                except (TypeError, ValueError):
+                    timeout_ms = 8000
+            if not actions and not next_token:
+                empty_streak += 1
+                if empty_streak >= 2:
+                    state = self.client.stream_live_state(video_id)
+                    if state is False:
+                        self._finish_live(gen, "A live terminou.")
+                        return
+                    # incerto ou ainda ao vivo: não fecha a tela; tenta de novo mais tarde
+                    self.statusChanged.emit("reconnecting", "reconectando…")
+                    stop.wait(min(backoff, 8.0))
+                    backoff = min(20.0, backoff * 1.5)
+                    empty_streak = 0
+                    continue
+            else:
+                empty_streak = 0
+            if not connected_once:
+                connected_once = True
+                self.statusChanged.emit("connected", "")
+            backoff = 2.0
+            for act in actions:
+                if gen != self._gen or stop.is_set():
+                    return
+                try:
+                    self._handle_action(act, gen)
+                except Exception:  # noqa: BLE001
+                    pass
+            if not next_token:
+                state = self.client.stream_live_state(video_id)
+                if state is False:
+                    self._finish_live(gen, "A live terminou.")
+                    return
+                if state is True:
+                    self.statusChanged.emit("offline", "chat encerrado")
+                    return
+                stop.wait(min(backoff, 8.0))
+                backoff = min(20.0, backoff * 1.5)
+                continue
+            token = next_token
+            wait_s = max(1.5, min(15.0, timeout_ms / 1000.0))
+            if replay:
+                wait_s = min(wait_s, 2.0)
+            stop.wait(wait_s)
+        if gen == self._gen and not stop.is_set():
+            self.statusChanged.emit("offline", "")
+
+    def _finish_live(self, gen: int, reason: str) -> None:
+        if gen != self._gen or self._live_ended:
+            return
+        self._live_ended = True
+        self.statusChanged.emit("offline", "encerrado")
+        self.chatEnded.emit(reason)
+
+    def _emit_msg(self, gen: int, msg: dict) -> None:
+        if gen != self._gen:
+            return
+        mid = str(msg.get("id") or "")
+        if mid:
+            self._authors[mid] = str((msg.get("meta") or {}).get("channel_id") or "")
+        self.messageReceived.emit(msg)
+
+    def _handle_action(self, act, gen: int) -> None:
+        if not isinstance(act, dict):
+            return
+        if "replayChatItemAction" in act:
+            inner = (act.get("replayChatItemAction") or {}).get("actions") or []
+            for a in inner:
+                self._handle_action(a, gen)
+            return
+        if "addChatItemAction" in act:
+            item = ((act.get("addChatItemAction") or {}).get("item")) or {}
+            self._handle_item(item, gen)
+            return
+        if "replaceChatItemAction" in act:
+            rep = act.get("replaceChatItemAction") or {}
+            ritem = rep.get("replacementItem")
+            if isinstance(ritem, dict):
+                self._handle_item(ritem, gen)
+            return
+        if "addBannerToLiveChatCommand" in act:
+            banner = (((act.get("addBannerToLiveChatCommand") or {}).get("bannerRenderer") or {}).get("liveChatBannerRenderer") or {})
+            contents = banner.get("contents") or {}
+            header = banner.get("header") or {}
+            text = ""
+            msg_renderer = ((((contents.get("liveChatBannerRenderer") or {}).get("contents")) or {}))
+            for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
+                r = contents.get(key) if isinstance(contents, dict) else None
+                if isinstance(r, dict):
+                    text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
+                    author = _text(r.get("authorName"))
+                    if author and text:
+                        text = f"{author}: {text}"
+                    break
+            if not text and isinstance(header, dict):
+                text = _yt_text_of_runs(((header.get("liveChatBannerHeaderRenderer") or {}).get("text")) or {})
+            if text:
+                self.pinnedChanged.emit({"platform": "youtube", "content": text, "body_html": body_from_parts([("text", text)], emote_height=24)})
+            return
+        if "removeBannerForLiveChatCommand" in act:
+            self.pinnedChanged.emit(None)
+            return
+        if "removeChatItemAction" in act:
+            tid = (act.get("removeChatItemAction") or {}).get("targetItemId")
+            if tid:
+                self.messageDeleted.emit(str(tid))
+            return
+        if "markChatItemAsDeletedAction" in act:
+            m = act.get("markChatItemAsDeletedAction") or {}
+            tid = m.get("targetItemId")
+            if tid:
+                self.messageDeleted.emit(str(tid))
+            return
+        if "markChatItemsByAuthorAsDeletedAction" in act:
+            m = act.get("markChatItemsByAuthorAsDeletedAction") or {}
+            ch = str(m.get("externalChannelId") or "")
+            for mid, author in list(self._authors.items()):
+                if ch and author == ch:
+                    self.messageDeleted.emit(mid)
+                    self._authors.pop(mid, None)
+            return
+        if "addLiveChatTickerItemAction" in act:
+            return
+
+    def _handle_item(self, item: dict, gen: int) -> None:
+        if not isinstance(item, dict):
+            return
+        if "liveChatTextMessageRenderer" in item:
+            r = item["liveChatTextMessageRenderer"]
+            self._emit_msg(gen, self._msg_from_renderer(r))
+            return
+        if "liveChatPaidMessageRenderer" in item:
+            r = item["liveChatPaidMessageRenderer"]
+            msg = self._msg_from_renderer(r)
+            amount = _text(r.get("purchaseAmountText")) or ""
+            color = str(r.get("headerBackgroundColor") or "#f59e0b")
+            if amount:
+                msg["highlight"] = {"label": f"Super Chat {amount}", "color": "#f59e0b"}
+            # mensagem de Super Chat pode não ter texto
+            if not msg.get("body_html") and not msg.get("content"):
+                msg["body_html"] = '<span style="color:#ff9a1f;">enviou um Super Chat</span>'
+            self._emit_msg(gen, msg)
+            return
+        if "liveChatMembershipItemRenderer" in item:
+            r = item["liveChatMembershipItemRenderer"]
+            name = _text(r.get("authorName")) or "Alguém"
+            sub = _yt_text_of_runs((r.get("headerSubtext") or {}).get("runs"))
+            text = f"⭐ {name} — {sub or 'membro do canal'}"
+            msg_text = _yt_text_of_runs((r.get("message") or {}).get("runs")) if isinstance(r.get("message"), dict) else ""
+            parts = [("text", text)] + ([("text", " — " + msg_text)] if msg_text else [])
+            self._emit_msg(gen, {
+                "id": str(r.get("id") or f"ytm-{uuid.uuid4().hex[:10]}"), "platform": "youtube",
+                "content": text, "body_html": body_from_parts(parts, emote_height=24),
+                "color": "#86d86a", "created_at": self._yt_ts(r.get("timestampUsec")),
+                "sender": {"username": "youtube", "display_name": ""}, "type": "membership",
+                "meta": {"channel_id": str(r.get("authorExternalChannelId") or "")},
+            })
+            return
+        if "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer" in item:
+            r = item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"]
+            self.noticeReceived.emit("🎁 " + (self._gift_text(r) or "Alguém presenteou membros do canal!"), "accent")
+            return
+        if "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer" in item:
+            r = item["liveChatSponsorshipsGiftRedemptionAnnouncementRenderer"]
+            name = _text(r.get("authorName")) or "Alguém"
+            self.noticeReceived.emit(f"🎁 {name} recebeu um presente de membro do canal!", "accent")
+            return
+        if "liveChatViewerEngagementMessageRenderer" in item:
+            r = item["liveChatViewerEngagementMessageRenderer"]
+            text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
+            if text:
+                self.noticeReceived.emit(text, "muted")
+            return
+        if "giftMessageViewModel" in item:
+            g = item["giftMessageViewModel"]
+            author = str(g.get("authorName") or "")
+            if isinstance(g.get("authorName"), dict):
+                author = _text(g["authorName"])
+            text = str(g.get("text") or "")
+            if isinstance(g.get("text"), dict):
+                text = _text(g["text"])
+            if author or text:
+                self.noticeReceived.emit(f"🎁 {author} {text}".strip(), "accent")
+            return
+        if "liveChatPlaceholderItemRenderer" in item:
+            return
+        # outros tipos: tenta extrair texto genérico
+        name = _text(item.get("authorName"))
+        text = _yt_text_of_runs((item.get("message") or {}).get("runs")) if isinstance(item.get("message"), dict) else ""
+        if name and text:
+            self._emit_msg(gen, {
+                "id": str(item.get("id") or f"yt-{uuid.uuid4().hex[:10]}"), "platform": "youtube",
+                "content": text, "body_html": body_from_parts([("text", text)], emote_height=24),
+                "color": _yt_color_for(str(item.get("authorExternalChannelId") or ""), name),
+                "created_at": self._yt_ts(item.get("timestampUsec")),
+                "sender": {"username": name, "display_name": name}, "type": "message", "meta": {},
+            })
+
+    @staticmethod
+    def _gift_text(r: dict) -> str:
+        hdr = r.get("header") or {}
+        for key in ("liveChatSponsorshipsHeaderRenderer",):
+            h = hdr.get(key) if isinstance(hdr, dict) else None
+            if isinstance(h, dict):
+                name = _text(h.get("authorName"))
+                primary = _yt_text_of_runs((h.get("primaryText") or {}).get("runs"))
+                return " ".join(x for x in (name, primary) if x)
+        return ""
+
+    @staticmethod
+    def _yt_ts(usec) -> str:
+        try:
+            return datetime.fromtimestamp(int(usec) / 1_000_000.0, tz=timezone.utc).isoformat()
+        except Exception:  # noqa: BLE001
+            return datetime.now(timezone.utc).isoformat()
+
+    def _msg_from_renderer(self, r: dict) -> dict:
+        runs = (r.get("message") or {}).get("runs") or []
+        parts = _yt_runs_parts(runs)
+        plain = _yt_text_of_runs(runs)
+        name = _text(r.get("authorName")) or "Alguém"
+        ch_id = str(r.get("authorExternalChannelId") or "")
+        body_html = body_from_parts(parts, emote_height=24)
+        if r.get("isDeleted") or (r.get("deletedStateMessage") and not plain):
+            body_html = '<span style="color:#9a9aa5; font-style:italic;">mensagem removida</span>'
+        msg: dict = {
+            "id": str(r.get("id") or f"yt-{uuid.uuid4().hex[:12]}"),
+            "platform": "youtube", "content": plain, "body_html": body_html,
+            "badges_html": _yt_badges_html(r.get("authorBadges")),
+            "color": _yt_color_for(ch_id, name),
+            "created_at": self._yt_ts(r.get("timestampUsec")),
+            "sender": {"username": name, "display_name": name},
+            "type": "message", "meta": {"channel_id": ch_id},
+        }
+        return msg
+
+    def send(self, content: str, message_ref: str) -> None:
+        if not (self.account and self.client.logged_in):
+            self.sendFailed.emit(message_ref, "Entre na sua conta YouTube para enviar mensagens.")
+            return
+        if not self._video_id:
+            self.sendFailed.emit(message_ref, "O chat não está aberto.")
+            return
+        vid, cid = self._video_id, self._channel_id
+        client_id = str(uuid.uuid4())
+
+        def work():
+            self.client.send_live_chat_message(vid, cid, content, client_id)
+            return True
+
+        def done(_res) -> None:
+            self.sendSucceeded.emit(message_ref, "")
+
+        def fail(message: str, _tb: str) -> None:
+            self.sendFailed.emit(message_ref, message or "Falha ao enviar a mensagem.")
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def pending_message(self, content: str, account: dict | None) -> dict:
+        acc = account or {}
+        name = str(acc.get("name") or acc.get("username") or "você")
+        return {
+            "id": None, "content": content, "type": "message", "platform": "youtube",
+            "color": "#ff8a80", "sender": {"username": name, "display_name": name},
+        }
+
+
+class YouTubeCommentsAdapter(ChatAdapter):
+    """Comentários de um vídeo do YouTube exibidos no mesmo painel do chat das lives."""
+
+    platform = "youtube"
+    platform_name = "YouTube"
+    supports_emotes = True
+    message_limits = (10000, 40000)
+    logged_out_hint = "Entre na sua conta YouTube para comentar."
+    panel_title_prefix = "Comentários"
+    composer_placeholder = "Escreva um comentário… (Enter envia · Shift+Enter quebra linha)"
+    empty_history_text = "Nenhum comentário ainda neste vídeo."
+    connected_status_text = "comentários"
+
+    def __init__(self, client: YouTubeClient, *, parent: QObject | None = None) -> None:
+        super().__init__(parent=parent)
+        self.client = client
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._gen = 0
+        self._video_id = ""
+        self._create_params = ""
+        self._total = ""
+        self.empty_history_text = "Nenhum comentário ainda neste vídeo."
+
+    # -- ciclo de vida ---------------------------------------------------------
+    def start(self, channel: dict, account: dict | None) -> None:
+        self.stop()
+        self._gen += 1
+        gen = self._gen
+        self.channel = channel
+        self.account = account
+        self._video_id = str(channel.get("video_id") or channel.get("id") or "")
+        self._create_params = ""
+        self._total = ""
+        self.empty_history_text = "Nenhum comentário ainda neste vídeo."
+        self._stop = threading.Event()
+        stop = self._stop
+        self.statusChanged.emit("connecting", "carregando comentários…")
+        self._emit_unicode_emotes()
+        vid = self._video_id
+
+        def work() -> None:
+            try:
+                self._load_comments(gen, stop, vid)
+            except Exception as exc:  # noqa: BLE001
+                if gen == self._gen and not stop.is_set():
+                    self.statusChanged.emit("offline", "erro ao carregar")
+                    self.noticeReceived.emit(f"Não foi possível carregar os comentários: {exc}", "error")
+
+        self._thread = threading.Thread(target=work, name="liveview-yt-comments", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._gen += 1
+        self._stop.set()
+        self._thread = None
+        self.channel = None
+
+    def _emit_unicode_emotes(self) -> None:
+        from ..emotes import build_emote_sections
+
+        self.emotesReady.emit(build_emote_sections([], [], include_unicode=True))
+
+    # -- leitura ---------------------------------------------------------------
+    def _comment_to_msg(self, c: dict) -> dict:
+        author = str(c.get("author") or "Anônimo")
+        ch_id = str(c.get("channel_id") or "")
+        badges: list[tuple[str, str]] = []
+        if c.get("creator"):
+            badges.append(("AUTOR DO VÍDEO", "#eb0400"))
+        if c.get("mine"):
+            badges.append(("VOCÊ", "#ff7a1a"))
+        meta_bits: list[str] = []
+        if c.get("likes"):
+            meta_bits.append(f"👍 {c['likes']}")
+        if c.get("replies"):
+            meta_bits.append(f"💬 {c['replies']} resposta{'s' if str(c['replies']) != '1' else ''}")
+        content = str(c.get("text") or "")
+        if not content:
+            return {}
+        return {
+            "id": str(c.get("id") or f"ytc-{uuid.uuid4().hex[:12]}"),
+            "platform": "youtube",
+            "content": content,
+            "type": "message",
+            "created_at": "",
+            "time_text": str(c.get("time") or ""),
+            "color": _yt_color_for(ch_id, author),
+            "sender": {"username": author, "display_name": author, "channel_id": ch_id},
+            "badges_html": chips_html(badges) if badges else "",
+            "meta_html": html_mod.escape(" · ".join(meta_bits)) if meta_bits else "",
+        }
+
+    def _load_comments(self, gen: int, stop: threading.Event, video_id: str) -> None:
+        if not video_id:
+            self.statusChanged.emit("offline", "vídeo inválido")
+            self.historyReady.emit([])
+            return
+        try:
+            page = self.client.comments(video_id)
+        except YouTubeAPIError as exc:
+            if gen != self._gen or stop.is_set():
+                return
+            self.statusChanged.emit("offline", "erro ao carregar")
+            self.empty_history_text = f"Não foi possível carregar os comentários: {ellipsis(str(exc), 160)}"
+            self.historyReady.emit([])
+            if exc.auth_error:
+                self.authInvalid.emit(str(exc))
+            return
+        if gen != self._gen or stop.is_set():
+            return
+        if page.get("disabled"):
+            self.empty_history_text = "Os comentários estão desativados neste vídeo."
+            self.historyReady.emit([])
+            self.statusChanged.emit("offline", "desativados")
+            return
+        self._create_params = str(page.get("create_params") or "")
+        self._total = str(page.get("total") or "").strip()
+        msgs = []
+        for c in page.get("comments") or []:
+            if not isinstance(c, dict):
+                continue
+            m = self._comment_to_msg(c)
+            if m:
+                msgs.append(m)
+        if gen != self._gen or stop.is_set():
+            return
+        self.historyReady.emit(msgs)
+        if self._total:
+            self.noticeReceived.emit(f"{self._total} · ordenados por Principais", "muted")
+        self.statusChanged.emit("connected", "comentários")
+
+    # -- envio ----------------------------------------------------------------
+    def send(self, content: str, message_ref: str) -> None:
+        if not (self.account and self.client.logged_in):
+            self.sendFailed.emit(message_ref, "Entre na sua conta YouTube para comentar.")
+            return
+        if not self._video_id:
+            self.sendFailed.emit(message_ref, "O vídeo não está aberto.")
+            return
+        text = (content or "").strip()
+        if not text:
+            self.sendFailed.emit(message_ref, "Escreva um comentário antes de enviar.")
+            return
+        vid, params = self._video_id, self._create_params
+        gen = self._gen
+
+        def work():
+            res = self.client.post_comment(vid, text, params)
+            return res if isinstance(res, dict) else {}
+
+        def done(res) -> None:
+            if gen != self._gen:
+                return
+            cid = str((res or {}).get("id") or "")
+            if not cid:
+                cid = "posted-" + uuid.uuid4().hex[:11]
+            self.sendSucceeded.emit(message_ref, cid)
+            acc = self.account or {}
+            name = str(acc.get("name") or acc.get("username") or "você")
+            if name and not name.startswith("@"):
+                handle = str(acc.get("handle") or acc.get("username") or "")
+                if handle.startswith("@"):
+                    name = handle
+            msg = {
+                "id": cid, "platform": "youtube", "content": text, "type": "message",
+                "created_at": "", "time_text": "agora", "color": "#ff9a3c",
+                "sender": {"username": name, "display_name": name, "channel_id": str(acc.get("channel_id") or acc.get("id") or "")},
+                "badges_html": chips_html([("VOCÊ", "#ff7a1a")]),
+                "meta_html": "",
+            }
+            self.messageReceived.emit(msg)
+
+        def fail(message: str, _tb: str) -> None:
+            if gen != self._gen:
+                return
+            low = (message or "").lower()
+            if any(k in low for k in ("sessão expirou", "autenticad", "entre na sua conta", "unauth")):
+                self.authInvalid.emit(message)
+            self.sendFailed.emit(message_ref, message or "Falha ao enviar o comentário.")
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def pending_message(self, content: str, account: dict | None) -> dict:
+        acc = account or {}
+        name = str(acc.get("name") or acc.get("username") or "você")
+        if name and not name.startswith("@"):
+            handle = str(acc.get("handle") or acc.get("username") or "")
+            if handle.startswith("@"):
+                name = handle
+        return {
+            "id": None, "content": content, "type": "message", "platform": "youtube",
+            "color": "#ff9a3c", "sender": {"username": name, "display_name": name},
+            "badges_html": chips_html([("VOCÊ", "#ff7a1a")]),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Adaptador da plataforma
+# ---------------------------------------------------------------------------
+
+class YouTubeAdapter(PlatformAdapter):
+    id = "youtube"
+    name = "YouTube"
+    color = ACCENT
+    home_label = "Início"
+    supports_multiview = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.client = YouTubeClient()
+        self.account = None
+        self._later_ids: set[str] = set()
+        self.load_saved_account()
+
+    # ---- login / conta ----------------------------------------------------
+    def login_spec(self) -> LoginSpec:
+        return YouTubeLoginSpec(self.client)
+
+    def load_saved_account(self) -> dict | None:
+        data = config.load_auth("youtube")
+        cookies = data.get("cookies") if isinstance(data.get("cookies"), dict) else {}
+        if not cookies or not data.get("authuser"):
+            self.account = None
+            return None
+        self.client.set_auth(cookies, str(data.get("authuser") or "0"), str(data.get("page_id") or ""))
+        name = str(data.get("name") or data.get("username") or "")
+        self.account = {
+            "id": str(data.get("channel_id") or ""), "username": str(data.get("username") or name or "Conta"),
+            "name": name or str(data.get("username") or "Conta"), "handle": str(data.get("handle") or ""),
+            "slug": str(data.get("handle") or ""), "avatar": str(data.get("avatar") or ""),
+            "email": str(data.get("email") or ""), "authuser": str(data.get("authuser") or "0"),
+            "page_id": str(data.get("page_id") or ""), "channel_id": str(data.get("channel_id") or ""),
+            "browser": str(data.get("browser") or ""), "profile": str(data.get("profile") or ""),
+        }
+        return self.account
+
+    def _persist(self, creds: dict | None = None) -> None:
+        if not self.account:
+            return
+        cookies = (creds or {}).get("cookies") if isinstance(creds, dict) else None
+        if not cookies:
+            cookies = self.client.cookies
+        try:
+            config.save_auth("youtube", {
+                "cookies": dict(cookies), "authuser": self.client.authuser, "page_id": self.client.page_id,
+                "username": self.account.get("username") or "", "name": self.account.get("name") or "",
+                "handle": self.account.get("handle") or "", "avatar": self.account.get("avatar") or "",
+                "email": self.account.get("email") or "", "channel_id": self.account.get("channel_id") or "",
+                "page_id": self.client.page_id or self.account.get("page_id") or "",
+                "browser": (creds or {}).get("browser") or self.account.get("browser") or "",
+                "profile": (creds or {}).get("profile") or self.account.get("profile") or "",
+            })
+        except OSError:
+            pass
+
+    def validate_session(self) -> dict | None:
+        """Valida a sessão salva; se os cookies expiraram, tenta reler do navegador (mesma conta)."""
+        if not self.client.logged_in:
+            return None
+        info = None
+        try:
+            info = self.client.account_menu(self.client.authuser, page_id=self.client.page_id)
+        except YouTubeAPIError:
+            info = None
+        if info:
+            acc = dict(self.account or {})
+            acc.update({"name": info.get("name") or acc.get("name"), "avatar": info.get("avatar") or acc.get("avatar"),
+                        "handle": info.get("handle") or acc.get("handle") or ""})
+            if info.get("handle"):
+                acc["username"] = info["handle"]
+                acc["slug"] = info["handle"]
+            self.account = acc
+            self._persist()
+            return self.account
+        # cookies expiraram/rotacionaram: relê os cookies frescos do mesmo perfil/conta
+        acc = dict(self.account or {})
+        browser_name = str(acc.get("browser") or "")
+        profile = str(acc.get("profile") or "")
+        wanted_handle = (acc.get("handle") or acc.get("name") or "").lower()
+        wanted_page = str(acc.get("page_id") or self.client.page_id or "")
+        wanted_email = str(acc.get("email") or "").lower()
+        try:
+            hits = browsers.find_cookie_hits(("youtube.com", "google.com"), set(COOKIE_NAMES) | {"LOGIN_INFO"})
+        except Exception:  # noqa: BLE001
+            hits = []
+        groups: dict[tuple[str, str], list] = {}
+        for h in hits:
+            groups.setdefault((h.browser, h.profile), []).append(h)
+        ordered = sorted(groups.items(), key=lambda kv: (0 if kv[0] == (browser_name, profile) else 1, -max((x.last_used for x in kv[1]), default=0)))
+        for (b, p), group in ordered[:4]:
+            cookies = _cookies_from_hits(group)
+            if not cookies.get("LOGIN_INFO"):
+                continue
+            for ch in self.client.list_channels(cookies):
+                ident = str(ch.get("handle") or ch.get("name") or "").lower()
+                if not ident or ident != wanted_handle:
+                    continue
+                # se havia um canal de marca salvo, prefere o mesmo page_id (ou o canal pessoal)
+                same_page = str(ch.get("page_id") or "") == wanted_page
+                if wanted_page and not same_page and ch.get("page_id"):
+                    continue
+                creds = {"cookies": cookies, "authuser": str(ch["authuser"]), "page_id": str(ch.get("page_id") or ""), "browser": b, "profile": p}
+                self.client.set_auth(cookies, str(ch["authuser"]), str(ch.get("page_id") or ""))
+                acc.update({"handle": ch.get("handle") or acc.get("handle") or "",
+                            "username": ch.get("handle") or acc.get("username") or "Conta",
+                            "name": ch.get("name") or acc.get("name") or "", "avatar": ch.get("avatar") or acc.get("avatar") or "",
+                            "email": ch.get("email") or acc.get("email") or "", "authuser": str(ch["authuser"]),
+                            "page_id": str(ch.get("page_id") or ""), "browser": b, "profile": p})
+                self.account = acc
+                self._persist(creds)
+                return self.account
+        return None
+
+    def apply_login(self, credentials: dict, account: dict) -> None:
+        cookies = credentials.get("cookies") if isinstance(credentials.get("cookies"), dict) else {}
+        page = str(credentials.get("page_id") or account.get("page_id") or "")
+        self.client.set_auth(cookies, str(credentials.get("authuser") or account.get("authuser") or "0"), page)
+        acc = dict(account or {})
+        acc["authuser"] = self.client.authuser
+        acc["page_id"] = page
+        acc["channel_id"] = str(acc.get("channel_id") or acc.get("id") or "")
+        acc.setdefault("id", acc["channel_id"])
+        acc["browser"] = str(credentials.get("browser") or "")
+        acc["profile"] = str(credentials.get("profile") or "")
+        self.account = acc
+        self._later_ids.clear()
+        self._persist({"cookies": cookies, "browser": acc["browser"], "profile": acc["profile"]})
+        # descobre o channelId da conta (para "Início"/canal) em segundo plano? feito sob demanda
+
+    def logout(self) -> None:
+        self.client.clear_auth()
+        self.account = None
+        self._later_ids.clear()
+        config.clear_auth("youtube")
+
+    def display_name(self) -> str:
+        acc = self.account or {}
+        return str(acc.get("name") or acc.get("username") or "Conta")
+
+    def account_subtitle(self) -> str:
+        acc = self.account or {}
+        bits = [b for b in (acc.get("handle") or "", acc.get("email") or "") if b]
+        if acc.get("page_id"):
+            bits.append("canal de marca")
+        if acc.get("authuser") is not None and self.client.logged_in:
+            bits.append(f"conta {int(str(acc.get('authuser') or '0')) + 1}")
+        return "YouTube · " + " · ".join(bits) if bits else "YouTube conectado"
+
+    def list_channels(self) -> list[dict]:
+        """Todos os canais de todas as contas Google logadas no navegador."""
+        try:
+            hits = browsers.find_cookie_hits(("youtube.com", "google.com"), set(COOKIE_NAMES) | {"LOGIN_INFO"})
+        except Exception:  # noqa: BLE001
+            hits = []
+        groups: dict[tuple[str, str], list] = {}
+        for h in hits:
+            groups.setdefault((h.browser, h.profile), []).append(h)
+        best = sorted(groups.items(), key=lambda kv: -max((x.last_used for x in kv[1]), default=0))
+        for _key, group in best[:2]:
+            cookies = _cookies_from_hits(group)
+            if cookies.get("LOGIN_INFO"):
+                chans = self.client.list_channels(cookies)
+                if chans:
+                    return chans
+        return []
+
+    # ---- itens -> StreamRequest ---------------------------------------------------
+    @staticmethod
+    def _channel_ref_of(yt_item: dict) -> str:
+        return str(yt_item.get("channel_ref") or yt_item.get("channel_id") or "")
+
+    def request_from_item(self, item: dict) -> StreamRequest:
+        kind = str(item.get("kind") or "video")
+        vid = str(item.get("id") or item.get("video_id") or "")
+        chan_ref = str(item.get("channel_ref") or item.get("channel_slug") or "")
+        is_live = kind == "live" or bool(item.get("live"))
+        return StreamRequest(
+            platform="youtube", kind=("live" if is_live else "video"), id=vid,
+            url=f"{ORIGIN}/watch?v={vid}", title=str(item.get("title") or ""),
+            channel=str(item.get("channel") or ""), channel_slug=chan_ref,
+            channel_id=str(item.get("channel_id") or ""), channel_url=f"{ORIGIN}/{chan_ref}" if chan_ref else "",
+            thumbnail=str(item.get("thumbnail") or ""), avatar=str(item.get("avatar") or ""),
+            live=is_live,
+            chat={"video_id": vid, "channel_id": str(item.get("channel_id") or ""),
+                  "title": str(item.get("title") or ""), "username": str(item.get("channel") or ""),
+                  "channel_ref": chan_ref},
+            extra={"duration_text": item.get("duration_text") or "", "channel_ref": chan_ref},
+        )
+
+    # ---- feeds / ações autenticadas -----------------------------------------------
+    def home_feed(self) -> list[dict]:
+        return self.client.home()
+
+    def home_bundle(self) -> dict:
+        return self.client.home_bundle()
+
+    def home_chip(self, token: str) -> list[dict]:
+        return self.client.home_chip(token)
+
+    def subscriptions_feed(self) -> list[dict]:
+        return self.client.subscriptions()
+
+    def watch_later(self) -> list[dict]:
+        items = self.client.watch_later()
+        self._later_ids = {str(i.get("video_id") or "") for i in items}
+        return items
+
+    def set_watch_later(self, video_id: str, add: bool) -> bool:
+        ok = self.client.edit_watch_later(video_id, add)
+        if add:
+            self._later_ids.add(video_id)
+        else:
+            self._later_ids.discard(video_id)
+        return ok
+
+    def is_in_watch_later(self, video_id: str) -> bool:
+        return video_id in self._later_ids
+
+    def search(self, query: str) -> dict:
+        return self.client.search(query)
+
+    def search_live(self, query: str) -> dict:
+        return self.client.search(query, live_only=True)
+
+    def video_details(self, video_id: str) -> dict:
+        return self.client.next_info(video_id, auth=self.client.logged_in)
+
+    def set_rating(self, video_id: str, action: str) -> bool:
+        return self.client.set_rating(video_id, action)
+
+    def resolve_channel(self, ref: str) -> str:
+        return self.client.resolve_channel_ref(ref)
+
+    def get_channel(self, channel_id: str, tab: str = "videos") -> dict:
+        return self.client.get_channel(channel_id, tab)
+
+    # ---- reprodução (yt-dlp) --------------------------------------------------------
+    @staticmethod
+    def _fmt(selector: str, video_id: str, cookies: dict | None) -> dict:
+        import yt_dlp
+
+        base: dict = {
+            "quiet": True, "no_warnings": True, "skip_download": True, "format": selector,
+            "socket_timeout": 25, "noplaylist": True, "extractor_retries": 1, "retries": 2,
+        }
+        cpath = ""
+        if cookies:
+            try:
+                cpath = _write_netscape_cookies(cookies)
+            except Exception:  # noqa: BLE001
+                cpath = ""
+        # Tenta primeiro com cookies e o client padrão (mais formatos/idiomas). Se o YouTube
+        # exigir verificação ("Sign in to confirm you're not a bot") ou o client padrão falhar,
+        # tenta clients alternativos do yt-dlp (tv, web_safari, mweb) e por fim sem cookies.
+        attempts: list[dict] = []
+        cookie_variants = ([{"cookiefile": cpath}] if cpath else []) + [{}]
+        for ck in cookie_variants:
+            attempts.append({**base, **ck})
+            for client in ("tv", "web_safari", "mweb"):
+                attempts.append({**base, **ck, "extractor_args": {"youtube": {"player_client": [client]}}})
+        # remove tentativas duplicadas (quando não há cookies)
+        seen_attempts: set[str] = set()
+        unique_attempts: list[dict] = []
+        for opts in attempts:
+            key = repr(sorted(opts.items()))
+            if key not in seen_attempts:
+                seen_attempts.add(key)
+                unique_attempts.append(opts)
+
+        permanent = (
+            "video unavailable", "private video", "video has been removed", "this video is not available",
+            "members-only", "members only", "age-restricted", "confirm your age", "not made this video available",
+            "live event will begin", "premieres in", "this live event has ended", "video is not available",
+        )
+        last_exc: Exception | None = None
+        info: dict | None = None
+        try:
+            for opts in unique_attempts:
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        got = ydl.extract_info(f"{ORIGIN}/watch?v={video_id}", download=False)
+                    if isinstance(got, dict):
+                        info = got
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    low = str(exc).lower()
+                    if any(tok in low for tok in permanent):
+                        break
+            if info is None:
+                exc = last_exc or RuntimeError("falha ao extrair o vídeo")
+                msg = str(exc)
+                msg = re.sub(r"^ERROR:\s*", "", msg)
+                msg = re.sub(r"\[youtube\]\s*[A-Za-z0-9_-]{11}:\s*", "", msg)
+                raise YouTubeAPIError(f"Não foi possível carregar o vídeo no YouTube: {ellipsis(msg, 220)}") from exc
+        finally:
+            if cpath:
+                try:
+                    Path(cpath).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return info
+
+    def _refresh_playback_cookies(self) -> bool:
+        """Tenta reler os cookies do mesmo perfil do navegador quando o yt-dlp reclama de login/bot."""
+        acc = dict(self.account or {})
+        browser_name = str(acc.get("browser") or "")
+        profile = str(acc.get("profile") or "")
+        try:
+            hits = browsers.find_cookie_hits(("youtube.com", "google.com"), set(COOKIE_NAMES) | {"LOGIN_INFO"})
+        except Exception:  # noqa: BLE001
+            return False
+        groups: dict[tuple[str, str], list] = {}
+        for h in hits:
+            groups.setdefault((h.browser, h.profile), []).append(h)
+        if not groups:
+            return False
+        chosen = None
+        if browser_name and profile:
+            chosen = groups.get((browser_name, profile))
+        if chosen is None and profile:
+            for (b, p), g in groups.items():
+                if p == profile:
+                    chosen = g
+                    break
+        if chosen is None:
+            key = max(groups.keys(), key=lambda k: max((x.last_used for x in groups[k]), default=0))
+            chosen = groups[key]
+        cookies = _cookies_from_hits(chosen)
+        if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID"))):
+            return False
+        if cookies == self.client.cookies:
+            return False
+        try:
+            self.client.set_auth(cookies, self.client.authuser, self.client.page_id)
+            self._persist({"cookies": cookies})
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def resolve(self, request: StreamRequest, *, variant_id: str | None = None,
+                audio_id: str | None = None) -> PlaybackPlan:
+        video_id = request.id
+        if not video_id:
+            raise YouTubeAPIError("Vídeo do YouTube sem identificação.")
+        cookies = dict(self.client.cookies) if self.client.logged_in else None
+        refreshed = False
+
+        def extract(selector: str) -> dict:
+            nonlocal cookies, refreshed
+            try:
+                return self._fmt(selector, video_id, cookies)
+            except YouTubeAPIError:
+                if cookies and not refreshed:
+                    refreshed = True
+                    if self._refresh_playback_cookies():
+                        cookies = dict(self.client.cookies)
+                        return self._fmt(selector, video_id, cookies)
+                raise
+
+        # 1) extração inicial genérica (traz todos os formatos para montar qualidade/áudios)
+        info0 = extract("bestvideo+bestaudio/best")
+        analysis = _analyze_formats(info0)
+        is_live = bool(info0.get("is_live"))
+        title = str(info0.get("title") or request.title or "Vídeo")
+        ch_name = str(info0.get("channel") or info0.get("uploader") or request.channel or "")
+        ch_id = str(info0.get("channel_id") or request.channel_id or "")
+        duration = float(info0.get("duration") or 0.0) if not is_live else 0.0
+
+        variants: list[Variant] = []
+        raw_variants = analysis["variants"]
+        for idx, v in enumerate(raw_variants):
+            variants.append(Variant(id=v["id"], label=v["label"], height=int(v.get("height") or 0),
+                                    fps=float(v.get("fps") or 0), extra={"format_id": v["format_id"], "raw": v.get("raw")}))
+        chosen_variant = None
+        if variant_id:
+            for v in raw_variants:
+                if v["id"] == variant_id:
+                    chosen_variant = v
+                    break
+        audio_tracks: list[AudioTrack] = []
+        raw_audios = analysis["audio_tracks"]
+        if not is_live:
+            for a in raw_audios:
+                audio_tracks.append(AudioTrack(id=a["lang"], label=a["label"], language=a["lang"], is_original=a["original"]))
+        chosen_lang = "und"
+        if raw_audios:
+            chosen_lang = str(audio_id or analysis.get("original_lang") or raw_audios[0]["lang"])
+            if not any(a["lang"] == chosen_lang for a in raw_audios):
+                chosen_lang = analysis.get("original_lang") or raw_audios[0]["lang"]
+        selected_audio = chosen_lang if (raw_audios and len(raw_audios) > 1) else (chosen_lang if raw_audios else "")
+
+        # 2) seletor do yt-dlp conforme qualidade + idioma
+        if is_live:
+            if chosen_variant:
+                selector = str(chosen_variant["format_id"]) or "best"
+            else:
+                selector = "best"
+            info = info0 if selector == "best" and str(info0.get("format_id") or "") == str((info0.get("requested_formats") or [{}])[0].get("format_id") or "") and False else None
+            info = extract("best" if selector == "best" else selector)
+        else:
+            audio_expr = f"bestaudio[language={chosen_lang}]" if chosen_lang and chosen_lang != "und" else "bestaudio"
+            if chosen_variant is not None and not chosen_variant.get("muxed"):
+                selector = f"{chosen_variant['format_id']}+{audio_expr}/bestvideo+bestaudio/best"
+            elif chosen_variant is not None and chosen_variant.get("muxed"):
+                selector = f"{chosen_variant['format_id']}/bestvideo+bestaudio/best"
+            else:
+                selector = f"bestvideo+{audio_expr}/bestvideo+bestaudio/best"
+            if selector == "bestvideo+bestaudio/best" and str(info0.get("format_id") or "") and not info0.get("requested_formats"):
+                info = info0
+            else:
+                try:
+                    info = extract(selector)
+                except YouTubeAPIError:
+                    # seletor específico pode falhar (ex.: idioma indisponível): tenta o genérico
+                    info = info0
+
+        # 3) URLs + espera de available_at (URLs recém-geradas retornam 403 até ficarem disponíveis)
+        req_fmts = info.get("requested_formats") or []
+        video_url = audio_url = ""
+        ua = UA
+        if req_fmts:
+            vf = req_fmts[0]
+            af = req_fmts[1] if len(req_fmts) > 1 else None
+            video_url = str(vf.get("url") or "")
+            audio_url = str(af.get("url") or "") if af else ""
+            ua = str(((vf.get("http_headers") or {}).get("User-Agent")) or UA)
+            waits = [float(x.get("available_at") or 0) for x in req_fmts if x.get("available_at")]
+        else:
+            video_url = str(info.get("url") or "")
+            ua = str(((info.get("http_headers") or {}).get("User-Agent")) or UA)
+            waits = [float(info.get("available_at") or 0)] if info.get("available_at") else []
+        if not video_url:
+            raise YouTubeAPIError("O YouTube não retornou um link de reprodução para este vídeo.")
+        if waits:
+            wait = max(waits) - time.time()
+            if wait > 0:
+                time.sleep(min(wait + 0.6, 12.0))
+
+        dur_text = _fmt_duration_text(duration)
+        if variant_id and not chosen_variant:
+            variant_id = None
+        return PlaybackPlan(
+            url=video_url, audio_url=audio_url, is_live=is_live, title=title, variants=variants,
+            selected_variant=(chosen_variant["id"] if chosen_variant else ""),
+            audio_tracks=audio_tracks, selected_audio=selected_audio if audio_tracks else "",
+            speed_supported=True, user_agent=ua, referrer="https://www.youtube.com/", duration=duration,
+            extra={"channel": ch_name, "channel_id": ch_id, "duration_text": dur_text,
+                   "language": chosen_lang, "format_id": str(info.get("format_id") or "")},
+        )
+
+    # ---- chat / estado --------------------------------------------------------------
+    def create_chat(self, request: StreamRequest) -> ChatAdapter | None:
+        if not request.id:
+            return None
+        if request.kind == "live":
+            return YouTubeChatAdapter(self.client)
+        if request.kind == "video":
+            return YouTubeCommentsAdapter(self.client)
+        return None
+
+    def chat_label(self, request: StreamRequest) -> str:
+        if request.kind == "video":
+            name = request.channel or request.title or request.id
+            return f"YOUTUBE · Comentários · {ellipsis(str(name), 26)}"
+        return f"YOUTUBE · {request.channel or request.title or request.id}"
+
+    def is_live(self, request: StreamRequest) -> bool | None:
+        if request.kind != "live" or not request.id:
+            return None
+        return self.client.stream_live_state(request.id)
+
+    def live_stats(self, request: StreamRequest) -> dict:
+        extra = request.extra if isinstance(request.extra, dict) else {}
+        out = {
+            "platform": "youtube", "platform_label": "YouTube", "channel": request.channel,
+            "channel_slug": request.channel_slug, "channel_id": request.channel_id,
+            "video_id": request.id, "title": request.title, "category": extra.get("category") or "",
+            "viewers": None, "started_at": "", "followers": None, "subscribers_text": "",
+            "views_text": "", "like_count": "", "tags": [], "language": "",
+            "verified": False, "hls_manifest": False,
+            "protocol": "HLS" if request.kind == "live" else "DASH/HTTPS",
+            "api": "YouTube InnerTube · player + next + yt-dlp",
+        }
+        if not request.id:
+            return out
+        info: dict = {}
+        try:
+            info = self.client.player_info(request.id, auth=self.client.logged_in)
+        except Exception:  # noqa: BLE001
+            info = {}
+        out.update({
+            "title": info.get("title") or out["title"],
+            "channel": info.get("author") or out["channel"],
+            "channel_id": info.get("channel_id") or out["channel_id"],
+            "category": info.get("category") or out["category"],
+            "started_at": info.get("start_timestamp") or "",
+            "end_timestamp": info.get("end_timestamp") or "",
+            "views_text": str(info.get("view_count") or ""),
+            "hls_manifest": bool(info.get("hls_manifest_url")),
+            "protocol": ("HLS" if (info.get("is_live") or request.kind == "live") else "DASH/HTTPS"),
+        })
+        try:
+            nxt = self.client.next_info(request.id, auth=self.client.logged_in)
+        except Exception:  # noqa: BLE001
+            nxt = {}
+        if isinstance(nxt, dict):
+            out.update({
+                "title": nxt.get("title") or out["title"],
+                "channel": nxt.get("channel") or out["channel"],
+                "channel_id": nxt.get("channel_id") or out["channel_id"],
+                "subscribers_text": nxt.get("subscriber_text") or "",
+                "views_text": nxt.get("views_text") or out["views_text"],
+                "like_count": nxt.get("like_count") or "",
+                "description": nxt.get("description") or "",
+            })
+        return out

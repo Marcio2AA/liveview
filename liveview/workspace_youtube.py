@@ -1,0 +1,1280 @@
+"""Workspace do YouTube: Início, Inscrições, Assistir mais tarde, Buscar, Canal e Vídeo.
+
+Inclui curtir/não curtir, adicionar/remover de “Assistir mais tarde”, entrar no canal,
+página do vídeo com descrição e relacionados — tudo controlado pelos cookies do
+navegador (conta Google escolhida pelo usuário no login).
+"""
+
+from __future__ import annotations
+
+import re
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, chip_button, page_header
+from .icons import icon
+from .platforms.youtube import ACCENT, YouTubeAdapter
+from .util import ellipsis
+from .widgets import AvatarWidget, ElidedLabel, HorizontalScroll, make_scroll
+from .workers import run_async
+from .workspace_base import PlatformWorkspace
+from .workspace_kick import _cta_panel, _is_auth_error
+
+VIDEO_TABS = (("videos", "Vídeos"), ("live", "Ao Vivo"), ("about", "Sobre"))
+
+
+def _yt_item(yt: dict, *, kind: str | None = None) -> dict:
+    """Converte um item do cliente YouTube no formato dos cartões/linhas."""
+    is_live = bool(yt.get("live")) if kind is None else (kind == "live")
+    vid = str(yt.get("video_id") or "")
+    chan_ref = str(yt.get("channel_ref") or "")
+    channel_id = str(yt.get("channel_id") or "")
+    return {
+        "kind": "live" if is_live else "video", "platform": "youtube", "id": vid,
+        "title": str(yt.get("title") or ""), "channel": str(yt.get("channel") or ""),
+        "channel_slug": chan_ref or channel_id, "channel_ref": chan_ref or channel_id,
+        "channel_id": channel_id, "avatar": str(yt.get("avatar") or ""), "thumbnail": str(yt.get("thumbnail") or ""),
+        "live": is_live, "viewers": None, "short": bool(yt.get("short")),
+        "category": str(yt.get("views_text") or ""), "published": str(yt.get("published") or ""),
+        "duration_text": ("Shorts" if yt.get("short") and not yt.get("duration_text")
+                          else str(yt.get("duration_text") or "")),
+        "later": bool(yt.get("later")), "verified": False,
+    }
+
+
+class YouTubeWorkspace(PlatformWorkspace):
+    def __init__(self, adapter: YouTubeAdapter, loader, parent: QWidget | None = None) -> None:
+        self.yt = adapter
+        self._home_gen = 0
+        self._home_loaded = False
+        self._home_loading = False
+        self._home_chips: list[dict] = []
+        self._home_chip_group: QButtonGroup | None = None
+        self._home_chip_buttons: list[QPushButton] = []
+        self._home_all_items: list[dict] = []
+        self._home_chip_gen = 0
+        self._home_current_chip = "Tudo"
+        self._subs_gen = 0
+        self._subs_loaded = False
+        self._subs_loading = False
+        self._later_gen = 0
+        self._later_loaded = False
+        self._later_loading = False
+        self._later_dirty = True
+        self._later_rows: list[VideoRow] = []
+        self._search_gen = 0
+        self._search_rows: list[QWidget] = []
+        self._channel_gen = 0
+        self._channel: dict | None = None
+        self._channel_key = ""
+        self._channel_tab_data: dict[str, list[dict]] = {}
+        self._channel_rows: list[QWidget] = []
+        self._video_gen = 0
+        self._video_id = ""
+        self._video_info: dict | None = None
+        self._video_related_rows: list[VideoRow] = []
+        self._rating_busy = False
+        self._later_busy: set[str] = set()
+        super().__init__(adapter, loader, parent)
+
+    # ======================================================================
+    def nav_items(self) -> list[tuple[str, str, str]]:
+        return [
+            ("home", "Início", "home"),
+            ("subscriptions", "Inscrições", "subscriptions"),
+            ("later", "Assistir mais tarde", "watch_later"),
+        ]
+
+    def _build_pages(self) -> None:
+        self.register_page("home", self._build_home_page())
+        self.register_page("subscriptions", self._build_subs_page())
+        self.register_page("later", self._build_later_page())
+        self.register_page("search", self._build_search_page())
+        self.register_page("channel", self._build_channel_page())
+        self.register_page("video", self._build_video_page())
+        self.show_page("home")
+
+    # ---- helpers -----------------------------------------------------------
+    def _logged(self) -> bool:
+        return bool(self.account and self.yt.client.logged_in)
+
+    def _grid_page(self, title: str, subtitle: str, cta_text: str, cta_button: str) -> tuple[QWidget, dict]:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 12, 20, 8)
+        lay.setSpacing(8)
+        refresh = QPushButton("Atualizar")
+        refresh.setIcon(icon("refresh", "#efeff1", 15))
+        refresh.setIconSize(QSize(15, 15))
+        refresh.setCursor(Qt.PointingHandCursor)
+        head, _ = page_header(title, subtitle, right_widgets=[refresh])
+        lay.addWidget(head)
+        status = QLabel("")
+        status.setObjectName("mutedSmall")
+        status.setWordWrap(True)
+        lay.addWidget(status)
+        stack = QStackedWidget()
+        grid = CardGrid(self.loader, show_channel_btn=True, show_later=True)
+        stack.addWidget(grid)
+        cta, cta_btn = _cta_panel(cta_text, cta_button)
+        cta_btn.clicked.connect(lambda: self.loginRequested.emit("youtube"))
+        stack.addWidget(make_scroll(cta))
+        lay.addWidget(stack, 1)
+        grid.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+        grid.multiRequested.connect(lambda item: self._play_yt_item(item, multiview=True))
+        grid.channelRequested.connect(lambda item: self.open_channel(str(item.get("channel_ref") or item.get("channel_slug") or "")))
+        grid.laterToggled.connect(self._toggle_later)
+        return page, {"refresh": refresh, "status": status, "stack": stack, "grid": grid}
+
+    # ---- Início -------------------------------------------------------------
+    def _build_home_page(self) -> QWidget:
+        page, refs = self._grid_page(
+            "Início", "Recomendações do YouTube para a sua conta",
+            "Entre na sua conta YouTube para ver o feed Início com recomendações personalizadas.",
+            "Entrar no YouTube",
+        )
+        self.home_refresh, self.home_status, self.home_stack, self.home_grid = refs["refresh"], refs["status"], refs["stack"], refs["grid"]
+        self.home_refresh.clicked.connect(lambda: self._load_home(force=True))
+
+        # barra de assuntos (chips) do Início, como no YouTube: Tudo, Ao vivo, Música, Jogos…
+        self.home_chips_bar = QWidget()
+        self.home_chips_bar.setObjectName("homeChipsBar")
+        hb = QHBoxLayout(self.home_chips_bar)
+        hb.setContentsMargins(0, 0, 0, 0)
+        hb.setSpacing(4)
+        self.home_chips_left = QPushButton()
+        self.home_chips_left.setObjectName("iconBtn")
+        self.home_chips_left.setFixedSize(26, 30)
+        self.home_chips_left.setIconSize(QSize(18, 18))
+        self.home_chips_left.setCursor(Qt.PointingHandCursor)
+        self.home_chips_left.setToolTip("Rolar os assuntos para a esquerda")
+        self.home_chips_left.clicked.connect(lambda: self._scroll_chips(-280))
+        hb.addWidget(self.home_chips_left)
+        self.home_chips_scroll = HorizontalScroll(spacing=8)
+        self.home_chips_scroll.setFixedHeight(38)
+        hb.addWidget(self.home_chips_scroll, 1)
+        self.home_chips_right = QPushButton()
+        self.home_chips_right.setObjectName("iconBtn")
+        self.home_chips_right.setFixedSize(26, 30)
+        self.home_chips_right.setIconSize(QSize(18, 18))
+        self.home_chips_right.setCursor(Qt.PointingHandCursor)
+        self.home_chips_right.setToolTip("Rolar os assuntos para a direita")
+        self.home_chips_right.clicked.connect(lambda: self._scroll_chips(280))
+        hb.addWidget(self.home_chips_right)
+        self.home_chips_bar.setVisible(False)
+        bar = self.home_chips_scroll.horizontalScrollBar()
+        bar.valueChanged.connect(self._update_chip_arrows)
+        bar.rangeChanged.connect(lambda _a, _b: self._update_chip_arrows())
+
+        # prateleira de Shorts (cartões verticais 9:16)
+        self.home_shorts = ShortsShelf(self.loader)
+        self.home_shorts.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+        lay = page.layout()
+        if lay is not None:
+            lay.insertWidget(1, self.home_chips_bar)
+            lay.insertWidget(3, self.home_shorts)
+        return page
+
+    def _scroll_chips(self, dx: int) -> None:
+        self.home_chips_scroll.scroll_by(dx)
+        QTimer.singleShot(0, self._update_chip_arrows)
+
+    def _update_chip_arrows(self) -> None:
+        bar = self.home_chips_scroll.horizontalScrollBar()
+        overflow = bar.maximum() > bar.minimum()
+        left, right = self.home_chips_scroll.can_scroll()
+        self.home_chips_left.setVisible(overflow)
+        self.home_chips_right.setVisible(overflow)
+        self.home_chips_left.setEnabled(overflow and left)
+        self.home_chips_right.setEnabled(overflow and right)
+        self.home_chips_left.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 18))
+        self.home_chips_right.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 18))
+
+    def _render_home_chips(self, chips: list[dict]) -> None:
+        """Desenha os chips de assuntos do Início (ex.: Tudo, Ao vivo, Música, Jogos…)."""
+        lay = self.home_chips_scroll.lay
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._home_chips = [dict(c) for c in (chips or []) if isinstance(c, dict) and c.get("title")]
+        self._home_chip_buttons = []
+        self._home_chip_group = QButtonGroup(self)
+        self._home_chip_group.setExclusive(True)
+        if not self._home_chips:
+            self.home_chips_bar.setVisible(False)
+            return
+        sel_idx = 0
+        for i, c in enumerate(self._home_chips):
+            if c.get("selected"):
+                sel_idx = i
+                break
+        for i, c in enumerate(self._home_chips):
+            btn = QPushButton(str(c.get("title") or ""))
+            btn.setObjectName("topicChipBtn")
+            btn.setFixedHeight(32)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setChecked(i == sel_idx)
+            btn.clicked.connect(lambda _chk=False, idx=i: self._on_home_chip(idx))
+            self._home_chip_group.addButton(btn, i)
+            lay.addWidget(btn)
+            self._home_chip_buttons.append(btn)
+        lay.addStretch(1)
+        self._home_current_chip = str(self._home_chips[sel_idx].get("title") or "Tudo")
+        self.home_chips_bar.setVisible(True)
+        self.home_chips_scroll.horizontalScrollBar().setValue(0)
+        QTimer.singleShot(0, self._update_chip_arrows)
+
+    def _home_empty_text(self, title: str = "") -> str:
+        if title and title != "Tudo":
+            return f"Nada em “{title}” agora."
+        return ("O YouTube não retornou recomendações para esta conta agora "
+                "(conta sem histórico de exibição). Troque de conta no botão de trocar conta "
+                "ou veja a aba Inscrições.")
+
+    def _apply_home_items(self, items: list[dict], *, status_prefix: str = "") -> None:
+        norm = [_yt_item(it) for it in (items or []) if isinstance(it, dict) and it.get("video_id")]
+        later_ids = self.yt._later_ids
+        for it in norm:
+            it["later"] = it["id"] in later_ids or self.yt.is_in_watch_later(it["id"])
+        shorts = [it for it in norm if it.get("short")]
+        videos = [it for it in norm if not it.get("short")]
+        self.home_shorts.set_items(shorts, self.loader)
+        empty_txt = self._home_empty_text(self._home_current_chip)
+        if not videos and shorts:
+            empty_txt = "Nenhum vídeo longo neste filtro — os Shorts estão logo acima."
+        self.home_grid.set_items(videos, empty_text=empty_txt)
+        title = self._home_current_chip or "Tudo"
+        if norm:
+            parts: list[str] = []
+            if videos:
+                parts.append(f"{len(videos)} vídeos e lives")
+            if shorts:
+                parts.append(f"{len(shorts)} Shorts")
+            if title != "Tudo":
+                self.home_status.setText(f"{title} · {' · '.join(parts)}")
+            else:
+                self.home_status.setText(" · ".join(parts) + " para você")
+            self.home_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        else:
+            self.home_status.setText(f"Sem itens em “{title}” agora · veja Inscrições ou troque de conta.")
+            self.home_status.setStyleSheet("color: #ff9a1f; font-size: 12px;")
+
+    def _on_home_chip(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._home_chips):
+            return
+        chip = self._home_chips[idx]
+        title = str(chip.get("title") or "")
+        token = str(chip.get("token") or "")
+        self._home_current_chip = title or "Tudo"
+        if not token:
+            # chip "Tudo" (página inicial): não precisa de rede, restaura o feed original
+            self._home_chip_gen += 1
+            self._apply_home_items(self._home_all_items)
+            return
+        if not self._logged():
+            return
+        self._home_chip_gen += 1
+        gen = self._home_chip_gen
+        self.home_status.setText(f"Carregando “{title}”…")
+        self.home_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+
+        def done(items, g=gen, t=title) -> None:
+            if g != self._home_chip_gen:
+                return
+            self._home_current_chip = t
+            self._apply_home_items(items or [], status_prefix=t)
+
+        def fail(message: str, _tb: str, g=gen) -> None:
+            if g != self._home_chip_gen:
+                return
+            self.home_status.setText(f"Não foi possível carregar “{self._home_current_chip}”: {message}")
+            self.home_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+            if _is_auth_error(message):
+                self.authInvalid.emit("youtube", message)
+
+        run_async(lambda: self.yt.home_chip(token), on_done=done, on_error=fail)
+
+    def _load_home(self, *, force: bool = False) -> None:
+        if not self._logged():
+            self.home_stack.setCurrentIndex(1)
+            self.home_status.setText("")
+            self.home_refresh.setEnabled(False)
+            if hasattr(self, "home_chips_bar"):
+                self.home_chips_bar.setVisible(False)
+                self.home_shorts.setVisible(False)
+            return
+        self.home_refresh.setEnabled(True)
+        self.home_stack.setCurrentIndex(0)
+        if self._home_loading or (self._home_loaded and not force):
+            return
+        self._home_loading = True
+        self._home_gen += 1
+        gen = self._home_gen
+        if not self.home_grid.items():
+            self.home_status.setText("Carregando recomendações…")
+            self.home_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.yt.home_bundle(),
+                  on_done=lambda bundle, g=gen: self._on_home(bundle, g),
+                  on_error=lambda msg, tb, g=gen: self._on_home_error(msg, g))
+
+    def _on_home(self, bundle, gen: int) -> None:
+        if gen != self._home_gen:
+            return
+        self._home_loading = False
+        self._home_loaded = True
+        if isinstance(bundle, dict):
+            items = list(bundle.get("items") or [])
+            chips = list(bundle.get("chips") or [])
+        else:
+            items = list(bundle or [])
+            chips = []
+        self._home_all_items = items
+        self._home_chip_gen += 1
+        self._home_current_chip = "Tudo"
+        self._render_home_chips(chips)
+        self._apply_home_items(items)
+
+    def _on_home_error(self, message: str, gen: int) -> None:
+        if gen != self._home_gen:
+            return
+        self._home_loading = False
+        self.home_status.setText(f"Não foi possível carregar o Início: {message}")
+        self.home_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        if _is_auth_error(message):
+            self.authInvalid.emit("youtube", message)
+
+    def _on_show_home(self) -> None:
+        if not self._logged():
+            self.home_stack.setCurrentIndex(1)
+            self.home_refresh.setEnabled(False)
+            return
+        self._load_home(force=False)
+
+    # ---- Inscrições -----------------------------------------------------------
+    def _build_subs_page(self) -> QWidget:
+        page, refs = self._grid_page(
+            "Inscrições", "Novos vídeos e lives dos canais que você segue no YouTube",
+            "Entre na sua conta YouTube para ver as novidades dos canais em que você se inscreveu.",
+            "Entrar no YouTube",
+        )
+        self.subs_refresh, self.subs_status, self.subs_stack, self.subs_grid = refs["refresh"], refs["status"], refs["stack"], refs["grid"]
+        self.subs_refresh.clicked.connect(lambda: self._load_subs(force=True))
+        return page
+
+    def _load_subs(self, *, force: bool = False) -> None:
+        if not self._logged():
+            self.subs_stack.setCurrentIndex(1)
+            self.subs_status.setText("")
+            self.subs_refresh.setEnabled(False)
+            return
+        self.subs_refresh.setEnabled(True)
+        self.subs_stack.setCurrentIndex(0)
+        if self._subs_loading or (self._subs_loaded and not force):
+            return
+        self._subs_loading = True
+        self._subs_gen += 1
+        gen = self._subs_gen
+        if not self.subs_grid.items():
+            self.subs_status.setText("Carregando inscrições…")
+            self.subs_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.yt.subscriptions_feed(),
+                  on_done=lambda items, g=gen: self._on_subs(items, g),
+                  on_error=lambda msg, tb, g=gen: self._on_subs_error(msg, g))
+
+    def _on_subs(self, items: list[dict], gen: int) -> None:
+        if gen != self._subs_gen:
+            return
+        self._subs_loading = False
+        self._subs_loaded = True
+        norm = [_yt_item(it) for it in (items or []) if it.get("video_id")]
+        for it in norm:
+            it["later"] = self.yt.is_in_watch_later(it["id"])
+        self.subs_grid.set_items(norm, empty_text="Nenhum vídeo recente dos seus canais inscritos.")
+        self.subs_status.setText(
+            f"{len(norm)} vídeos/lives dos canais inscritos" if norm else "Nenhum vídeo recente dos seus canais inscritos."
+        )
+        self.subs_status.setStyleSheet("color: #9a9aa5; font-size: 12px;" if norm else "color: #ff9a1f; font-size: 12px;")
+
+    def _on_subs_error(self, message: str, gen: int) -> None:
+        if gen != self._subs_gen:
+            return
+        self._subs_loading = False
+        self.subs_status.setText(f"Não foi possível carregar as inscrições: {message}")
+        self.subs_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        if _is_auth_error(message):
+            self.authInvalid.emit("youtube", message)
+
+    def _on_show_subscriptions(self) -> None:
+        if not self._logged():
+            self.subs_stack.setCurrentIndex(1)
+            self.subs_refresh.setEnabled(False)
+            return
+        self._load_subs(force=False)
+
+    # ---- Assistir mais tarde -----------------------------------------------------
+    def _build_later_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 12, 20, 8)
+        lay.setSpacing(8)
+        self.later_refresh = QPushButton("Atualizar")
+        self.later_refresh.setIcon(icon("refresh", "#efeff1", 15))
+        self.later_refresh.setIconSize(QSize(15, 15))
+        self.later_refresh.setCursor(Qt.PointingHandCursor)
+        self.later_refresh.clicked.connect(lambda: self._load_later(force=True))
+        head, _ = page_header("Assistir mais tarde", "Vídeos que você salvou para ver depois", right_widgets=[self.later_refresh])
+        lay.addWidget(head)
+        self.later_status = QLabel("")
+        self.later_status.setObjectName("mutedSmall")
+        self.later_status.setWordWrap(True)
+        lay.addWidget(self.later_status)
+        self.later_stack = QStackedWidget()
+        self.later_list_host = QWidget()
+        self.later_list_layout = QVBoxLayout(self.later_list_host)
+        self.later_list_layout.setContentsMargins(0, 2, 4, 10)
+        self.later_list_layout.setSpacing(6)
+        self.later_list_layout.addStretch(1)
+        self.later_stack.addWidget(make_scroll(self.later_list_host))
+        cta, self.later_login_btn = _cta_panel(
+            "Entre na sua conta YouTube para ver e gerenciar a sua lista “Assistir mais tarde”.", "Entrar no YouTube")
+        self.later_login_btn.clicked.connect(lambda: self.loginRequested.emit("youtube"))
+        self.later_stack.addWidget(make_scroll(cta))
+        lay.addWidget(self.later_stack, 1)
+        return page
+
+    def _clear_later_rows(self) -> None:
+        for w in self._later_rows:
+            self.later_list_layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._later_rows = []
+
+    def _load_later(self, *, force: bool = False) -> None:
+        if not self._logged():
+            self.later_stack.setCurrentIndex(1)
+            self.later_status.setText("")
+            self.later_refresh.setEnabled(False)
+            return
+        self.later_refresh.setEnabled(True)
+        self.later_stack.setCurrentIndex(0)
+        if self._later_loading or (self._later_loaded and not force and not self._later_dirty):
+            return
+        self._later_loading = True
+        self._later_gen += 1
+        gen = self._later_gen
+        if not self._later_rows:
+            self.later_status.setText("Carregando “Assistir mais tarde”…")
+            self.later_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.yt.watch_later(),
+                  on_done=lambda items, g=gen: self._on_later(items, g),
+                  on_error=lambda msg, tb, g=gen: self._on_later_error(msg, g))
+
+    def _on_later(self, items: list[dict], gen: int) -> None:
+        if gen != self._later_gen:
+            return
+        self._later_loading = False
+        self._later_loaded = True
+        self._later_dirty = False
+        self._clear_later_rows()
+        norm = [_yt_item(it, kind="video") for it in (items or []) if it.get("video_id")]
+        for it in norm:
+            it["later"] = True
+        if not norm:
+            self.later_status.setText("Sua lista “Assistir mais tarde” está vazia. Use o botão “Depois” nos vídeos para salvar aqui.")
+            self.later_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        else:
+            self.later_status.setText(f"{len(norm)} vídeo(s) salvos para ver depois")
+            self.later_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        for it in norm:
+            row = VideoRow(it, self.loader, show_channel_btn=True, show_remove=True)
+            row.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+            row.multiRequested.connect(lambda item: self._play_yt_item(item, multiview=True))
+            row.channelRequested.connect(lambda item: self.open_channel(str(item.get("channel_ref") or item.get("channel_slug") or "")))
+            row.removeRequested.connect(self._toggle_later)
+            self.later_list_layout.insertWidget(self.later_list_layout.count() - 1, row)
+            self._later_rows.append(row)
+        self._refresh_later_button_on_video_page()
+
+    def _on_later_error(self, message: str, gen: int) -> None:
+        if gen != self._later_gen:
+            return
+        self._later_loading = False
+        self.later_status.setText(f"Não foi possível carregar “Assistir mais tarde”: {message}")
+        self.later_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        if _is_auth_error(message):
+            self.authInvalid.emit("youtube", message)
+
+    def _on_show_later(self) -> None:
+        if not self._logged():
+            self.later_stack.setCurrentIndex(1)
+            self.later_refresh.setEnabled(False)
+            return
+        self._load_later(force=False)
+
+    # ---- alternar “Assistir mais tarde” -------------------------------------------
+    def _ensure_later_known(self) -> None:
+        """Carrega a lista em segundo plano para marcar corretamente os botões “Depois”."""
+        if self._logged() and not self._later_loaded and not self._later_loading:
+            self._load_later(force=False)
+
+    def _toggle_later(self, item: dict) -> None:
+        if not self._logged():
+            self.loginRequested.emit("youtube")
+            return
+        vid = str(item.get("id") or item.get("video_id") or "")
+        if not vid or vid in self._later_busy:
+            return
+        add = not self.yt.is_in_watch_later(vid)
+        self._later_busy.add(vid)
+
+        def work():
+            return self.yt.set_watch_later(vid, add)
+
+        def done(_res) -> None:
+            self._later_busy.discard(vid)
+            self._later_dirty = True
+            self._apply_later_state(vid, add)
+            self.toastRequested.emit(
+                "Vídeo salvo em “Assistir mais tarde”." if add else "Vídeo removido de “Assistir mais tarde”."
+            )
+
+        def fail(message: str, _tb: str) -> None:
+            self._later_busy.discard(vid)
+            self._apply_later_state(vid, not add)
+            self.toastRequested.emit(f"Não foi possível atualizar “Assistir mais tarde”: {message}")
+            if _is_auth_error(message):
+                self.authInvalid.emit("youtube", message)
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _apply_later_state(self, video_id: str, saved: bool) -> None:
+        for grid in (getattr(self, "home_grid", None), getattr(self, "subs_grid", None)):
+            if grid is not None:
+                grid.set_later_for(video_id, saved)
+        for row in list(getattr(self, "_search_rows", [])) + list(getattr(self, "_channel_rows", [])):
+            if isinstance(row, VideoRow) and str(row.item.get("id") or "") == video_id:
+                row.item["later"] = saved
+                row.set_later(saved)
+        for row in self._video_related_rows:
+            if str(row.item.get("id") or "") == video_id:
+                row.item["later"] = saved
+                row.set_later(saved)
+        self._refresh_later_button_on_video_page()
+        if self._current_page == "later" and not saved:
+            # remove a linha da lista visível imediatamente
+            for row in list(self._later_rows):
+                if str(row.item.get("id") or "") == video_id:
+                    self.later_list_layout.removeWidget(row)
+                    self._later_rows.remove(row)
+                    row.setParent(None)
+                    row.deleteLater()
+            if self._later_rows:
+                self.later_status.setText(f"{len(self._later_rows)} vídeo(s) salvos para ver depois")
+            else:
+                self.later_status.setText("Sua lista “Assistir mais tarde” está vazia. Use o botão “Depois” nos vídeos para salvar aqui.")
+
+    # ---- Buscar -------------------------------------------------------------------
+    def _build_search_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 12, 20, 8)
+        lay.setSpacing(8)
+        head, _ = page_header("Buscar no YouTube", "Encontre vídeos, lives e canais")
+        lay.addWidget(head)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Nome do vídeo, canal ou assunto…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumHeight(38)
+        self.search_edit.returnPressed.connect(self._run_search)
+        row.addWidget(self.search_edit, 1)
+        self.search_live_btn = QPushButton("Só ao vivo")
+        self.search_live_btn.setObjectName("pillTabBtn")
+        self.search_live_btn.setCheckable(True)
+        self.search_live_btn.setCursor(Qt.PointingHandCursor)
+        self.search_live_btn.setToolTip("Mostrar somente transmissões ao vivo")
+        row.addWidget(self.search_live_btn)
+        self.search_btn = QPushButton("Buscar")
+        self.search_btn.setObjectName("accentBtn")
+        self.search_btn.setIcon(icon("search", "#ffffff", 16))
+        self.search_btn.setIconSize(QSize(16, 16))
+        self.search_btn.setMinimumHeight(38)
+        self.search_btn.setCursor(Qt.PointingHandCursor)
+        self.search_btn.clicked.connect(self._run_search)
+        row.addWidget(self.search_btn)
+        lay.addLayout(row)
+        self.search_status = QLabel("Digite algo e pressione Enter para buscar no YouTube.")
+        self.search_status.setObjectName("muted")
+        self.search_status.setWordWrap(True)
+        lay.addWidget(self.search_status)
+        self.search_host = QWidget()
+        self.search_list_layout = QVBoxLayout(self.search_host)
+        self.search_list_layout.setContentsMargins(0, 2, 4, 10)
+        self.search_list_layout.setSpacing(6)
+        self.search_list_layout.addStretch(1)
+        lay.addWidget(make_scroll(self.search_host), 1)
+        return page
+
+    def _on_show_search(self) -> None:
+        self.search_edit.setFocus()
+
+    def _clear_search(self) -> None:
+        for w in self._search_rows:
+            self.search_list_layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._search_rows = []
+
+    def _run_search(self) -> None:
+        query = self.search_edit.text().strip()
+        if not query:
+            self.search_status.setText("Digite algo para buscar no YouTube.")
+            return
+        self._search_gen += 1
+        gen = self._search_gen
+        self._clear_search()
+        self.search_btn.setEnabled(False)
+        live_only = self.search_live_btn.isChecked()
+        self.search_status.setText(f"Buscando por “{query}”…")
+        self.search_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.yt.search_live(query) if live_only else self.yt.search(query),
+                  on_done=lambda res, g=gen, q=query: self._on_search(res, g, q),
+                  on_error=lambda msg, tb, g=gen, q=query: self._on_search_error(msg, g, q))
+
+    def _on_search(self, res: dict, gen: int, query: str) -> None:
+        if gen != self._search_gen:
+            return
+        self.search_btn.setEnabled(True)
+        self._clear_search()
+        channels = list((res or {}).get("channels") or [])
+        videos = list((res or {}).get("videos") or [])
+        if not channels and not videos:
+            self.search_status.setText(f"Nada encontrado para “{query}”.")
+            self.search_status.setStyleSheet("color: #ff9a1f; font-size: 12px;")
+            return
+        self.search_status.setText(f"{len(videos)} vídeo(s) e {len(channels)} canal(is) para “{query}”")
+        self.search_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        self._ensure_later_known()
+        for ch in channels[:6]:
+            item = {
+                "kind": "video", "platform": "youtube", "id": "", "title": "", "channel": str(ch.get("title") or ""),
+                "channel_slug": str(ch.get("channel_id") or ""), "channel_ref": str(ch.get("channel_id") or ""),
+                "channel_id": str(ch.get("channel_id") or ""), "avatar": str(ch.get("avatar") or ""),
+                "thumbnail": "", "live": False, "viewers": None,
+                "subtitle": " · ".join(x for x in (ch.get("subscriber_text") or "", ch.get("video_count_text") or "") if x),
+            }
+            row = ChannelRow(item, self.loader, show_play=False, show_multi=False)
+            cid = str(ch.get("channel_id") or "")
+            row.openRequested.connect(lambda _i, c=cid: self.open_channel(c))
+            self.search_list_layout.insertWidget(self.search_list_layout.count() - 1, row)
+            self._search_rows.append(row)
+        for yt in videos[:40]:
+            it = _yt_item(yt)
+            it["later"] = self.yt.is_in_watch_later(it["id"])
+            row = VideoRow(it, self.loader, show_channel_btn=True, show_later=True)
+            row.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+            row.multiRequested.connect(lambda item: self._play_yt_item(item, multiview=True))
+            row.channelRequested.connect(lambda item: self.open_channel(str(item.get("channel_ref") or item.get("channel_slug") or "")))
+            row.laterToggled.connect(self._toggle_later)
+            self.search_list_layout.insertWidget(self.search_list_layout.count() - 1, row)
+            self._search_rows.append(row)
+
+    def _on_search_error(self, message: str, gen: int, query: str) -> None:
+        if gen != self._search_gen:
+            return
+        self.search_btn.setEnabled(True)
+        self.search_status.setText(f"Falha na busca: {message}")
+        self.search_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+
+    # ---- Canal ---------------------------------------------------------------------
+    def _build_channel_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 10, 20, 8)
+        lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        self.ch_back_btn = QPushButton()
+        self.ch_back_btn.setObjectName("iconBtn")
+        self.ch_back_btn.setIcon(icon("back", "#adadb8", 19))
+        self.ch_back_btn.setIconSize(QSize(19, 19))
+        self.ch_back_btn.setFixedSize(32, 32)
+        self.ch_back_btn.setToolTip("Voltar")
+        self.ch_back_btn.setCursor(Qt.PointingHandCursor)
+        self.ch_back_btn.clicked.connect(lambda: self.show_page("home"))
+        hdr.addWidget(self.ch_back_btn, 0, Qt.AlignVCenter)
+        self.ch_avatar = AvatarWidget(48)
+        hdr.addWidget(self.ch_avatar, 0, Qt.AlignVCenter)
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        self.ch_name = ElidedLabel("Carregando…")
+        self.ch_name.setObjectName("channelName")
+        info.addWidget(self.ch_name)
+        self.ch_sub = ElidedLabel("")
+        self.ch_sub.setObjectName("mutedSmall")
+        info.addWidget(self.ch_sub)
+        hdr.addLayout(info, 1)
+        self.ch_refresh_btn = chip_button("Atualizar", "refresh", tip="Atualizar dados do canal")
+        self.ch_refresh_btn.clicked.connect(lambda: self.open_channel(self._channel_key, reload=True))
+        hdr.addWidget(self.ch_refresh_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(hdr)
+
+        tabs_row = QHBoxLayout()
+        tabs_row.setSpacing(2)
+        self.ch_tab_buttons: dict[str, QPushButton] = {}
+        for key, label in VIDEO_TABS:
+            btn = QPushButton(label)
+            btn.setObjectName("tabBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=key: self._channel_set_tab(k))
+            tabs_row.addWidget(btn)
+            self.ch_tab_buttons[key] = btn
+        tabs_row.addStretch(1)
+        self.ch_tab_status = QLabel("")
+        self.ch_tab_status.setObjectName("mutedSmall")
+        tabs_row.addWidget(self.ch_tab_status)
+        lay.addLayout(tabs_row)
+
+        self.ch_tab_stack = QStackedWidget()
+        self.ch_list_host = QWidget()
+        self.ch_list_layout = QVBoxLayout(self.ch_list_host)
+        self.ch_list_layout.setContentsMargins(0, 6, 4, 8)
+        self.ch_list_layout.setSpacing(6)
+        self.ch_list_layout.addStretch(1)
+        self.ch_tab_stack.addWidget(make_scroll(self.ch_list_host))
+        about = QWidget()
+        al = QVBoxLayout(about)
+        al.setContentsMargins(2, 8, 8, 8)
+        al.setSpacing(6)
+        self.ch_bio = QLabel("")
+        self.ch_bio.setWordWrap(True)
+        self.ch_bio.setTextFormat(Qt.PlainText)
+        self.ch_bio.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.ch_bio.setStyleSheet("font-size: 13px; color: #dcdce0;")
+        al.addWidget(self.ch_bio)
+        self.ch_about_meta = QLabel("")
+        self.ch_about_meta.setObjectName("muted")
+        self.ch_about_meta.setWordWrap(True)
+        self.ch_about_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        al.addWidget(self.ch_about_meta)
+        al.addStretch(1)
+        self.ch_tab_stack.addWidget(make_scroll(about))
+        self.ch_tab_stack.addWidget(QWidget())
+        lay.addWidget(self.ch_tab_stack, 1)
+        self._channel_set_tab("videos")
+        return page
+
+    def _channel_set_tab(self, key: str) -> None:
+        if key not in self.ch_tab_buttons:
+            return
+        for k, btn in self.ch_tab_buttons.items():
+            btn.setChecked(k == key)
+        self.ch_tab_stack.setCurrentIndex(0 if key in ("videos", "live") else 1)
+        if key in ("videos", "live") and self._channel is not None:
+            self._render_channel_tab(key)
+
+    def _render_channel_tab(self, key: str) -> None:
+        self._clear_channel_rows()
+        items = list(self._channel_tab_data.get(key) or [])
+        self._ensure_later_known()
+        if not items:
+            self.ch_tab_status.setText("Nada aqui." if self._channel is not None else "")
+            return
+        self.ch_tab_status.setText(f"{len(items)} item(ns)")
+        for yt in items:
+            it = _yt_item(yt, kind=key if key == "live" else None)
+            it["later"] = self.yt.is_in_watch_later(it["id"])
+            row = VideoRow(it, self.loader, show_channel_btn=False, show_later=(key == "videos"))
+            row.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+            row.multiRequested.connect(lambda item: self._play_yt_item(item, multiview=True))
+            row.laterToggled.connect(self._toggle_later)
+            self.ch_list_layout.insertWidget(self.ch_list_layout.count() - 1, row)
+            self._channel_rows.append(row)
+
+    def _clear_channel_rows(self) -> None:
+        for w in self._channel_rows:
+            self.ch_list_layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._channel_rows = []
+
+    def open_channel(self, ref: str, *, reload: bool = False) -> None:
+        ref = (ref or "").strip()
+        if not ref:
+            return
+        key = ref
+        # Ao entrar no canal (mesmo que já seja o aberto), todas as abas são recarregadas:
+        # Vídeos, Ao Vivo e Sobre — sem esperar o botão Atualizar.
+        self._channel_gen += 1
+        gen = self._channel_gen
+        self._channel_key = key
+        self._channel = None
+        self._channel_tab_data = {}
+        self._clear_channel_rows()
+        self.ch_name.setText("Carregando…")
+        self.ch_sub.setText("")
+        self.ch_avatar.set_avatar("", "?", self.loader)
+        self.ch_bio.setText("")
+        self.ch_about_meta.setText("")
+        self.ch_tab_status.setText("Carregando canal…")
+        self.ch_tab_buttons["videos"].setText("Vídeos")
+        self.ch_tab_buttons["live"].setText("Ao Vivo")
+        self.ch_tab_buttons["about"].setText("Sobre")
+        self._channel_set_tab("videos")
+        self.show_page("channel")
+
+        def work():
+            cid = self.yt.resolve_channel(ref)
+            # busca as duas abas em paralelo (Vídeos e Ao Vivo); Sobre vem do cabeçalho do canal
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fv = ex.submit(self.yt.get_channel, cid, "videos")
+                fl = ex.submit(self.yt.get_channel, cid, "live")
+                vids = fv.result()
+                live = fl.result()
+            return cid, vids, live
+
+        run_async(work,
+                  on_done=lambda res, g=gen: self._on_channel(res, g),
+                  on_error=lambda msg, tb, g=gen: self._on_channel_error(msg, g))
+
+    def _on_channel(self, res, gen: int) -> None:
+        if gen != self._channel_gen:
+            return
+        cid, vids, live = res
+        self._channel = vids
+        self._channel_key = cid
+        title = str(vids.get("title") or "")
+        handle = str(vids.get("handle") or "")
+        self.ch_name.setText(title or handle or cid)
+        self.ch_sub.setText(" · ".join(x for x in (handle, str(vids.get("subscriber_text") or ""), f"youtube.com/{handle}" if handle else "") if x))
+        self.ch_avatar.set_avatar(vids.get("avatar") or "", title or "?", self.loader)
+        bio = str(vids.get("description") or "")
+        self.ch_bio.setText(bio if bio else "Este canal não tem descrição.")
+        self.ch_bio.setStyleSheet("font-size: 13px; color: #dcdce0;" if bio else "font-size: 13px; color: #7a7a85; font-style: italic;")
+        meta = [f"Canal: {title}", f"ID: {cid}"]
+        if handle:
+            meta.append(f"Link: https://www.youtube.com/{handle}")
+        if vids.get("subscriber_text"):
+            meta.append(f"Inscritos: {vids.get('subscriber_text')}")
+        self.ch_about_meta.setText("\n".join(meta))
+        self._channel_tab_data = {"videos": list(vids.get("items") or [])[:40], "live": list(live.get("items") or [])[:30]}
+        self.ch_tab_buttons["videos"].setText(f"Vídeos ({len(self._channel_tab_data['videos'])})")
+        self.ch_tab_buttons["live"].setText(f"Ao Vivo ({len(self._channel_tab_data['live'])})")
+        self.ch_tab_buttons["about"].setText("Sobre")
+        self._channel_set_tab("videos")
+
+    def _on_channel_error(self, message: str, gen: int) -> None:
+        if gen != self._channel_gen:
+            return
+        self.ch_name.setText("Canal indisponível")
+        self.ch_sub.setText(message)
+        self.ch_tab_status.setText("")
+        for key, label in (("videos", "Vídeos"), ("live", "Ao Vivo"), ("about", "Sobre")):
+            if key in self.ch_tab_buttons:
+                self.ch_tab_buttons[key].setText(label)
+        self.toastRequested.emit(f"Não foi possível abrir o canal: {message}")
+
+    # ---- Vídeo (assistir) ------------------------------------------------------------
+    def _build_video_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(20, 8, 20, 6)
+        outer.setSpacing(6)
+        self.vid_host = QWidget()
+        self.vid_layout = QVBoxLayout(self.vid_host)
+        self.vid_layout.setContentsMargins(0, 2, 6, 10)
+        self.vid_layout.setSpacing(8)
+
+        self.vid_title = QLabel("")
+        self.vid_title.setWordWrap(True)
+        self.vid_title.setTextFormat(Qt.PlainText)
+        self.vid_title.setStyleSheet("font-size: 15px; font-weight: 800; color: #efeff1;")
+        self.vid_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.vid_layout.addWidget(self.vid_title)
+
+        self.vid_meta = QLabel("")
+        self.vid_meta.setObjectName("muted")
+        self.vid_meta.setWordWrap(True)
+        self.vid_layout.addWidget(self.vid_meta)
+
+        chan_row = QHBoxLayout()
+        chan_row.setSpacing(9)
+        self.vid_avatar = AvatarWidget(38)
+        chan_row.addWidget(self.vid_avatar)
+        ccol = QVBoxLayout()
+        ccol.setSpacing(0)
+        self.vid_channel = ElidedLabel("")
+        self.vid_channel.setStyleSheet("font-size: 13px; font-weight: 700; color: #efeff1;")
+        ccol.addWidget(self.vid_channel)
+        self.vid_subs = QLabel("")
+        self.vid_subs.setObjectName("mutedSmall")
+        ccol.addWidget(self.vid_subs)
+        chan_row.addLayout(ccol, 1)
+        self.vid_channel_btn = chip_button("Canal", "", tip="Abrir a página deste canal")
+        self.vid_channel_btn.clicked.connect(self._open_video_channel)
+        chan_row.addWidget(self.vid_channel_btn)
+        self.vid_multi_btn = chip_button("Multiview", "plus", tip="Adicionar este vídeo em outra tela do multiview")
+        self.vid_multi_btn.clicked.connect(self._multi_current_video)
+        chan_row.addWidget(self.vid_multi_btn)
+        self.vid_layout.addLayout(chan_row)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.like_btn = QPushButton("Gostar")
+        self.like_btn.setObjectName("likeBtn")
+        self.like_btn.setCheckable(True)
+        self.like_btn.setIcon(icon("thumb_up", "#efeff1", 16))
+        self.like_btn.setIconSize(QSize(16, 16))
+        self.like_btn.setCursor(Qt.PointingHandCursor)
+        self.like_btn.setToolTip("Curtir este vídeo (requer login)")
+        self.like_btn.clicked.connect(self._on_like_clicked)
+        actions.addWidget(self.like_btn)
+        self.dislike_btn = QPushButton("Não gostei")
+        self.dislike_btn.setObjectName("likeBtn")
+        self.dislike_btn.setCheckable(True)
+        self.dislike_btn.setIcon(icon("thumb_down", "#efeff1", 16))
+        self.dislike_btn.setIconSize(QSize(16, 16))
+        self.dislike_btn.setCursor(Qt.PointingHandCursor)
+        self.dislike_btn.setToolTip("Não gostei deste vídeo (requer login)")
+        self.dislike_btn.clicked.connect(self._on_dislike_clicked)
+        actions.addWidget(self.dislike_btn)
+        self.later_btn = chip_button("Assistir mais tarde", "watch_later", tip="Salvar/remover de Assistir mais tarde")
+        self.later_btn.setCheckable(True)
+        self.later_btn.setFixedHeight(34)
+        self.later_btn.clicked.connect(self._on_later_btn_clicked)
+        actions.addWidget(self.later_btn)
+        actions.addStretch(1)
+        self.vid_layout.addLayout(actions)
+
+        self.vid_desc = QLabel("")
+        self.vid_desc.setWordWrap(True)
+        self.vid_desc.setTextFormat(Qt.PlainText)
+        self.vid_desc.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.vid_desc.setStyleSheet(
+            "font-size: 12px; color: #adadb8; background: #18181b; border-radius: 8px; padding: 10px;"
+        )
+        self.vid_desc.setVisible(False)
+        self.vid_layout.addWidget(self.vid_desc)
+
+        rel_title = QLabel("Próximos vídeos")
+        rel_title.setObjectName("sectionHeader")
+        self.vid_rel_title = rel_title
+        self.vid_layout.addWidget(rel_title)
+        self.vid_rel_host = QWidget()
+        self.vid_rel_layout = QVBoxLayout(self.vid_rel_host)
+        self.vid_rel_layout.setContentsMargins(0, 0, 0, 0)
+        self.vid_rel_layout.setSpacing(6)
+        self.vid_layout.addWidget(self.vid_rel_host)
+        self.vid_layout.addStretch(1)
+        outer.addWidget(make_scroll(self.vid_host), 1)
+        self._video_related_rows = []
+        return page
+
+    def _clear_related(self) -> None:
+        for w in self._video_related_rows:
+            self.vid_rel_layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._video_related_rows = []
+
+    def _play_yt_item(self, item: dict, *, multiview: bool = False, open_page: bool = True) -> None:
+        try:
+            request = self.yt.request_from_item(item)
+        except Exception as exc:  # noqa: BLE001
+            self.toastRequested.emit(f"Não foi possível abrir este vídeo: {exc}")
+            return
+        if open_page and not multiview:
+            # a página do vídeo (abaixo do player) já fica carregada ao voltar para a navegação
+            self.show_page("video")
+            self._load_video(request.id, force=True)
+        self.play_request(request, multiview=multiview)
+
+    def _load_video(self, video_id: str, *, force: bool = False) -> None:
+        if not video_id:
+            return
+        if not force and video_id == self._video_id and self._video_info is not None:
+            return
+        self._video_gen += 1
+        gen = self._video_gen
+        self._video_id = video_id
+        self._video_info = None
+        self.vid_title.setText("Carregando informações do vídeo…")
+        self.vid_meta.setText("")
+        self.vid_channel.setText("")
+        self.vid_subs.setText("")
+        self.vid_avatar.set_avatar("", "?", self.loader)
+        self.vid_desc.setVisible(False)
+        self._clear_related()
+        self._apply_video_buttons()
+        run_async(lambda: self.yt.video_details(video_id),
+                  on_done=lambda info, g=gen, v=video_id: self._on_video_info(v, info, g),
+                  on_error=lambda msg, tb, g=gen, v=video_id: self._on_video_error(msg, g))
+
+    def _on_video_error(self, message: str, gen: int) -> None:
+        if gen != self._video_gen:
+            return
+        self.vid_title.setText("Não foi possível carregar as informações deste vídeo")
+        self.vid_meta.setText(message)
+
+    def _on_video_info(self, video_id: str, info: dict, gen: int) -> None:
+        if gen != self._video_gen or not isinstance(info, dict):
+            return
+        self._video_info = info
+        self.vid_title.setText(str(info.get("title") or "Sem título"))
+        bits = [str(info.get("views_text") or ""), str(info.get("published") or "")]
+        if info.get("is_live"):
+            bits.insert(0, "● AO VIVO")
+        self.vid_meta.setText(" · ".join(b for b in bits if b))
+        self.vid_channel.setText(str(info.get("channel") or ""))
+        self.vid_subs.setText(str(info.get("subscriber_text") or ""))
+        self.vid_avatar.set_avatar(info.get("avatar") or "", info.get("channel") or "?", self.loader)
+        desc = str(info.get("description") or "").strip()
+        self.vid_desc.setText(desc)
+        self.vid_desc.setVisible(bool(desc))
+        self._clear_related()
+        self._ensure_later_known()
+        for yt in (info.get("related") or [])[:25]:
+            it = _yt_item(yt)
+            it["later"] = self.yt.is_in_watch_later(it["id"])
+            row = VideoRow(it, self.loader, show_channel_btn=False, show_later=True)
+            row.playRequested.connect(lambda item: self._play_yt_item(item, open_page=True))
+            row.multiRequested.connect(lambda item: self._play_yt_item(item, multiview=True))
+            row.laterToggled.connect(self._toggle_later)
+            self.vid_rel_layout.addWidget(row)
+            self._video_related_rows.append(row)
+        self.vid_rel_title.setVisible(bool(self._video_related_rows))
+        self._apply_video_buttons()
+
+    def _apply_video_buttons(self) -> None:
+        info = self._video_info or {}
+        status = str(info.get("like_status") or "INDIFFERENT")
+        count = str(info.get("like_count") or "").strip()
+        liked = status == "LIKE"
+        disliked = status == "DISLIKE"
+        for btn, active in ((self.like_btn, liked), (self.dislike_btn, disliked)):
+            btn.blockSignals(True)
+            btn.setChecked(active)
+            btn.blockSignals(False)
+        self.like_btn.setIcon(icon("thumb_up", ACCENT if liked else "#efeff1", 16))
+        self.dislike_btn.setIcon(icon("thumb_down", ACCENT if disliked else "#efeff1", 16))
+        label = "Gostei" if liked else "Gostar"
+        if count:
+            label += f"  {count}"
+        self.like_btn.setText(label)
+        can_rate = bool(self.video_id_is_loaded())
+        self.like_btn.setEnabled(bool(info) and not self._rating_busy)
+        self.dislike_btn.setEnabled(bool(info) and not self._rating_busy)
+        self.vid_channel_btn.setEnabled(bool(info.get("channel_id") or info.get("channel_ref")))
+        self.later_btn.setEnabled(bool(self._video_id))
+        self._refresh_later_button_on_video_page()
+
+    def video_id_is_loaded(self) -> bool:
+        return bool(self._video_info and self._video_id)
+
+    def _refresh_later_button_on_video_page(self) -> None:
+        if not hasattr(self, "later_btn"):
+            return
+        saved = bool(self._video_id and self.yt.is_in_watch_later(self._video_id))
+        self.later_btn.blockSignals(True)
+        self.later_btn.setChecked(saved)
+        self.later_btn.blockSignals(False)
+        self.later_btn.setText(" Salvo em Assistir mais tarde" if saved else " Assistir mais tarde")
+        self.later_btn.setIcon(icon("check" if saved else "watch_later", "#efeff1", 13))
+
+    def _on_later_btn_clicked(self) -> None:
+        if not self._logged():
+            self._apply_video_buttons()
+            self.loginRequested.emit("youtube")
+            return
+        if not self._video_id:
+            return
+        info = self._video_info or {}
+        self._toggle_later({
+            "id": self._video_id, "video_id": self._video_id, "kind": "live" if info.get("is_live") else "video",
+            "title": info.get("title") or "", "channel": info.get("channel") or "",
+            "channel_ref": info.get("channel_ref") or "", "channel_id": info.get("channel_id") or "",
+            "thumbnail": "", "published": info.get("published") or "", "views_text": info.get("views_text") or "",
+            "duration_text": "", "live": bool(info.get("is_live")),
+        })
+
+    def _on_like_clicked(self) -> None:
+        info = self._video_info or {}
+        if not info:
+            return
+        if not self._logged():
+            self._apply_video_buttons()
+            self.loginRequested.emit("youtube")
+            return
+        if self._rating_busy:
+            return
+        new_action = "none" if info.get("like_status") == "LIKE" else "like"
+        self._send_rating(new_action)
+
+    def _on_dislike_clicked(self) -> None:
+        info = self._video_info or {}
+        if not info:
+            return
+        if not self._logged():
+            self._apply_video_buttons()
+            self.loginRequested.emit("youtube")
+            return
+        if self._rating_busy:
+            return
+        new_action = "none" if info.get("like_status") == "DISLIKE" else "dislike"
+        self._send_rating(new_action)
+
+    def _send_rating(self, action: str) -> None:
+        vid = self._video_id
+        if not vid:
+            return
+        self._rating_busy = True
+        self._apply_video_buttons()
+        gen = self._video_gen
+
+        expected = {"like": "LIKE", "dislike": "DISLIKE", "none": "INDIFFERENT"}[action]
+
+        def work():
+            self.yt.set_rating(vid, action)
+            # o estado de curtida pode levar alguns instantes para refletir no `next`
+            import time as _time
+            last = None
+            for attempt in range(4):
+                if attempt:
+                    _time.sleep(0.6)
+                try:
+                    last = self.yt.video_details(vid)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(last, dict) and str(last.get("like_status") or "") == expected:
+                    return last
+            if isinstance(last, dict):
+                last = dict(last)
+                last["like_status"] = expected
+                return last
+            raise RuntimeError("Não foi possível confirmar a avaliação.")
+
+        def done(info) -> None:
+            self._rating_busy = False
+            if gen != self._video_gen or vid != self._video_id:
+                self._apply_video_buttons()
+                return
+            if isinstance(info, dict):
+                # mantém os dados já exibidos e atualiza só a avaliação/contagem
+                self._video_info.update({k: info.get(k) for k in ("like_status", "like_count")})
+            self._apply_video_buttons()
+
+        def fail(message: str, _tb: str) -> None:
+            self._rating_busy = False
+            self._apply_video_buttons()
+            self.toastRequested.emit(f"Não foi possível avaliar o vídeo: {message}")
+            if _is_auth_error(message):
+                self.authInvalid.emit("youtube", message)
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _open_video_channel(self) -> None:
+        info = self._video_info or {}
+        ref = str(info.get("channel_id") or info.get("channel_ref") or "")
+        if ref:
+            self.open_channel(ref)
+
+    def _multi_current_video(self) -> None:
+        if not self._video_id:
+            return
+        info = self._video_info or {}
+        self._play_yt_item({
+            "kind": "live" if info.get("is_live") else "video", "id": self._video_id,
+            "title": info.get("title") or "", "channel": info.get("channel") or "",
+            "channel_ref": info.get("channel_ref") or "", "channel_slug": info.get("channel_ref") or "",
+            "channel_id": info.get("channel_id") or "", "live": bool(info.get("is_live")),
+            "thumbnail": "", "duration_text": "",
+        }, multiview=True)
+
+    # ======================================================================
+    # Conta / eventos do player
+    # ======================================================================
+    def _on_account_changed(self) -> None:
+        self._home_loaded = False
+        self._home_loading = False
+        self._subs_loaded = False
+        self._subs_loading = False
+        self._later_loaded = False
+        self._later_loading = False
+        self._later_dirty = True
+        self._clear_later_rows()
+        self._clear_search()
+        for grid in (self.home_grid, self.subs_grid):
+            grid.set_items([])
+        self._home_loaded = False
+        self._subs_loaded = False
+        if self._logged():
+            self._ensure_later_known()
+        if self._current_page == "home":
+            self._on_show_home()
+        elif self._current_page == "subscriptions":
+            self._on_show_subscriptions()
+        elif self._current_page == "later":
+            self._on_show_later()
+        self._refresh_later_button_on_video_page()
+        self._apply_video_buttons()
+
+    def on_player_selection(self, request) -> None:
+        if (request is not None and request.platform == "youtube" and request.id
+                and self._current_page == "video" and request.id != self._video_id):
+            self._load_video(request.id, force=True)
+
+    def on_player_stream(self, request, plan) -> None:
+        if request.platform != "youtube" or not request.id:
+            return
+        try:
+            if not request.title:
+                request.title = str(plan.title or "")
+            if plan.extra.get("channel") and not request.channel:
+                request.channel = str(plan.extra.get("channel") or request.channel)
+            if plan.extra.get("channel_id") and not request.channel_id:
+                request.channel_id = str(plan.extra.get("channel_id"))
+        except Exception:  # noqa: BLE001
+            pass
+        if self._current_page == "video" and request.id != self._video_id:
+            self._load_video(request.id, force=True)
+
+    # ---- deep link ------------------------------------------------------------------
+    def open_deep_link(self, value: str) -> None:
+        value = (value or "").strip()
+        if not value:
+            return
+        m = re.search(r"(?:watch\?v=|youtu\.be/|shorts/|live/)([A-Za-z0-9_-]{11})", value)
+        if not m and re.match(r"^[A-Za-z0-9_-]{11}$", value):
+            m = re.match(r"^([A-Za-z0-9_-]{11})$", value)
+        if m:
+            vid = m.group(1)
+            self._play_yt_item({"kind": "video", "id": vid, "title": ""}, open_page=True)
+            return
+        if "@" in value or "/channel/" in value or re.match(r"^UC[0-9A-Za-z_-]{22}$", value):
+            self.open_channel(value)
+            return
+        self.show_page("search")
+        self.search_edit.setText(value)
+        self._run_search()

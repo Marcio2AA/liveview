@@ -1,0 +1,184 @@
+name: Pacotes e Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      plataforma:
+        description: 'Só uma plataforma (teste): arch, appimage, windows ou macos; vazio = todas'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Em tag v*, cria um rascunho de release; os assets só são publicados no fim,
+  # depois que todas as plataformas compilarem e passarem nos autotestes.
+  prepara:
+    name: Rascunho da release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cria o rascunho (se ainda não existir)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "LiveView $VERSION" --notes "Pacotes do LiveView $VERSION para Linux, Windows 11 e macOS ARM64."
+
+  arch:
+    name: Arch Linux (pacote)
+    needs: prepara
+    if: ${{ !cancelled() && (needs.prepara.result == 'success' || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || inputs.plataforma == '' || inputs.plataforma == 'arch') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compilar no Arch Linux (contêiner)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src archlinux:latest \
+            bash /src/packaging/arch/build-in-container.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/liveview-*-any.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 3
+
+  appimage:
+    name: Linux (AppImage)
+    needs: prepara
+    if: ${{ !cancelled() && (needs.prepara.result == 'success' || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || inputs.plataforma == '' || inputs.plataforma == 'appimage') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dos downloads do AppImage
+        uses: actions/cache@v4
+        with:
+          path: build/appimage/cache
+          key: appimage-${{ hashFiles('packaging/appimage/build.sh') }}
+
+      - name: Gerar AppImage
+        run: packaging/appimage/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/LiveView-*-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: Windows 11 x64
+    needs: prepara
+    if: ${{ !cancelled() && (needs.prepara.result == 'success' || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || inputs.plataforma == '' || inputs.plataforma == 'windows') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Gerar instalador e portátil (com autoteste libmpv)
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/LiveView-Setup-*-x64.exe
+            dist/LiveView-*-windows-x64-portable.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    name: macOS ARM64
+    needs: prepara
+    if: ${{ !cancelled() && (needs.prepara.result == 'success' || github.event_name == 'workflow_dispatch') && (github.event_name != 'workflow_dispatch' || inputs.plataforma == '' || inputs.plataforma == 'macos') }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Confirmar runner Apple Silicon
+        run: |
+          uname -m
+          test "$(uname -m)" = "arm64"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Gerar app + DMG (com autoteste libmpv)
+        run: packaging/macos/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/LiveView-*-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  publicar:
+    name: Publicar release
+    needs: [prepara, arch, appimage, windows, macos]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.prepara.result == 'success' && needs.arch.result == 'success' && needs.appimage.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd assets
+          ls -lh
+          sha256sum LiveView-* liveview-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publicar rascunho
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          cat > notes.md <<EOF
+          Pacotes do **LiveView $VERSION** para Linux, Windows 11 e macOS ARM64.
+
+          ### Linux
+          - **Arch Linux:** \`sudo pacman -U liveview-$VERSION-1-any.pkg.tar.zst\`
+          - **AppImage (qualquer distro x86_64):**
+            \`\`\`bash
+            chmod +x LiveView-$VERSION-x86_64.AppImage
+            ./LiveView-$VERSION-x86_64.AppImage
+            \`\`\`
+
+          ### Windows 11 (x64)
+          - **Instalador:** baixe \`LiveView-Setup-$VERSION-x64.exe\` e execute (instala por usuário, sem exigir administrador; o SmartScreen pode pedir "Mais informações → Executar assim mesmo").
+          - **Portátil:** descompacte \`LiveView-$VERSION-windows-x64-portable.zip\` e rode \`LiveView.exe\`.
+
+          ### macOS ARM64 (Apple Silicon)
+          - Abra \`LiveView-$VERSION-macos-arm64.dmg\`, arraste o LiveView para Aplicativos.
+          - O app tem assinatura ad-hoc (sem notarização): no primeiro acesso use clique direito → **Abrir** ou rode \`xattr -dr com.apple.quarantine /Applications/LiveView.app\`.
+
+          ### Verificação
+          - \`SHA256SUMS.txt\` contém os hashes SHA-256 de todos os arquivos.
+          - Login: entre pelo seu navegador de sempre (Firefox, Chrome, Edge, Brave…); o LiveView lê os cookies do perfil e valida a sessão. No macOS, o Chrome pode pedir permissão do Keychain ("Chrome Safe Storage").
+          - O LiveView não é afiliado à Kick, Twitch ou YouTube.
+          EOF
+          gh release edit "$GITHUB_REF_NAME" --draft=false --title "LiveView $VERSION" --notes-file notes.md

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Gera o pacote do LiveView para macOS ARM64 (Apple Silicon):
+#   dist/LiveView-<versão>-macos-arm64.dmg  (app ad-hoc assinado, sem notarização)
+#
+# Requer: macOS arm64, Python 3.12, Homebrew (para mpv/dylibbundler), acesso à internet.
+# Uso: packaging/macos/build.sh
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT/liveview/__init__.py")
+WORK=${WORK:-$ROOT/build/macos}
+CACHE=$WORK/cache
+DIST=$ROOT/dist
+mkdir -p "$WORK" "$CACHE" "$DIST"
+
+ARCH=$(uname -m)
+if [ "$ARCH" != "arm64" ]; then
+  echo "ERRO: este build deve rodar em macOS ARM64 (uname -m = $ARCH)." >&2
+  exit 1
+fi
+
+DENO_URL=${LIVEVIEW_DENO_URL:-https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip}
+
+fetch() { # url destino
+  [ -s "$2" ] || { echo "  baixando $(basename "$2")"; curl -fsSL --retry 3 -o "$2" "$1"; }
+}
+
+echo "== dependências Python"
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+python3 -m pip install --upgrade --no-cache-dir \
+  "PySide6-Essentials==6.9.3" "requests==2.34.2" "websockets==17.4" \
+  "Pillow==13.0.0" "cryptography==51.0.1" "yt-dlp==2026.12.12" "yt-dlp-ejs==0.9.0" \
+  "pyinstaller==6.22.3"
+
+echo "== mpv (libmpv) e dylibbundler via Homebrew"
+if ! command -v brew >/dev/null 2>&1; then
+  echo "ERRO: Homebrew não encontrado." >&2
+  exit 1
+fi
+if ! brew list --versions mpv >/dev/null 2>&1; then
+  brew install mpv
+fi
+if ! command -v dylibbundler >/dev/null 2>&1; then
+  brew install dylibbundler
+fi
+MPV_PREFIX=$(brew --prefix mpv)
+LIBMPV=$(find "$MPV_PREFIX/lib" -maxdepth 1 -name 'libmpv*.dylib' | head -1 || true)
+if [ -z "$LIBMPV" ] || [ ! -f "$LIBMPV" ]; then
+  echo "ERRO: libmpv não encontrada em $MPV_PREFIX/lib" >&2
+  ls -la "$MPV_PREFIX/lib" >&2 || true
+  exit 1
+fi
+echo "  libmpv: $LIBMPV"
+
+echo "== Deno (runtime JS do yt-dlp)"
+DENO_ZIP="$CACHE/deno.zip"
+fetch "$DENO_URL" "$DENO_ZIP"
+DENO_DIR="$WORK/deno"
+if [ ! -x "$DENO_DIR/deno" ]; then
+  rm -rf "$DENO_DIR"
+  mkdir -p "$DENO_DIR"
+  unzip -oq "$DENO_ZIP" -d "$DENO_DIR"
+  chmod +x "$DENO_DIR/deno"
+fi
+"$DENO_DIR/deno" --version | head -1
+
+echo "== PyInstaller"
+rm -rf "$WORK/dist" "$WORK/work"
+export LIVEVIEW_BUNDLE_LIBMPV=""
+export LIVEVIEW_BUNDLE_DENO="$DENO_DIR/deno"
+export LIVEVIEW_ICON="$ROOT/packaging/icons/liveview.icns"
+python3 -m PyInstaller --noconfirm --clean \
+  --distpath "$WORK/dist" --workpath "$WORK/work" \
+  "$ROOT/packaging/pyinstaller/liveview.spec"
+
+APP="$WORK/dist/LiveView.app"
+if [ ! -d "$APP" ]; then
+  echo "ERRO: LiveView.app não foi gerado" >&2
+  ls -la "$WORK/dist" >&2 || true
+  exit 1
+fi
+BIN="$APP/Contents/MacOS/LiveView"
+
+echo "== empacotando libmpv e dependências no .app"
+FRAMEWORKS="$APP/Contents/Frameworks"
+mkdir -p "$FRAMEWORKS"
+cp -L "$LIBMPV" "$FRAMEWORKS/libmpv.2.dylib"
+chmod u+w "$FRAMEWORKS/libmpv.2.dylib"
+# dylibbundler copia as dependências do Homebrew e reescreve os caminhos
+dylibbundler -od -b -x "$FRAMEWORKS/libmpv.2.dylib" -d "$FRAMEWORKS" \
+  -p "@executable_path/../Frameworks/" >/dev/null
+# garante o Deno executável onde o app procura (Frameworks ou MacOS)
+DENO_FOUND=$(find "$APP" -type f -name deno | head -1 || true)
+if [ -z "$DENO_FOUND" ]; then
+  cp "$DENO_DIR/deno" "$APP/Contents/MacOS/deno"
+  DENO_FOUND="$APP/Contents/MacOS/deno"
+fi
+chmod +x "$DENO_FOUND"
+echo "  deno no app: $DENO_FOUND"
+echo "  libs: $(find "$FRAMEWORKS" -maxdepth 1 -name '*.dylib' | wc -l | tr -d ' ') dylibs"
+
+echo "== assinatura ad-hoc"
+# re-assina dylibs/executáveis modificados (Apple Silicon exige assinatura válida)
+find "$APP/Contents/Frameworks" -type f -name "*.dylib" -print0 2>/dev/null \
+  | xargs -0 -I{} codesign --force --sign - {} >/dev/null 2>&1 || true
+codesign --force --sign - "$DENO_FOUND" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "$APP"
+
+echo "== autoteste do pacote (libmpv + render + vídeo local)"
+SELF_OUT="$WORK/selftest.json"
+rm -f "$SELF_OUT"
+set +e
+LIVEVIEW_SELFTEST_OUT="$SELF_OUT" "$BIN" --self-test "$ROOT/tests/assets/sample.mp4" --self-test-out "$SELF_OUT"
+RC=$?
+set -e
+if [ -f "$SELF_OUT" ]; then cat "$SELF_OUT"; echo; fi
+if [ "$RC" -ne 0 ]; then
+  echo "ERRO: autoteste falhou (código $RC)" >&2
+  exit "$RC"
+fi
+
+echo "== criando o DMG"
+STAGE="$WORK/dmg"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/LiveView.app"
+ln -s /Applications "$STAGE/Applications"
+DMG="$DIST/LiveView-$VERSION-macos-arm64.dmg"
+rm -f "$DMG"
+hdiutil create -volname "LiveView $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+ls -lh "$DMG"
+echo "== pronto"

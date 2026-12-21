@@ -1,0 +1,838 @@
+"""Leitura de cookies dos navegadores reais do usuário (Linux, Windows e macOS).
+
+O Kick e outras plataformas bloqueiam navegadores embutidos de apps no login
+("muitas tentativas, tente mais tarde" / desafios anti-bot). O caminho
+confiável é o usuário entrar pelo navegador de verdade (Firefox/Zen/LibreWolf,
+Chromium/Chrome/Brave/Edge, GNOME Web...) e o LiveView ler os cookies direto do
+banco de cookies desse navegador — sempre numa cópia temporária do SQLite, sem
+alterar nem travar o navegador.
+
+Este módulo é genérico: `find_cookie_hits(domínios, nomes)` devolve os cookies
+encontrados em todos os perfis conhecidos. Funções específicas de plataforma
+(ex.: `find_kick_sessions`) são construídas em cima disso.
+"""
+
+from __future__ import annotations
+
+import base64
+import configparser
+import ctypes
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import unquote
+
+from .platform_support import IS_LINUX, IS_MACOS, IS_WINDOWS, user_home
+
+# Epoch do Chromium (1601-01-01) em microssegundos até 1970-01-01.
+_CHROME_EPOCH_OFFSET_US = 11644473600 * 1_000_000
+
+
+@dataclass
+class CookieHit:
+    """Um cookie encontrado em um navegador real."""
+
+    host: str
+    name: str
+    value: str
+    path: str
+    browser: str
+    profile: str
+    last_used: int = 0   # microssegundos desde 1970
+    expires: int = 0     # microssegundos desde 1970 (0 = cookie de sessão)
+
+
+@dataclass
+class SessionCandidate:
+    """Sessão do Kick encontrada em um navegador (compatibilidade)."""
+
+    token: str
+    xsrf: str
+    browser: str
+    profile: str
+    last_used: int = 0
+
+
+@dataclass
+class BrowserProfileInfo:
+    browser: str
+    profile: str
+    engine: str  # "firefox" | "chromium"
+    db_path: str
+
+
+# ---------------------------------------------------------------------------
+# Descoberta de perfis
+# ---------------------------------------------------------------------------
+
+def _home() -> Path:
+    return user_home()
+
+
+def _firefox_roots_linux() -> list[tuple[Path, str]]:
+    h = _home()
+    return [
+        (h / ".mozilla" / "firefox", "Firefox"),
+        (h / ".config" / "mozilla" / "firefox", "Firefox"),
+        (h / "snap" / "firefox" / "common" / ".mozilla" / "firefox", "Firefox (Snap)"),
+        (h / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox", "Firefox (Flatpak)"),
+        (h / ".zen", "Zen Browser"),
+        (h / ".var" / "app" / "app.zen_browser.zen" / ".zen", "Zen Browser (Flatpak)"),
+        (h / ".config" / "zen", "Zen Browser"),
+        (h / "snap" / "zen-browser" / "common" / ".zen", "Zen Browser (Snap)"),
+        (h / ".librewolf", "LibreWolf"),
+        (h / ".config" / "librewolf", "LibreWolf"),
+        (h / ".var" / "app" / "io.gitlab.librewolf-community" / ".librewolf", "LibreWolf (Flatpak)"),
+        (h / ".waterfox", "Waterfox"),
+        (h / ".config" / "waterfox", "Waterfox"),
+        (h / ".floorp", "Floorp"),
+        (h / ".config" / "floorp", "Floorp"),
+        # Navegador GNOME Web (WebKitGTK) usa o mesmo esquema moz_cookies
+        (h / ".local" / "share" / "epiphany", "GNOME Web"),
+        (h / ".var" / "app" / "org.gnome.Epiphany" / "data" / "epiphany", "GNOME Web (Flatpak)"),
+    ]
+
+
+def _firefox_roots_windows() -> list[tuple[Path, str]]:
+    h = _home()
+    appdata = Path(os.environ.get("APPDATA") or (h / "AppData" / "Roaming"))
+    local = Path(os.environ.get("LOCALAPPDATA") or (h / "AppData" / "Local"))
+    return [
+        (appdata / "Mozilla" / "Firefox", "Firefox"),
+        (local / "Mozilla" / "Firefox", "Firefox"),
+        (appdata / "LibreWolf", "LibreWolf"),
+        (local / "LibreWolf", "LibreWolf"),
+        (appdata / "Waterfox", "Waterfox"),
+        (local / "Waterfox", "Waterfox"),
+        (appdata / "zen", "Zen Browser"),
+        (appdata / "Zen Browser", "Zen Browser"),
+        (appdata / "Floorp", "Floorp"),
+    ]
+
+
+def _firefox_roots_macos() -> list[tuple[Path, str]]:
+    h = _home()
+    support = h / "Library" / "Application Support"
+    return [
+        (support / "Firefox", "Firefox"),
+        (support / "zen", "Zen Browser"),
+        (support / "LibreWolf", "LibreWolf"),
+        (support / "Waterfox", "Waterfox"),
+        (support / "Floorp", "Floorp"),
+    ]
+
+
+def _firefox_roots() -> list[tuple[Path, str]]:
+    if IS_WINDOWS:
+        return _firefox_roots_windows()
+    if IS_MACOS:
+        return _firefox_roots_macos()
+    return _firefox_roots_linux()
+
+
+def _chromium_roots_linux() -> list[tuple[Path, str, str]]:
+    """(diretório base, nome de exibição, nome do app no chaveiro)."""
+    h = _home()
+    return [
+        (h / ".config" / "google-chrome", "Google Chrome", "chrome"),
+        (h / ".config" / "chromium", "Chromium", "chromium"),
+        (h / ".config" / "BraveSoftware" / "Brave-Browser", "Brave", "brave"),
+        (h / ".config" / "microsoft-edge", "Microsoft Edge", "microsoft-edge"),
+        (h / ".config" / "vivaldi", "Vivaldi", "vivaldi"),
+        (h / ".config" / "opera", "Opera", "opera"),
+        (h / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome", "Google Chrome (Flatpak)", "chrome"),
+        (h / ".var" / "app" / "org.chromium.Chromium" / "config" / "chromium", "Chromium (Flatpak)", "chromium"),
+        (h / ".var" / "app" / "com.brave.Browser" / "config" / "BraveSoftware" / "Brave-Browser", "Brave (Flatpak)", "brave"),
+        (h / ".var" / "app" / "com.microsoft.Edge" / "config" / "microsoft-edge", "Microsoft Edge (Flatpak)", "microsoft-edge"),
+        (h / "snap" / "chromium" / "common" / "chromium", "Chromium (Snap)", "chromium"),
+    ]
+
+
+def _chromium_roots_windows() -> list[tuple[Path, str, str]]:
+    h = _home()
+    local = Path(os.environ.get("LOCALAPPDATA") or (h / "AppData" / "Local"))
+    appdata = Path(os.environ.get("APPDATA") or (h / "AppData" / "Roaming"))
+    return [
+        (local / "Google" / "Chrome" / "User Data", "Google Chrome", "chrome"),
+        (local / "Chromium" / "User Data", "Chromium", "chromium"),
+        (local / "BraveSoftware" / "Brave-Browser" / "User Data", "Brave", "brave"),
+        (local / "Microsoft" / "Edge" / "User Data", "Microsoft Edge", "microsoft-edge"),
+        (local / "Vivaldi" / "User Data", "Vivaldi", "vivaldi"),
+        (appdata / "Opera Software" / "Opera Stable", "Opera", "opera"),
+        (local / "Yandex" / "YandexBrowser" / "User Data", "Yandex Browser", "yandex"),
+    ]
+
+
+def _chromium_roots_macos() -> list[tuple[Path, str, str]]:
+    h = _home()
+    support = h / "Library" / "Application Support"
+    return [
+        (support / "Google" / "Chrome", "Google Chrome", "chrome"),
+        (support / "Chromium", "Chromium", "chromium"),
+        (support / "BraveSoftware" / "Brave-Browser", "Brave", "brave"),
+        (support / "Microsoft Edge", "Microsoft Edge", "microsoft-edge"),
+        (support / "Vivaldi", "Vivaldi", "vivaldi"),
+        (support / "com.operasoftware.Opera", "Opera", "opera"),
+        (support / "Yandex" / "YandexBrowser", "Yandex Browser", "yandex"),
+    ]
+
+
+def _chromium_roots() -> list[tuple[Path, str, str]]:
+    if IS_WINDOWS:
+        return _chromium_roots_windows()
+    if IS_MACOS:
+        return _chromium_roots_macos()
+    return _chromium_roots_linux()
+
+
+def _profile_names(root: Path) -> dict[str, str]:
+    """Mapa caminho absoluto do perfil -> nome legível (via profiles.ini)."""
+    names: dict[str, str] = {}
+    for ini in (root / "profiles.ini", root.parent / "profiles.ini"):
+        if not ini.is_file():
+            continue
+        try:
+            cp = configparser.ConfigParser(interpolation=None)
+            cp.read(ini, encoding="utf-8")
+            for section in cp.sections():
+                if not section.startswith("Profile"):
+                    continue
+                name = (cp.get(section, "Name", fallback="") or "").strip()
+                rel = (cp.get(section, "Path", fallback="") or "").strip()
+                if not name or not rel:
+                    continue
+                rel = rel.replace("\\", "/")
+                if cp.get(section, "IsRelative", fallback="1") == "1":
+                    path = (root / rel).resolve()
+                else:
+                    path = Path(rel).expanduser().resolve()
+                names[str(path)] = name
+        except Exception:  # noqa: BLE001
+            continue
+    return names
+
+
+def _firefox_dbs() -> list[tuple[Path, str, str]]:
+    """Lista (caminho do cookies.sqlite, navegador, perfil) encontrados."""
+    found: list[tuple[Path, str, str]] = []
+    seen: set[str] = set()
+    for root, browser in _firefox_roots():
+        try:
+            if not root.is_dir():
+                continue
+        except OSError:
+            continue
+        names = _profile_names(root)
+        candidates: list[Path] = []
+        for depth_glob in ("cookies.sqlite", "*/cookies.sqlite", "*/*/cookies.sqlite"):
+            try:
+                candidates.extend(root.glob(depth_glob))
+            except OSError:
+                pass
+        for db in candidates:
+            key = str(db.resolve())
+            if key in seen or not db.is_file():
+                continue
+            seen.add(key)
+            profile = names.get(str(db.parent.resolve())) or db.parent.name
+            found.append((db, browser, profile))
+    return found
+
+
+def _chromium_dbs() -> list[tuple[Path, str, str, str, Path]]:
+    """Lista (Cookies, navegador, perfil, app keyring, raiz) encontrados."""
+    found: list[tuple[Path, str, str, str, Path]] = []
+    seen: set[str] = set()
+    for root, browser, keyring_app in _chromium_roots():
+        try:
+            if not root.is_dir():
+                continue
+        except OSError:
+            continue
+        patterns = (
+            "Default/Cookies", "Default/Network/Cookies",
+            "Profile */Cookies", "Profile */Network/Cookies",
+            "Cookies", "Network/Cookies",
+        )
+        for pattern in patterns:
+            try:
+                paths = list(root.glob(pattern))
+            except OSError:
+                paths = []
+            for db in paths:
+                key = str(db.resolve())
+                if key in seen or not db.is_file():
+                    continue
+                seen.add(key)
+                if db.parent.name == "Network":
+                    profile = db.parent.parent.name
+                elif db.parent == root:
+                    profile = "Default"
+                else:
+                    profile = db.parent.name
+                found.append((db, browser, profile, keyring_app, root))
+    return found
+
+
+def all_profiles() -> list[BrowserProfileInfo]:
+    """Todos os perfis de navegador conhecidos (com banco de cookies existente)."""
+    result: list[BrowserProfileInfo] = []
+    for db, browser, profile in _firefox_dbs():
+        result.append(BrowserProfileInfo(browser=browser, profile=profile, engine="firefox", db_path=str(db)))
+    for db, browser, profile, _app, _root in _chromium_dbs():
+        result.append(BrowserProfileInfo(browser=browser, profile=profile, engine="chromium", db_path=str(db)))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Leitura do SQLite (sempre em cópia temporária: não bloqueia o navegador)
+# ---------------------------------------------------------------------------
+
+class _TempCopy:
+    def __init__(self, db_path: Path) -> None:
+        self._src = db_path
+        self._dir: str | None = None
+        self.path: Path | None = None
+
+    def __enter__(self) -> Path:
+        self._dir = tempfile.mkdtemp(prefix="liveview-cookie-")
+        dst = Path(self._dir) / self._src.name
+        shutil.copy2(self._src, dst)
+        for suffix in ("-wal", "-shm", "-journal"):
+            side = Path(str(self._src) + suffix)
+            if side.is_file():
+                try:
+                    shutil.copy2(side, Path(str(dst) + suffix))
+                except OSError:
+                    pass
+        self.path = dst
+        return dst
+
+    def __exit__(self, *exc) -> None:  # noqa: ANN002
+        if self._dir:
+            shutil.rmtree(self._dir, ignore_errors=True)
+
+
+def _clean_value(raw) -> str:
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return ""
+    value = unquote(str(raw or "")).strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        value = value[1:-1]
+    return value.strip()
+
+
+def _now_us() -> int:
+    return int(time.time() * 1_000_000)
+
+
+def _host_clause(column: str, domains: tuple[str, ...]) -> tuple[str, list[str]]:
+    parts: list[str] = []
+    params: list[str] = []
+    for dom in domains:
+        d = dom.strip().lower().lstrip(".")
+        if not d:
+            continue
+        parts.append(f"({column} = ? OR {column} LIKE ?)")
+        params.extend([d, f"%.{d}"])
+    if not parts:
+        parts.append("1 = 0")
+    return "(" + " OR ".join(parts) + ")", params
+
+
+def _name_clause(column: str, names: set[str] | None) -> tuple[str, list[str]]:
+    if not names:
+        return "", []
+    low = sorted(n.lower() for n in names if n)
+    if not low:
+        return "", []
+    return f" AND lower({column}) IN ({','.join('?' for _ in low)})", low
+
+
+# -- Firefox / GNOME Web (moz_cookies) --------------------------------------
+
+def _normalize_moz_expiry(expiry: int) -> int:
+    """O esquema Firefox já usou segundos, depois ms e agora microssegundos
+    para `expiry`; normaliza tudo para microssegundos desde 1970."""
+    if expiry <= 0:
+        return 0
+    if expiry < 100_000_000_000:  # segundos (até ano 5138)
+        return expiry * 1_000_000
+    if expiry < 100_000_000_000_000:  # milissegundos
+        return expiry * 1_000
+    return expiry
+
+
+def _normalize_access_us(value: int) -> int:
+    """`lastAccessed` também varia entre segundos, ms e µs conforme a versão."""
+    if value <= 0:
+        return 0
+    if value < 100_000_000_000:
+        return value * 1_000_000
+    if value < 100_000_000_000_000:
+        return value * 1_000
+    return value
+
+
+def _rows_from_moz(db_path: Path, domains: tuple[str, ...], names: set[str] | None) -> list[CookieHit]:
+    hits: list[CookieHit] = []
+    host_sql, host_params = _host_clause("host", domains)
+    name_sql, name_params = _name_clause("name", names)
+    query = (
+        "SELECT host, name, value, expiry, lastAccessed, path FROM moz_cookies "
+        f"WHERE {host_sql}{name_sql}"
+    )
+    try:
+        with _TempCopy(db_path) as tmp:
+            con = sqlite3.connect(str(tmp))
+            try:
+                cols = {row[1] for row in con.execute("PRAGMA table_info(moz_cookies)")}
+                if "path" not in cols:
+                    query = query.replace(", path", ", '/'")
+                now = _now_us()
+                for host, name, value, expiry, last_access, path in con.execute(query, host_params + name_params):
+                    val = str(value or "")
+                    if not val:
+                        continue
+                    exp_us = _normalize_moz_expiry(int(expiry or 0))
+                    if exp_us > 0 and exp_us < now:
+                        continue
+                    hits.append(CookieHit(
+                        host=str(host), name=str(name), value=val, path=str(path or "/"),
+                        browser="", profile="", last_used=_normalize_access_us(int(last_access or 0)),
+                        expires=exp_us,
+                    ))
+            finally:
+                con.close()
+    except (sqlite3.Error, OSError):
+        return []
+    return hits
+
+
+# -- Chromium (Chrome/Chromium/Brave/Edge...) --------------------------------
+
+_SECRETS_CACHE: dict[str, list[str]] = {}
+
+
+def _keyring_secret_candidates(app_keyring: str) -> list[str]:
+    """Senhas candidatas para o OSCrypt do Chromium no Linux (chaveiro + fallback)."""
+    cached = _SECRETS_CACHE.get(app_keyring)
+    if cached is not None:
+        return cached
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for label in (app_keyring, "chrome", "chromium", "brave"):
+        if not label or label in seen:
+            continue
+        seen.add(label)
+        try:
+            proc = subprocess.run(
+                ["secret-tool", "lookup", "application", label],
+                capture_output=True, text=True, timeout=2.0,
+            )
+            secret = (proc.stdout or "").strip()
+            if proc.returncode == 0 and secret:
+                candidates.append(secret)
+        except Exception:  # noqa: BLE001
+            pass
+    candidates.append("peanuts")  # fallback histórico do Chromium no Linux
+    _SECRETS_CACHE[app_keyring] = candidates
+    return candidates
+
+
+# -- Windows: DPAPI + AES-GCM (Local State) ----------------------------------
+
+_WIN_KEY_CACHE: dict[str, tuple[tuple, bytes | None]] = {}
+
+
+def _dpapi_unprotect(data: bytes) -> bytes:
+    """Desprotege dados com CryptUnprotectData (DPAPI do usuário atual)."""
+    if not IS_WINDOWS or not data:
+        return b""
+
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_void_p)]
+
+    try:
+        crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        buf = ctypes.create_string_buffer(data, len(data))
+        blob_in = _DataBlob(len(data), ctypes.cast(buf, ctypes.c_void_p))
+        blob_out = _DataBlob()
+        crypt32.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(_DataBlob), ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_DataBlob),
+        ]
+        crypt32.CryptUnprotectData.restype = ctypes.c_int
+        ok = crypt32.CryptUnprotectData(
+            ctypes.byref(blob_in), None, None, None, None, 0x1, ctypes.byref(blob_out),
+        )
+        if not ok or not blob_out.pbData:
+            return b""
+        try:
+            return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+        finally:
+            kernel32.LocalFree(blob_out.pbData)
+    except Exception:  # noqa: BLE001
+        return b""
+
+
+def _win_local_state(root: Path) -> dict:
+    ls = root / "Local State"
+    try:
+        st = ls.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    key = str(root.resolve())
+    cached = _WIN_KEY_CACHE.get(key)
+    if cached is not None and cached[0] == stamp:
+        return {"__key__": cached[1]}
+    try:
+        data = json.loads(ls.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    key_bytes: bytes | None = None
+    try:
+        enc = str((data.get("os_crypt") or {}).get("encrypted_key") or "")
+        if enc:
+            raw = base64.b64decode(enc)
+            if raw[:5] == b"DPAPI":
+                raw = raw[5:]
+            dec = _dpapi_unprotect(raw)
+            if dec:
+                key_bytes = dec
+    except Exception:  # noqa: BLE001
+        key_bytes = None
+    _WIN_KEY_CACHE[key] = (stamp, key_bytes)
+    out = dict(data)
+    out["__key__"] = key_bytes
+    return out
+
+
+def _decrypt_chromium_windows(blob: bytes, host_key: str, db_version: int, root: Path) -> str:
+    if not blob:
+        return ""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except Exception:  # noqa: BLE001
+        AESGCM = None  # type: ignore[assignment]
+    prefix = blob[:3]
+    if prefix in (b"v10", b"v11"):
+        if AESGCM is None:
+            return ""
+        key = _win_local_state(root).get("__key__")
+        if not key:
+            return ""
+        try:
+            nonce = blob[3:15]
+            ciphertext = blob[15:]
+            plain = AESGCM(key).decrypt(nonce, ciphertext, None)
+            if db_version >= 24 and len(plain) >= 32 and plain[:32] == hashlib.sha256(host_key.encode("utf-8")).digest():
+                plain = plain[32:]
+            return plain.decode("utf-8")
+        except Exception:  # noqa: BLE001
+            return ""
+    if prefix == b"v20":
+        # Criptografia vinculada ao app (Chrome 127+): exige a chave do sistema;
+        # sem privilégio de SYSTEM não é possível decifrar. Usuário deve usar
+        # Firefox/Chromium ou colar o cookie manualmente.
+        return ""
+    # formato antigo (pré-v80): blob DPAPI puro
+    plain = _dpapi_unprotect(blob)
+    if plain:
+        try:
+            return plain.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return blob.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+# -- macOS: Keychain + AES-CBC (PBKDF2 1003 iterações) -----------------------
+
+_MAC_SECRET_CACHE: dict[str, str] = {}
+_MAC_SERVICES = {
+    "chrome": "Chrome Safe Storage",
+    "chromium": "Chromium Safe Storage",
+    "brave": "Brave Safe Storage",
+    "microsoft-edge": "Microsoft Edge Safe Storage",
+    "vivaldi": "Vivaldi Safe Storage",
+    "opera": "Opera Safe Storage",
+    "yandex": "Yandex Safe Storage",
+}
+
+
+def _macos_keychain_secret(app_keyring: str) -> str:
+    cached = _MAC_SECRET_CACHE.get(app_keyring)
+    if cached is not None:
+        return cached
+    service = _MAC_SERVICES.get(app_keyring, f"{app_keyring} Safe Storage")
+    secret = ""
+    for cmd in (
+        ["security", "find-generic-password", "-w", "-s", service],
+        ["security", "find-generic-password", "-w", "-a", app_keyring, "-s", service],
+    ):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8.0)
+            out = (proc.stdout or "").strip()
+            if proc.returncode == 0 and out:
+                secret = out
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    _MAC_SECRET_CACHE[app_keyring] = secret
+    return secret
+
+
+def _decrypt_chromium_macos(blob: bytes, host_key: str, app_keyring: str, db_version: int) -> str:
+    if not blob:
+        return ""
+    if blob[:3] not in (b"v10", b"v11"):
+        try:
+            return blob.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except Exception:  # noqa: BLE001
+        return ""
+    payload = blob[3:]
+    iv = b" " * 16
+    host_hash = hashlib.sha256(host_key.encode("utf-8")).digest()
+    candidates: list[str] = []
+    secret = _macos_keychain_secret(app_keyring)
+    if secret:
+        candidates.append(secret)
+    candidates.append("peanuts")  # fallback histórico do Chromium
+    for cand in candidates:
+        try:
+            key = hashlib.pbkdf2_hmac("sha1", cand.encode("utf-8"), b"saltysalt", 1003, 16)
+            cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+            dec = cipher.decryptor()
+            data = dec.update(payload) + dec.finalize()
+            if not data:
+                continue
+            pad = data[-1]
+            if pad < 1 or pad > 16 or data[-pad:] != bytes([pad]) * pad:
+                continue
+            text = data[:-pad]
+            if db_version >= 24 and len(text) >= 32 and text[:32] == host_hash:
+                text = text[32:]
+            decoded = text.decode("utf-8")
+            if decoded:
+                return decoded
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _decrypt_chromium(blob: bytes, host_key: str, secrets: list[str], db_version: int) -> str:
+    """Decifra o valor OSCrypt (v10/v11) de um cookie do Chromium no Linux."""
+    if not blob:
+        return ""
+    if blob[:3] not in (b"v10", b"v11"):
+        try:
+            return blob.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return ""
+    payload = blob[3:]
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except Exception:  # noqa: BLE001
+        return ""
+    iv = b" " * 16
+    host_hash = hashlib.sha256(host_key.encode("utf-8")).digest()
+    for secret in secrets:
+        try:
+            key = hashlib.pbkdf2_hmac("sha1", secret.encode("utf-8"), b"saltysalt", 1, 16)
+            cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+            dec = cipher.decryptor()
+            data = dec.update(payload) + dec.finalize()
+            if not data:
+                continue
+            pad = data[-1]
+            if pad < 1 or pad > 16 or data[-pad:] != bytes([pad]) * pad:
+                continue
+            text = data[:-pad]
+            if db_version >= 24 and len(text) >= 32 and text[:32] == host_hash:
+                text = text[32:]
+            decoded = text.decode("utf-8")
+            if decoded:
+                return decoded
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tuple[str, ...],
+                        names: set[str] | None) -> list[CookieHit]:
+    hits: list[CookieHit] = []
+    host_sql, host_params = _host_clause("host_key", domains)
+    name_sql, name_params = _name_clause("name", names)
+    query = (
+        "SELECT host_key, name, value, encrypted_value, expires_utc, last_access_utc, path FROM cookies "
+        f"WHERE {host_sql}{name_sql}"
+    )
+    try:
+        with _TempCopy(db_path) as tmp:
+            con = sqlite3.connect(str(tmp))
+            try:
+                db_version = 0
+                try:
+                    row = con.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+                    if row:
+                        db_version = int(row[0])
+                except sqlite3.Error:
+                    db_version = 0
+                cols = {r[1] for r in con.execute("PRAGMA table_info(cookies)")}
+                if "path" not in cols:
+                    query = query.replace(", path", ", '/'")
+                raw = con.execute(query, host_params + name_params).fetchall()
+                secrets: list[str] | None = None
+                now = _now_us()
+                for host_key, name, value, enc_value, expires_utc, last_access_utc, path in raw:
+                    val = str(value or "")
+                    if not val and enc_value:
+                        enc_bytes = bytes(enc_value)
+                        if IS_WINDOWS:
+                            val = _decrypt_chromium_windows(enc_bytes, str(host_key), db_version, root)
+                        elif IS_MACOS:
+                            val = _decrypt_chromium_macos(enc_bytes, str(host_key), app_keyring, db_version)
+                        else:
+                            if secrets is None:
+                                secrets = _keyring_secret_candidates(app_keyring)
+                            val = _decrypt_chromium(enc_bytes, str(host_key), secrets, db_version)
+                    if not val:
+                        continue
+                    exp_us = (int(expires_utc or 0) - _CHROME_EPOCH_OFFSET_US) if expires_utc else 0
+                    if exp_us > 0 and exp_us < now:
+                        continue
+                    last_us = max(0, int(last_access_utc or 0) - _CHROME_EPOCH_OFFSET_US)
+                    hits.append(CookieHit(
+                        host=str(host_key), name=str(name), value=val, path=str(path or "/"),
+                        browser="", profile="", last_used=last_us, expires=exp_us,
+                    ))
+            finally:
+                con.close()
+    except (sqlite3.Error, OSError):
+        return []
+    return hits
+
+
+# ---------------------------------------------------------------------------
+# Varredura com cache curto (polling do login a cada ~1,5 s)
+# ---------------------------------------------------------------------------
+
+_SCAN_CACHE: dict[tuple, tuple[tuple, list[CookieHit]]] = {}
+
+
+def _file_stamp(db_path: Path) -> tuple:
+    stamp = []
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        p = Path(str(db_path) + suffix)
+        try:
+            st = p.stat()
+            stamp.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
+def _scan_profile(db_path: Path, engine: str, app_keyring: str, browser: str, profile: str,
+                  domains: tuple[str, ...], names: set[str] | None,
+                  root: Path | None = None) -> list[CookieHit]:
+    key = (str(db_path), tuple(d.lower() for d in domains), tuple(sorted(n.lower() for n in names)) if names else None)
+    stamp = _file_stamp(db_path)
+    cached = _SCAN_CACHE.get(key)
+    if cached is not None and cached[0] == stamp:
+        hits = cached[1]
+    else:
+        if engine == "firefox":
+            hits = _rows_from_moz(db_path, domains, names)
+        else:
+            hits = _rows_from_chromium(db_path, app_keyring, root or db_path.parent, domains, names)
+        _SCAN_CACHE[key] = (stamp, hits)
+    result: list[CookieHit] = []
+    for h in hits:
+        result.append(CookieHit(
+            host=h.host, name=h.name, value=h.value, path=h.path, browser=browser,
+            profile=profile, last_used=h.last_used, expires=h.expires,
+        ))
+    return result
+
+
+def find_cookie_hits(domains: tuple[str, ...] | list[str], names: set[str] | None = None) -> list[CookieHit]:
+    """Cookies (não expirados) dos domínios informados em todos os navegadores,
+    ordenados do usado mais recentemente para o mais antigo."""
+    doms = tuple(domains)
+    hits: list[CookieHit] = []
+    for db, browser, profile in _firefox_dbs():
+        hits.extend(_scan_profile(db, "firefox", "", browser, profile, doms, names))
+    for db, browser, profile, app, root in _chromium_dbs():
+        hits.extend(_scan_profile(db, "chromium", app, browser, profile, doms, names, root=root))
+    hits.sort(key=lambda h: h.last_used, reverse=True)
+    return hits
+
+
+def clear_cache() -> None:
+    """Descarta o cache de varredura (útil em testes)."""
+    _SCAN_CACHE.clear()
+
+
+def monitored_summary() -> list[tuple[str, int]]:
+    """Lista (navegador, quantidade de perfis conhecidos) detectados."""
+    counts: dict[str, int] = {}
+    for info in all_profiles():
+        counts[info.browser] = counts.get(info.browser, 0) + 1
+    return sorted(counts.items(), key=lambda t: t[0].lower())
+
+
+# ---------------------------------------------------------------------------
+# Sessões do Kick (compatibilidade com o login do Kick)
+# ---------------------------------------------------------------------------
+
+def find_kick_sessions() -> list[SessionCandidate]:
+    """Retorna as sessões do kick.com encontradas nos navegadores, mais recentes primeiro."""
+    hits = find_cookie_hits(("kick.com",), {"session_token", "xsrf-token"})
+    grouped: dict[tuple[str, str], dict[str, CookieHit]] = {}
+    for h in hits:
+        key = (h.browser, h.profile)
+        bucket = grouped.setdefault(key, {})
+        prev = bucket.get(h.name.lower())
+        if prev is None or h.last_used > prev.last_used:
+            bucket[h.name.lower()] = h
+    candidates: list[SessionCandidate] = []
+    for (_browser, _profile), bucket in grouped.items():
+        tok = bucket.get("session_token")
+        if not tok or len(_clean_value(tok.value)) < 8:
+            continue
+        tok_val = _clean_value(tok.value)
+        xsrf = bucket.get("xsrf-token")
+        candidates.append(SessionCandidate(
+            token=tok_val,
+            xsrf=_clean_value(xsrf.value) if xsrf else "",
+            browser=tok.browser,
+            profile=tok.profile,
+            last_used=tok.last_used,
+        ))
+    best: dict[str, SessionCandidate] = {}
+    for cand in candidates:
+        prev = best.get(cand.token)
+        if prev is None or cand.last_used > prev.last_used:
+            best[cand.token] = cand
+    result = list(best.values())
+    result.sort(key=lambda c: c.last_used, reverse=True)
+    return result

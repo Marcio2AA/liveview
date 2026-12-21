@@ -1,0 +1,128 @@
+"""Ponto de entrada do LiveView (Linux, Windows 11 e macOS)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+
+from . import platform_support as ps
+
+# No Linux o player embutido (mpv --wid) precisa de uma janela X11. Em sessões
+# Wayland, usamos o XWayland (xcb). A variável precisa ser definida ANTES do
+# QApplication. No Windows e no macOS não mexemos na plataforma do Qt.
+if ps.IS_LINUX and not os.environ.get("QT_QPA_PLATFORM"):
+    if os.environ.get("DISPLAY"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
+    elif os.environ.get("WAYLAND_DISPLAY"):
+        # último recurso: tenta Wayland (o vídeo embutido pode não funcionar)
+        os.environ["QT_QPA_PLATFORM"] = "wayland"
+
+
+def _build_app_icon():
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
+
+    pix = QPixmap(128, 128)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#ff7a1a"))
+    p.drawRoundedRect(QRectF(8, 8, 112, 112), 28, 28)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#ffffff"))
+    tri = QPolygonF([QPointF(52, 42), QPointF(92, 64), QPointF(52, 86)])
+    p.drawPolygon(tri)
+    p.end()
+    return QIcon(pix)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="liveview",
+        description="LiveView — assista e participe de lives, vídeos e chats da Kick, Twitch e YouTube.",
+    )
+    parser.add_argument(
+        "channel", nargs="?", default="",
+        help="Canal/vídeo para abrir ao iniciar (ex.: xqc, twitch:alanzoka, youtube:dQw4w9WgXcQ ou uma URL)",
+    )
+    parser.add_argument("--channel", "-c", dest="channel_opt", default="", help="Canal/vídeo para abrir ao iniciar")
+    parser.add_argument("--version", action="store_true", help="Mostra a versão e sai")
+    parser.add_argument(
+        "--self-test", nargs="?", const="", default=None, metavar="MIDIA",
+        help="Teste automático do backend libmpv com um vídeo local e sai (usado no CI)",
+    )
+    parser.add_argument(
+        "--self-test-out", default=os.environ.get("LIVEVIEW_SELFTEST_OUT", ""),
+        help="Arquivo para gravar o resultado JSON do --self-test",
+    )
+    args = parser.parse_args(argv)
+    if args.version:
+        from . import __version__
+
+        print(f"LiveView {__version__}")
+        return 0
+    if args.self_test is not None:
+        from .selftest import run_selftest
+
+        return run_selftest(args.self_test, args.self_test_out)
+
+    if ps.IS_LINUX and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        print(
+            "LiveView precisa de uma sessão gráfica (X11/XWayland). DISPLAY não está definido.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # ferramentas empacotadas (Deno para o yt-dlp etc.) entram na frente do PATH
+    try:
+        ps.prepend_bundled_tools()
+    except Exception:  # noqa: BLE001
+        pass
+
+    # O QtWebEngine (navegador integrado, opcional) é importado só sob demanda,
+    # quando o usuário escolhe essa aba na janela de login. O fluxo recomendado
+    # usa o navegador do sistema e não carrega nada pesado na inicialização.
+
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QApplication
+
+    try:
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+    except Exception:  # noqa: BLE001
+        pass
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("LiveView")
+    app.setOrganizationName("LiveView")
+    if ps.IS_LINUX:
+        app.setDesktopFileName("liveview")
+    elif ps.IS_WINDOWS:
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LiveView")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        app.setWindowIcon(_build_app_icon())
+    except Exception:  # noqa: BLE001
+        pass
+
+    from .mainwindow import MainWindow
+
+    # Permite Ctrl+C no terminal encerrando o app de forma limpa.
+    try:
+        signal.signal(signal.SIGINT, lambda *_: app.quit())
+    except Exception:  # noqa: BLE001
+        pass
+    keepalive = QTimer()
+    keepalive.start(400)
+    keepalive.timeout.connect(lambda: None)
+
+    startup_channel = (args.channel_opt or args.channel or "").strip().lstrip("@/")
+    window = MainWindow(startup_channel=startup_channel)
+    app.aboutToQuit.connect(window.shutdown)
+    window.show()
+    return int(app.exec())

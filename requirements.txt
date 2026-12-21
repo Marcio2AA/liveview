@@ -1,0 +1,9 @@
+# LiveView — dependências Python (Linux)
+# O PySide6 e o yt-dlp podem ser instalados via pip OU vir do sistema (o .venv deste
+# projeto usa --system-site-packages e reaproveita os pacotes do sistema).
+PySide6>=6.7
+requests>=2.31
+websockets>=13
+pillow>=10
+cryptography>=41
+yt-dlp>=2026.12.12

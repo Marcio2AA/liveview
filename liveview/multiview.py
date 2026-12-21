@@ -1,0 +1,1245 @@
+"""Player central (multiview): até 4 telas de vídeo (mpv embutido), de qualquer plataforma,
+com som apenas da tela selecionada e barra de controles única.
+
+Layout no estilo TeleSpec: as telas ocupadas são organizadas automaticamente em retângulos
+16:9 que maximizam o tamanho do vídeo (1 tela = área toda; 2 = lado a lado ou empilhadas;
+3–4 = grade 2x2, com opção "destaque": a selecionada grande à esquerda e as demais numa
+coluna à direita). Clicar numa tela seleciona (som + controles); clique duplo alterna tela
+cheia. O mpv não tem UI própria (sem menu de contexto/atalhos): tudo é controlado pelo app.
+
+Os widgets de vídeo ficam na área de vídeo com os controles numa barra abaixo (não
+sobrepostos) e a borda da tela selecionada é desenhada na volta. No Linux o mpv externo
+desenha numa janela nativa X11 (`--wid`); no Windows/macOS o libmpv em processo pinta no
+próprio widget Qt (veja `video.py`/`libmpv_backend.py`).
+"""
+
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .icons import icon
+from .platforms.base import PlaybackPlan, StreamRequest
+from .video import VideoFrame, create_mpv_controller
+from .util import format_count, format_duration
+from .widgets import set_title_tooltip
+from .workers import run_async
+
+MAX_SLOTS = 4
+SPEED_OPTIONS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+
+PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0033"}
+PLATFORM_NAMES = {"kick": "KICK", "twitch": "TWITCH", "youtube": "YOUTUBE"}
+APP_ACCENT = "#ff7a1a"
+
+
+# ---------------------------------------------------------------------------
+# Uma tela (vaga) do player
+# ---------------------------------------------------------------------------
+
+class StreamSlot(QFrame):
+    """Uma tela do player: vídeo nativo (mpv) + placeholder de status. Sem cabeçalho."""
+
+    activated = Signal(int)
+    doubleClicked = Signal(int)
+    statusChanged = Signal(int, str)
+    streamEnded = Signal(int, str)
+    errorRaised = Signal(int, str)
+
+    def __init__(self, idx: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.idx = idx
+        self.setObjectName("slotFrame")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setMouseTracking(True)
+
+        # estado
+        self.request: StreamRequest | None = None
+        self.plan: PlaybackPlan | None = None
+        self.occupied = False
+        self.selected = False
+        self.focused_border = False
+        self.status = "empty"      # empty | resolving | loading | playing | paused | error | ended
+        self.variant_id: str | None = None
+        self.audio_id: str | None = None
+        self.speed = 1.0
+        self.generation = 0
+        self.last_error = ""
+        self._started = False
+
+        self.player = create_mpv_controller(self)
+        self.player.fileLoaded.connect(self._on_file_loaded)
+        self.player.endOfFile.connect(self._on_eof)
+        self.player.errorOccurred.connect(self._on_player_error)
+        self.player.processDied.connect(self._on_process_died)
+        self.player.pauseChanged.connect(self._on_pause)
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        self.stack.setStyleSheet("background: #000000;")
+        self._layout.addWidget(self.stack)
+
+        # página 0: vídeo nativo
+        self.video_page = QWidget()
+        vp = QVBoxLayout(self.video_page)
+        vp.setContentsMargins(0, 0, 0, 0)
+        self.video_frame = VideoFrame(self.video_page)
+        self.video_frame.clicked.connect(lambda: self.activated.emit(self.idx))
+        self.video_frame.doubleClicked.connect(lambda: self.doubleClicked.emit(self.idx))
+        set_title_tooltip(self.video_frame, self._tooltip_data)
+        vp.addWidget(self.video_frame)
+        self.stack.addWidget(self.video_page)
+
+        # página 1: placeholder / status
+        self.placeholder_page = QWidget()
+        self.placeholder_page.setObjectName("slotPlaceholder")
+        self.placeholder_page.setAttribute(Qt.WA_StyledBackground, True)
+        pp = QVBoxLayout(self.placeholder_page)
+        pp.setContentsMargins(14, 10, 14, 10)
+        pp.setSpacing(6)
+        pp.addStretch(1)
+        self.ph_title = QLabel("")
+        self.ph_title.setAlignment(Qt.AlignCenter)
+        self.ph_title.setWordWrap(True)
+        self.ph_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #efeff1;")
+        pp.addWidget(self.ph_title)
+        self.ph_sub = QLabel("")
+        self.ph_sub.setAlignment(Qt.AlignCenter)
+        self.ph_sub.setWordWrap(True)
+        self.ph_sub.setStyleSheet("font-size: 12px; color: #adadb8;")
+        pp.addWidget(self.ph_sub)
+        pp.addStretch(1)
+        self.stack.addWidget(self.placeholder_page)
+
+    def _tooltip_data(self):
+        req = self.request
+        if req is None:
+            return None
+        plan = self.plan
+        title = (getattr(plan, "title", "") if plan is not None else "") or req.title or req.channel or req.channel_slug or ""
+        extra = req.extra if isinstance(req.extra, dict) else {}
+        bits: list[str] = []
+        channel = str(req.channel or req.channel_slug or "").strip()
+        if channel:
+            bits.append(channel)
+        if req.kind == "live":
+            bits.append("AO VIVO")
+            viewers = extra.get("viewers")
+            if isinstance(viewers, (int, float)) and viewers > 0:
+                bits.append(f"{format_count(viewers)} assistindo")
+        category = str(extra.get("category") or "").strip()
+        if category:
+            bits.append(category)
+        return str(title).strip(), " · ".join(bits)
+
+    # -- aparência -----------------------------------------------------------
+    def set_focused(self, focused: bool, multi: bool) -> None:
+        """Borda na cor do app (laranja) na tela selecionada quando há várias telas."""
+        self.selected = bool(focused)
+        show_border = bool(focused and multi and self.occupied)
+        if show_border:
+            self.setStyleSheet(f"QFrame#slotFrame {{ border: 2px solid {APP_ACCENT}; background: #000000; }}")
+            self._layout.setContentsMargins(2, 2, 2, 2)
+        else:
+            self.setStyleSheet("QFrame#slotFrame { border: none; background: #000000; }")
+            self._layout.setContentsMargins(0, 0, 0, 0)
+        self.sync_layout()
+
+    def sync_layout(self) -> None:
+        """Força o layout interno ( pilha -> página -> VideoFrame ) a acompanhar o tamanho da tela."""
+        try:
+            self._layout.activate()
+            m = self._layout.contentsMargins()
+            r = self.rect().adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+            if r.width() < 1 or r.height() < 1:
+                return
+            self.stack.setGeometry(r)
+            cur = self.stack.currentWidget()
+            if isinstance(cur, QWidget):
+                cur.setGeometry(self.stack.rect())
+            self.video_page.setGeometry(self.stack.rect()) if self.stack.currentWidget() is self.video_page else None
+            if self.video_page.layout() is not None:
+                self.video_page.layout().activate()
+            self.video_frame.sync_native_children()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.sync_layout()
+
+    def _show_placeholder(self, title: str, subtitle: str = "", tone: str = "normal") -> None:
+        self.ph_title.setText(title)
+        self.ph_title.setStyleSheet(
+            "font-size: 15px; font-weight: 700; color: " + ("#ff8080" if tone == "error" else "#efeff1") + ";"
+        )
+        self.ph_sub.setText(subtitle)
+        self.ph_sub.setVisible(bool(subtitle))
+        self.stack.setCurrentWidget(self.placeholder_page)
+
+    def _show_video(self) -> None:
+        self.stack.setCurrentWidget(self.video_page)
+
+    def set_status(self, status: str, text: str = "") -> None:
+        self.status = status
+        try:
+            self.statusChanged.emit(self.idx, status)
+        except RuntimeError:
+            pass
+
+    # -- ciclo de vida do stream --------------------------------------------
+    def _run_cleanups(self) -> None:
+        plan = self.plan
+        if plan is None:
+            return
+        for fn in list(getattr(plan, "cleanup", None) or []):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def reset(self) -> None:
+        self.generation += 1
+        self._run_cleanups()
+        try:
+            if self._started:
+                self.player.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        self.request = None
+        self.plan = None
+        self.occupied = False
+        self.variant_id = None
+        self.audio_id = None
+        self.last_error = ""
+        self.set_status("empty", "")
+        self._show_placeholder("", "")
+        self.set_focused(False, False)
+
+    def begin_resolve(self, request: StreamRequest, *, initial: bool) -> None:
+        if initial:
+            self.reset()
+            self.request = request
+            self.occupied = True
+        self.set_status("resolving", "")
+        title = request.channel or request.channel_slug or request.title or "Carregando…"
+        self._show_placeholder("Carregando…", title)
+
+    def apply_plan(self, plan: PlaybackPlan, *, initial: bool, start_pos: float = 0.0) -> None:
+        if self.plan is not None and self.plan is not plan:
+            for fn in list(getattr(self.plan, "cleanup", None) or []):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
+        self.plan = plan
+        if initial:
+            self.variant_id = plan.selected_variant or None
+            self.audio_id = plan.selected_audio or None
+        self.set_status("loading", "")
+        if initial or self.stack.currentWidget() is not self.video_page:
+            title = plan.title or (self.request.title if self.request else "") or "Carregando…"
+            self._show_placeholder("Carregando…", title)
+        try:
+            target = self.video_frame.prepare_for_player()
+            self.player.start(
+                target, user_agent=plan.user_agent or "Mozilla/5.0",
+                referrer=plan.referrer or "", headers=plan.headers or None,
+            )
+            self._started = True
+        except Exception as exc:  # noqa: BLE001
+            self._fail(str(exc))
+            return
+        try:
+            self.player.set_volume(100)
+            self.player.set_speed(self.speed)
+            self.player.load(plan.url, start=float(start_pos or 0.0), audio_url=plan.audio_url or "")
+        except Exception as exc:  # noqa: BLE001
+            self._fail(str(exc))
+
+    def _fail(self, message: str) -> None:
+        if self.status in ("error", "empty"):
+            return
+        self.last_error = message or "Falha na reprodução."
+        self.set_status("error", "")
+        self._show_placeholder("Não foi possível reproduzir", self.last_error, tone="error")
+        try:
+            self.errorRaised.emit(self.idx, self.last_error)
+        except RuntimeError:
+            pass
+
+    # -- sinais do mpv -------------------------------------------------------
+    def _on_file_loaded(self) -> None:
+        self.last_error = ""
+        self.set_status("playing", "")
+        self._show_video()
+        self.sync_layout()
+        QTimer.singleShot(120, self.video_frame.sync_native_children)
+        QTimer.singleShot(400, self.video_frame.sync_native_children)
+
+    def _on_eof(self) -> None:
+        if self.status in ("error", "empty", "ended"):
+            return
+        if self.plan is not None and not self.plan.is_live:
+            self.set_status("ended", "")
+            self._show_placeholder("Vídeo concluído", "Use o botão ▶ (ou o botão de rever) para assistir de novo.")
+        else:
+            self.set_status("ended", "")
+            self._show_placeholder("A live terminou", "Esta transmissão foi encerrada.")
+            try:
+                self.streamEnded.emit(self.idx, "A live terminou.")
+            except RuntimeError:
+                pass
+
+    def replay(self) -> None:
+        """Reinicia o vídeo após o fim, voltando à página de vídeo (o áudio sozinho era um bug)."""
+        if not self.occupied or self.plan is None or self.plan.is_live or not self._started:
+            return
+        self.last_error = ""
+        self._show_video()
+        self.set_status("playing", "")
+        self.sync_layout()
+        self.video_frame.sync_native_children()
+        QTimer.singleShot(80, self.video_frame.sync_native_children)
+        QTimer.singleShot(250, self.video_frame.sync_native_children)
+        self.player.replay()
+
+    def _on_player_error(self, message: str) -> None:
+        self._fail(message)
+
+    def _on_process_died(self) -> None:
+        if self.player._stopping:
+            return
+        self._started = False
+        if self.occupied:
+            self._fail("O player foi encerrado inesperadamente. Recarregue a tela.")
+
+    def _on_pause(self, _paused: bool) -> None:
+        if self.occupied and self.status == "paused":
+            self.set_status("playing", "")
+        elif self.occupied and self.status == "playing":
+            self.set_status("playing", "")
+
+    def shutdown(self) -> None:
+        try:
+            self.player.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        self._started = False
+
+
+# ---------------------------------------------------------------------------
+# Área de vídeo com layout automático das telas
+# ---------------------------------------------------------------------------
+
+class VideoArea(QWidget):
+    """Fundo preto onde as telas ocupadas são posicionadas em retângulos 16:9."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setStyleSheet("background: #000000;")
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.slots: list[StreamSlot] = []
+        self.mode = "grid"          # "grid" | "focus" (destaque quando há 3+ telas)
+        self.focus_idx = 0
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = "focus" if mode == "focus" else "grid"
+        self.relayout()
+
+    def relayout(self) -> None:
+        used = [i for i, s in enumerate(self.slots) if s.occupied]
+        for i, s in enumerate(self.slots):
+            s.setVisible(i in used)
+        if not used:
+            self.update()
+            return
+        n = len(used)
+        w, h = max(1, self.width()), max(1, self.height())
+        gap = 3
+        focus = (self.mode == "focus" and n >= 3 and self.focus_idx in used)
+        order = used
+        if focus:
+            order = [self.focus_idx] + [i for i in used if i != self.focus_idx]
+        for pos, idx in enumerate(order):
+            x, y, tw, th = self._tile_rect(pos, n, w, h, focus, gap)
+            slot = self.slots[idx]
+            slot.setGeometry(int(round(x)), int(round(y)), max(1, int(round(tw))), max(1, int(round(th))))
+        for idx in used:
+            self.slots[idx].sync_layout()
+        self.update()
+
+    @staticmethod
+    def _tile_rect(pos: int, n: int, w: float, h: float, focus: bool, g: float) -> tuple[float, float, float, float]:
+        if n <= 1:
+            return 0.0, 0.0, float(w), float(h)
+        if focus and n >= 3:
+            # destaque: 1 grande à esquerda + coluna com as demais à direita
+            k = max(1, n - 1)
+            sw = min(w * 0.28, ((h - g * (k - 1)) / k) * 16 / 9)
+            sh = sw * 9 / 16
+            mw = min(w - sw - g, h * 16 / 9)
+            mh = mw * 9 / 16
+            fleft = (w - (mw + g + sw)) / 2
+            ftop = (h - (sh * k + g * (k - 1))) / 2
+            if pos == 0:
+                return fleft, (h - mh) / 2, mw, mh
+            return fleft + mw + g, ftop + (pos - 1) * (sh + g), sw, sh
+        # grade: testa 1..4 colunas e fica com a que deixa o vídeo maior
+        v1 = min(w, (h - g * (n - 1)) / n * 16 / 9)
+        r2 = math.ceil(n / 2)
+        v2 = min((w - g) / 2, (h - g * (r2 - 1)) / r2 * 16 / 9)
+        r3 = math.ceil(n / 3)
+        v3 = min((w - g * 2) / 3, (h - g * (r3 - 1)) / r3 * 16 / 9)
+        v4 = min((w - g * 3) / 4, h * 16 / 9)
+        cols, vw = 1, v1
+        if n >= 2 and v2 > vw + 0.5:
+            cols, vw = 2, v2
+        if n >= 3 and v3 > vw + 0.5:
+            cols, vw = 3, v3
+        if n >= 4 and v4 > vw + 0.5:
+            cols, vw = 4, v4
+        rows = math.ceil(n / cols)
+        vh = vw * 9 / 16
+        top = (h - (rows * vh + g * (rows - 1))) / 2
+        row = pos // cols
+        col = pos % cols
+        in_row = min(cols, n - row * cols)
+        left = (w - (in_row * vw + g * (in_row - 1))) / 2
+        return left + col * (vw + g), top + row * (vh + g), vw, vh
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.relayout()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#000000"))
+        if not any(s.occupied for s in self.slots):
+            painter.setPen(QColor("#adadb8"))
+            font = QFont(self.font())
+            font.setPixelSize(18)
+            painter.setFont(font)
+            painter.drawText(self.rect(), Qt.AlignCenter, "Nenhuma live aberta")
+        painter.end()
+
+
+# ---------------------------------------------------------------------------
+# Player completo (vídeo + barra de controles)
+# ---------------------------------------------------------------------------
+
+class MultiViewWidget(QWidget):
+    """Multiview de 1..4 telas (qualquer plataforma) + barra de controles da tela selecionada."""
+
+    selectionChanged = Signal(int)
+    loadStarted = Signal(int, object)             # idx, StreamRequest (começou a carregar)
+    streamStarted = Signal(int, object, object)   # idx, StreamRequest, PlaybackPlan
+    streamReloaded = Signal(int, object)          # idx, PlaybackPlan
+    slotClosed = Signal(int)                      # idx
+    streamEnded = Signal(int, str)                # idx, motivo
+    streamError = Signal(int, str)                # idx, mensagem
+    emptyChanged = Signal(bool)
+    toastRequested = Signal(str)
+    openChannelRequested = Signal(object)         # StreamRequest
+    fullscreenRequested = Signal()
+    chatToggleRequested = Signal()
+    sidebarToggleRequested = Signal()
+    statsRequested = Signal()
+
+    def __init__(self, adapter, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.adapter = adapter
+        self._selected = 0
+        self._volume = 100
+        self._muted = False
+        self._syncing = False
+        self._dragging = False
+        self._empty = True
+        self._chat_visible = True
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ---- área de vídeo (telas posicionadas manualmente pelo layout 16:9) ----
+        self.video_area = VideoArea(self)
+        self.slots: list[StreamSlot] = []
+        for i in range(MAX_SLOTS):
+            slot = StreamSlot(i, self.video_area)
+            slot.activated.connect(self._on_tile_activated)
+            slot.doubleClicked.connect(lambda _idx: self.fullscreenRequested.emit())
+            slot.statusChanged.connect(self._on_slot_status)
+            slot.streamEnded.connect(self._on_slot_stream_ended)
+            slot.errorRaised.connect(self._on_slot_error)
+            slot.player.positionChanged.connect(lambda pos, dur, s=slot: self._on_slot_position(s, pos, dur))
+            slot.player.durationChanged.connect(lambda dur, s=slot: self._on_slot_duration(s, dur))
+            slot.player.pauseChanged.connect(lambda _p, s=slot: self._on_slot_pause(s))
+            slot.player.volumeChanged.connect(lambda v, s=slot: self._on_slot_volume(s, v))
+            slot.player.muteChanged.connect(lambda _m, s=slot: self._on_slot_mute(s))
+            self.slots.append(slot)
+        self.video_area.slots = self.slots
+        root.addWidget(self.video_area, 1)
+
+        # ---- barra de controles (tela selecionada) ----------------------------
+        self.bar = QFrame()
+        self.bar.setObjectName("playerBar")
+        self.bar.setAttribute(Qt.WA_StyledBackground, True)
+        self.bar.setFixedHeight(46)
+        cb = QHBoxLayout(self.bar)
+        cb.setContentsMargins(10, 5, 10, 5)
+        cb.setSpacing(5)
+
+        self.play_btn = self._icon_button("play", "Reproduzir/Pausar a tela selecionada (espaço)")
+        self.play_btn.clicked.connect(self._toggle_play)
+        cb.addWidget(self.play_btn)
+
+        self.replay_btn = self._icon_button("replay", "Rever do início (R)")
+        self.replay_btn.clicked.connect(self._replay_selected)
+        self.replay_btn.setVisible(False)
+        cb.addWidget(self.replay_btn)
+
+        self.mute_btn = self._icon_button("volume", "Silenciar a tela selecionada (M)")
+        self.mute_btn.clicked.connect(self._toggle_mute)
+        cb.addWidget(self.mute_btn)
+
+        self.volume_slider = QSlider(Qt.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setValue(self._volume)
+        self.volume_slider.setFixedWidth(96)
+        self.volume_slider.setToolTip("Volume da tela selecionada")
+        self.volume_slider.valueChanged.connect(self._on_volume_slider)
+        cb.addWidget(self.volume_slider)
+
+        self.live_pill = QLabel("AO VIVO")
+        self.live_pill.setObjectName("livePill")
+        self.live_pill.setAlignment(Qt.AlignCenter)
+        self.live_pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        cb.addWidget(self.live_pill)
+
+        self.time_label = QLabel("0:00 / 0:00")
+        self.time_label.setObjectName("mutedSmall")
+        self.time_label.setMinimumWidth(88)
+        cb.addWidget(self.time_label)
+
+        self.seek_slider = QSlider(Qt.Horizontal)
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.seek_slider.setMinimumWidth(90)
+        self.seek_slider.sliderPressed.connect(self._on_seek_pressed)
+        self.seek_slider.sliderReleased.connect(self._on_seek_released)
+        self.seek_slider.sliderMoved.connect(self._on_seek_moved)
+        cb.addWidget(self.seek_slider, 3)
+
+        self.info_label = QLabel("")
+        self.info_label.setStyleSheet("color: #adadb8; font-size: 12px;")
+        self.info_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.info_label.setMinimumWidth(30)
+        cb.addWidget(self.info_label, 1)
+
+        self.layout_btn = self._icon_button("grid", "Alternar grade / destaque (3 ou 4 telas)")
+        self.layout_btn.clicked.connect(self._toggle_layout_mode)
+        self.layout_btn.setVisible(False)
+        cb.addWidget(self.layout_btn)
+
+        self.quality_combo = QComboBox()
+        self.quality_combo.setFixedWidth(112)
+        self.quality_combo.setToolTip("Qualidade do vídeo (inclui 1440p/2160p quando disponível)")
+        self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
+        cb.addWidget(self.quality_combo)
+
+        self.speed_combo = QComboBox()
+        self.speed_combo.setFixedWidth(82)
+        self.speed_combo.setToolTip("Velocidade de reprodução")
+        for rate in SPEED_OPTIONS:
+            self.speed_combo.addItem(f"{rate:g}x", rate)
+        self.speed_combo.setCurrentIndex(SPEED_OPTIONS.index(1.0))
+        self.speed_combo.currentIndexChanged.connect(self._on_speed_changed)
+        cb.addWidget(self.speed_combo)
+
+        self.audio_combo = QComboBox()
+        self.audio_combo.setFixedWidth(150)
+        self.audio_combo.setToolTip("Faixa de áudio (idioma / dublagem por IA do YouTube)")
+        self.audio_combo.currentIndexChanged.connect(self._on_audio_changed)
+        self.audio_combo.setVisible(False)
+        cb.addWidget(self.audio_combo)
+
+        self.close_btn = self._icon_button("close", "Fechar a tela selecionada")
+        self.close_btn.clicked.connect(self._close_selected)
+        cb.addWidget(self.close_btn)
+
+        self.chat_btn = self._icon_button("tv", "Mostrar/ocultar o chat (C)")
+        self.chat_btn.setIcon(icon("send", "#efeff1", 18))
+        self.chat_btn.setToolTip("Mostrar/ocultar o chat (C)")
+        self.chat_btn.clicked.connect(self.chatToggleRequested.emit)
+        cb.addWidget(self.chat_btn)
+
+        self.stats_btn = self._icon_button("stats", "Estatísticas nerds da tela selecionada (N)")
+        self.stats_btn.clicked.connect(self.statsRequested.emit)
+        cb.addWidget(self.stats_btn)
+
+        self.sidebar_btn = self._icon_button("sidebar", "Mostrar/ocultar a barra de canais (Ctrl+B)")
+        self.sidebar_btn.clicked.connect(self.sidebarToggleRequested.emit)
+        cb.addWidget(self.sidebar_btn)
+
+        self.fullscreen_btn = self._icon_button("fullscreen", "Tela cheia (F / Esc para sair)")
+        self.fullscreen_btn.clicked.connect(self.fullscreenRequested.emit)
+        cb.addWidget(self.fullscreen_btn)
+
+        root.addWidget(self.bar)
+
+        self._apply_audio_routing()
+        self._sync_controls()
+
+    # -- helpers de UI -------------------------------------------------------
+    @staticmethod
+    def _icon_button(name: str, tip: str) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName("iconBtn")
+        btn.setIcon(icon(name, "#efeff1", 20))
+        btn.setIconSize(QSize(20, 20))
+        btn.setFixedSize(34, 34)
+        btn.setToolTip(tip)
+        btn.setCursor(Qt.PointingHandCursor)
+        return btn
+
+    # -- estado --------------------------------------------------------------
+    def stream_count(self) -> int:
+        return sum(1 for s in self.slots if s.occupied)
+
+    def occupied_slots(self) -> list[int]:
+        return [i for i, s in enumerate(self.slots) if s.occupied]
+
+    def first_empty_slot(self) -> int | None:
+        for i, s in enumerate(self.slots):
+            if not s.occupied:
+                return i
+        return None
+
+    def is_empty(self) -> bool:
+        return not any(s.occupied for s in self.slots)
+
+    @property
+    def selected(self) -> int:
+        return self._selected
+
+    def selected_slot(self) -> StreamSlot:
+        return self.slots[self._selected]
+
+    def selected_request(self) -> StreamRequest | None:
+        s = self.slots[self._selected]
+        return s.request if s.occupied else None
+
+    def request_for_slot(self, idx: int) -> StreamRequest | None:
+        if 0 <= idx < MAX_SLOTS and self.slots[idx].occupied:
+            return self.slots[idx].request
+        return None
+
+    def find_slot_for_request(self, request: StreamRequest) -> int | None:
+        key = request.key()
+        for i, s in enumerate(self.slots):
+            if s.occupied and s.request is not None and s.request.key() == key:
+                return i
+        return None
+
+    def _update_empty_state(self) -> None:
+        empty = self.is_empty()
+        if empty != self._empty:
+            self._empty = empty
+            self.emptyChanged.emit(empty)
+
+    # -- seleção / áudio -------------------------------------------------------
+    def _on_tile_activated(self, idx: int) -> None:
+        self.select_slot(idx)
+
+    def select_slot(self, idx: int) -> None:
+        if idx < 0 or idx >= MAX_SLOTS or not self.slots[idx].occupied:
+            return
+        changed = idx != self._selected
+        self._selected = idx
+        self._refresh_focus()
+        self._apply_audio_routing()
+        self._sync_controls()
+        if changed:
+            self.selectionChanged.emit(idx)
+
+    def _refresh_focus(self) -> None:
+        multi = self.stream_count() > 1
+        for i, s in enumerate(self.slots):
+            s.set_focused(i == self._selected, multi)
+        self.video_area.focus_idx = self._selected
+        self.video_area.relayout()
+
+    def _apply_audio_routing(self) -> None:
+        """Som somente da tela selecionada; as demais ficam mudas."""
+        for i, s in enumerate(self.slots):
+            if not s._started:
+                continue
+            if i == self._selected:
+                s.player.set_volume(self._volume)
+                s.player.set_mute(bool(self._muted))
+            else:
+                s.player.set_mute(True)
+
+    # -- carregar / fechar streams ---------------------------------------------
+    def load_stream(self, request: StreamRequest, slot: int | None = None) -> int | None:
+        """Toca `request` na tela selecionada (substituindo o que estiver nela).
+
+        Se a mesma transmissão já estiver aberta em outra tela, apenas seleciona-a.
+        """
+        existing = self.find_slot_for_request(request)
+        if existing is not None and slot is None:
+            self.select_slot(existing)
+            return existing
+        if slot is None:
+            sel = self.slots[self._selected]
+            slot = self._selected if (sel.occupied or not self.is_empty()) else (self.first_empty_slot() or 0)
+        slot = max(0, min(MAX_SLOTS - 1, int(slot)))
+        s = self.slots[slot]
+        was_empty = not s.occupied
+        had_streams = not self.is_empty()
+        s.begin_resolve(request, initial=True)
+        if was_empty and not had_streams:
+            # primeira transmissão: vira a selecionada
+            self._selected = slot
+        self.video_area.relayout()
+        QTimer.singleShot(0, self.video_area.relayout)
+        self._update_empty_state()
+        self._refresh_focus()
+        self._apply_audio_routing()
+        self._sync_controls()
+        gen = s.generation
+        self.loadStarted.emit(slot, request)
+        self._run_resolve(slot, gen, request, None, None, initial=True, start_pos=0.0)
+        return slot
+
+    def add_to_multiview(self, request: StreamRequest) -> int | None:
+        """Abre `request` em outra tela (até 4) sem substituir a tela selecionada."""
+        existing = self.find_slot_for_request(request)
+        if existing is not None:
+            self.select_slot(existing)
+            return existing
+        empty = self.first_empty_slot()
+        if empty is None:
+            self.toastRequested.emit("Máximo de 4 lives abertas. Feche uma tela para adicionar outra.")
+            return None
+        return self.load_stream(request, slot=empty)
+
+    def _run_resolve(self, idx: int, gen: int, request: StreamRequest, variant_id, audio_id,
+                     *, initial: bool, start_pos: float) -> None:
+        adapter = self.adapter
+        s = self.slots[idx]
+        if not initial:
+            s.set_status("resolving", "")
+
+        def work() -> PlaybackPlan:
+            return adapter.resolve(request, variant_id=variant_id, audio_id=audio_id)
+
+        def done(plan, g=gen, i=idx, init=initial, pos=start_pos, req=request, vid=variant_id, aid=audio_id) -> None:
+            self._on_plan(i, g, req, plan, initial=init, start_pos=pos, variant_id=vid, audio_id=aid)
+
+        def fail(message: str, _tb: str, g=gen, i=idx, init=initial, req=request) -> None:
+            self._on_resolve_error(i, g, req, message, initial=init)
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _on_plan(self, idx: int, gen: int, request: StreamRequest, plan: PlaybackPlan, *,
+                 initial: bool, start_pos: float, variant_id, audio_id) -> None:
+        s = self.slots[idx]
+        if gen != s.generation or not s.occupied:
+            return
+        if not isinstance(plan, PlaybackPlan) or not plan.url:
+            self._on_resolve_error(idx, gen, request, "A plataforma não retornou um link de reprodução.", initial=initial)
+            return
+        if initial:
+            s.variant_id = plan.selected_variant or None
+            s.audio_id = plan.selected_audio or None
+        else:
+            if variant_id is not None:
+                s.variant_id = variant_id
+            if audio_id is not None:
+                s.audio_id = audio_id
+        if plan.title and not request.title:
+            request.title = plan.title
+        if request.kind == "live":
+            request.live = bool(plan.is_live)
+        s.apply_plan(plan, initial=initial, start_pos=start_pos)
+        self._apply_audio_routing()
+        self._sync_quality_combo(s)
+        self._sync_audio_combo(s)
+        self._sync_controls()
+        if initial:
+            self._refresh_focus()
+            self.streamStarted.emit(idx, request, plan)
+        else:
+            self.streamReloaded.emit(idx, plan)
+
+    def _on_resolve_error(self, idx: int, gen: int, request: StreamRequest, message: str, *, initial: bool) -> None:
+        s = self.slots[idx]
+        if gen != s.generation:
+            return
+        msg = message or "Falha ao carregar a transmissão."
+        if initial and request.kind == "live":
+            # live indisponível (offline/removida): libera a tela e fecha o chat
+            s.last_error = msg
+            self.close_slot(idx, reason="offline", end_reason=msg)
+            self.streamError.emit(idx, msg)
+            return
+        if initial:
+            s.last_error = msg
+            s.set_status("error", "")
+            s._show_placeholder("Não foi possível carregar", msg, tone="error")
+            self.streamError.emit(idx, msg)
+        else:
+            self.toastRequested.emit(f"Não foi possível ajustar a reprodução: {msg}")
+            s.set_status("playing", "")
+            self._sync_quality_combo(s)
+            self._sync_audio_combo(s)
+            self._sync_controls()
+
+    def reload_slot(self, idx: int, *, variant_id: str | None, audio_id: str | None,
+                    variant_changed: bool = False, audio_changed: bool = False) -> None:
+        s = self.slots[idx]
+        if not s.occupied or s.request is None or s.plan is None:
+            return
+        if s.status in ("error", "ended"):
+            return
+        keep_pos = 0.0
+        if not s.plan.is_live:
+            try:
+                keep_pos = float(s.player.time_pos or 0.0)
+            except Exception:  # noqa: BLE001
+                keep_pos = 0.0
+        s.generation += 1
+        gen = s.generation
+        want_variant = variant_id if variant_changed else s.variant_id
+        want_audio = audio_id if audio_changed else s.audio_id
+        self._run_resolve(idx, gen, s.request, want_variant, want_audio, initial=False, start_pos=keep_pos)
+
+    def close_slot(self, idx: int, *, reason: str = "user", end_reason: str = "") -> None:
+        """Fecha a tela (usuário, fim de live ou erro de live)."""
+        if idx < 0 or idx >= MAX_SLOTS:
+            return
+        s = self.slots[idx]
+        was_occupied = s.occupied
+        s.reset()
+        if was_occupied and idx == self._selected:
+            for j, other in enumerate(self.slots):
+                if j != idx and other.occupied:
+                    self._selected = j
+                    break
+        self.video_area.relayout()
+        QTimer.singleShot(0, self.video_area.relayout)
+        self._update_empty_state()
+        self._refresh_focus()
+        self._apply_audio_routing()
+        self._sync_controls()
+        if was_occupied:
+            if reason in ("user", "layout"):
+                self.slotClosed.emit(idx)
+            else:
+                self.streamEnded.emit(idx, end_reason or "A live terminou.")
+                self.slotClosed.emit(idx)
+            self.selectionChanged.emit(self._selected)
+
+    def end_live_slot(self, idx: int, reason: str = "A live terminou.") -> None:
+        if 0 <= idx < MAX_SLOTS and self.slots[idx].occupied:
+            self.close_slot(idx, reason="ended", end_reason=reason)
+
+    def close_all(self) -> None:
+        for s in self.slots:
+            s.reset()
+        self._selected = 0
+        self.video_area.relayout()
+        self._update_empty_state()
+        self._sync_controls()
+
+    def _on_slot_status(self, idx: int, _status: str) -> None:
+        if idx == self._selected:
+            self._sync_controls()
+
+    def _on_slot_stream_ended(self, idx: int, reason: str) -> None:
+        self.end_live_slot(idx, reason)
+
+    def _on_slot_error(self, idx: int, message: str) -> None:
+        if idx == self._selected:
+            self._sync_controls()
+        self.streamError.emit(idx, message)
+
+    def _toggle_layout_mode(self) -> None:
+        self.video_area.set_mode("grid" if self.video_area.mode == "focus" else "focus")
+        self._sync_layout_button()
+
+    def _sync_layout_button(self) -> None:
+        n = self.stream_count()
+        self.layout_btn.setVisible(n >= 3)
+        if n >= 3:
+            focus = self.video_area.mode == "focus"
+            self.layout_btn.setIcon(icon("expand" if focus else "grid", "#efeff1", 19))
+            self.layout_btn.setToolTip("Layout em grade" if focus else "Layout destaque (tela selecionada grande)")
+
+    def set_chat_visible(self, visible: bool) -> None:
+        self._chat_visible = bool(visible)
+        self.chat_btn.setIcon(icon("send", "#efeff1" if self._chat_visible else "#7a7a85", 18))
+
+    def set_sidebar_visible(self, visible: bool) -> None:
+        self.sidebar_btn.setIcon(icon("sidebar", "#efeff1" if visible else "#7a7a85", 20))
+        self.sidebar_btn.setToolTip(
+            "Ocultar a barra de canais (Ctrl+B)" if visible else "Mostrar a barra de canais (Ctrl+B)"
+        )
+
+    def shutdown(self) -> None:
+        for s in self.slots:
+            s.shutdown()
+
+    # -- notificações internas dos slots ---------------------------------------
+    def _on_slot_pause(self, s: StreamSlot) -> None:
+        if s.idx != self._selected:
+            return
+        self._sync_play_button()
+
+    def _on_slot_volume(self, s: StreamSlot, volume: int) -> None:
+        if s.idx != self._selected:
+            return
+        self._syncing = True
+        try:
+            self.volume_slider.setValue(int(volume))
+        finally:
+            self._syncing = False
+
+    def _on_slot_mute(self, s: StreamSlot) -> None:
+        if s.idx != self._selected:
+            return
+        self._sync_mute_button()
+
+    def _on_slot_position(self, s: StreamSlot, pos: float, dur: float) -> None:
+        if s.idx != self._selected:
+            return
+        plan = s.plan
+        if plan is None or plan.is_live:
+            return
+        dur_i = int(dur) if dur and dur > 0 else 0
+        if self.seek_slider.maximum() != dur_i:
+            self.seek_slider.setRange(0, dur_i)
+            self.seek_slider.setPageStep(max(1, dur_i // 20))
+            self.seek_slider.setSingleStep(max(1, dur_i // 200))
+        if not self._dragging:
+            self.seek_slider.setValue(int(pos))
+            self.time_label.setText(f"{format_duration(pos)} / {format_duration(dur)}")
+
+    def _on_slot_duration(self, s: StreamSlot, dur: float) -> None:
+        if s.idx != self._selected:
+            return
+        plan = s.plan
+        if plan is None or plan.is_live or dur <= 0:
+            return
+        self.seek_slider.setRange(0, int(dur))
+        self.time_label.setText(f"{format_duration(s.player.time_pos)} / {format_duration(dur)}")
+
+    # -- sincronização da barra de controles ------------------------------------
+    def _sync_controls(self) -> None:
+        s = self.selected_slot()
+        n = self.stream_count()
+        active = bool(s.occupied and s.plan is not None and s.status not in ("error", "resolving"))
+        self.play_btn.setEnabled(bool(s.occupied and s.plan is not None and s.status != "error"))
+        self.close_btn.setEnabled(bool(s.occupied))
+        is_video = bool(s.occupied and s.plan is not None and not s.plan.is_live)
+        self.replay_btn.setVisible(is_video)
+        self.replay_btn.setEnabled(bool(is_video and s._started and s.status not in ("error", "resolving", "loading")))
+        self.mute_btn.setEnabled(self.play_btn.isEnabled())
+        self.volume_slider.setEnabled(self.play_btn.isEnabled())
+        self.quality_combo.setEnabled(self.play_btn.isEnabled() and self.quality_combo.count() > 1)
+        self.speed_combo.setEnabled(self.play_btn.isEnabled())
+        self.audio_combo.setEnabled(self.play_btn.isEnabled() and self.audio_combo.count() > 1)
+        self.seek_slider.setEnabled(self.play_btn.isEnabled() and s.plan is not None and not s.plan.is_live)
+        self._sync_play_button()
+        self._sync_mute_button()
+        self._sync_controls_labels()
+        self._sync_info_label()
+        self._sync_layout_button()
+        self._syncing = True
+        try:
+            self.volume_slider.setValue(int(self._volume))
+            rate = float(s.speed or 1.0)
+            idx = min(range(len(SPEED_OPTIONS)), key=lambda i: abs(SPEED_OPTIONS[i] - rate))
+            self.speed_combo.setCurrentIndex(idx)
+        finally:
+            self._syncing = False
+        self._sync_quality_combo(s)
+        self._sync_audio_combo(s)
+        self._apply_audio_routing()
+
+    def _sync_controls_labels(self) -> None:
+        s = self.selected_slot()
+        plan = s.plan
+        live = bool(plan and plan.is_live)
+        self.live_pill.setVisible(live and s.occupied)
+        self.seek_slider.setVisible(not live)
+        self.time_label.setVisible(not live)
+        self.seek_slider.setMinimumWidth(90)
+        if live:
+            self.time_label.setText("AO VIVO")
+        elif plan is None:
+            self.time_label.setText("0:00 / 0:00")
+            self.seek_slider.setRange(0, 0)
+
+    def _sync_info_label(self) -> None:
+        s = self.selected_slot()
+        if not s.occupied or s.request is None:
+            self.info_label.setText("")
+            return
+        req = s.request
+        name = req.channel or req.channel_slug or req.title or ""
+        extra = ""
+        if req.kind == "live" and s.status in ("resolving", "loading"):
+            extra = " · carregando…"
+        elif s.status == "error":
+            extra = " · erro"
+        self.info_label.setText(f"{name}{extra}")
+        self.info_label.setToolTip(req.title or name)
+
+    @staticmethod
+    def _slot_is_ended(s: StreamSlot) -> bool:
+        return bool(s.plan is not None and not s.plan.is_live
+                    and (s.status == "ended" or s.player.eof))
+
+    def _sync_play_button(self) -> None:
+        s = self.selected_slot()
+        if self._slot_is_ended(s):
+            self.play_btn.setIcon(icon("replay", "#efeff1", 20))
+            self.play_btn.setToolTip("Rever do início (espaço)")
+            self.play_btn.setEnabled(True)
+            return
+        paused = bool(s.plan is not None and (s.player.paused or s.status == "paused"))
+        self.play_btn.setIcon(icon("play" if paused else "pause", "#efeff1", 20))
+        self.play_btn.setToolTip("Reproduzir a tela selecionada (espaço)" if paused else "Pausar a tela selecionada (espaço)")
+        self.play_btn.setEnabled(bool(s.occupied and s.plan is not None and s.status != "error"))
+
+    def _sync_mute_button(self) -> None:
+        muted = bool(self._muted)
+        self.mute_btn.setIcon(icon("mute" if muted else "volume", "#ff8080" if muted else "#efeff1", 20))
+        self.mute_btn.setToolTip("Reativar som da tela selecionada (M)" if muted else "Silenciar a tela selecionada (M)")
+
+    def _sync_quality_combo(self, s: StreamSlot) -> None:
+        plan = s.plan
+        variants = list(plan.variants) if plan else []
+        if s.idx != self._selected:
+            return
+        self._syncing = True
+        try:
+            self.quality_combo.clear()
+            auto_label = "Auto" if any(v.id != "auto" for v in variants) else "Melhor"
+            self.quality_combo.addItem(auto_label, None)
+            for v in variants:
+                self.quality_combo.addItem(v.label, v.id)
+            sel = 0
+            if s.variant_id:
+                for i in range(1, self.quality_combo.count()):
+                    if self.quality_combo.itemData(i) == s.variant_id:
+                        sel = i
+                        break
+            self.quality_combo.setCurrentIndex(sel)
+        finally:
+            self._syncing = False
+        self.quality_combo.setEnabled(bool(s.occupied and plan is not None and self.quality_combo.count() > 1 and s.status not in ("error",)))
+
+    def _sync_audio_combo(self, s: StreamSlot) -> None:
+        plan = s.plan
+        tracks = list(plan.audio_tracks) if plan else []
+        if s.idx != self._selected:
+            return
+        self._syncing = True
+        try:
+            self.audio_combo.clear()
+            for tr in tracks:
+                self.audio_combo.addItem(tr.label, tr.id)
+            if tracks:
+                sel = 0
+                wanted = s.audio_id or (plan.selected_audio if plan else "") or ""
+                if wanted:
+                    for i in range(self.audio_combo.count()):
+                        if self.audio_combo.itemData(i) == wanted:
+                            sel = i
+                            break
+                self.audio_combo.setCurrentIndex(sel)
+        finally:
+            self._syncing = False
+        self.audio_combo.setVisible(len(tracks) > 1)
+        self.audio_combo.setEnabled(bool(self.audio_combo.count() > 1 and s.occupied and plan is not None))
+
+    # -- ações da barra de controles -------------------------------------------
+    def _close_selected(self) -> None:
+        if self.selected_slot().occupied:
+            self.close_slot(self._selected)
+
+    def _toggle_play(self) -> None:
+        s = self.selected_slot()
+        if not s.occupied or not s._started:
+            return
+        if self._slot_is_ended(s):
+            self._replay_selected()
+            return
+        s.player.toggle_pause()
+
+    def _replay_selected(self) -> None:
+        s = self.selected_slot()
+        if not s.occupied or not s._started or s.plan is None or s.plan.is_live:
+            return
+        s.replay()
+        self._sync_controls()
+
+    def _toggle_mute(self) -> None:
+        s = self.selected_slot()
+        if not s.occupied or not s._started:
+            return
+        self._muted = not self._muted
+        self._apply_audio_routing()
+        self._sync_mute_button()
+
+    def _on_volume_slider(self, value: int) -> None:
+        if self._syncing:
+            return
+        self._volume = int(value)
+        if self._volume > 0 and self._muted:
+            self._muted = False
+        self._apply_audio_routing()
+        self._sync_mute_button()
+
+    def _on_seek_pressed(self) -> None:
+        self._dragging = True
+
+    def _on_seek_moved(self, value: int) -> None:
+        if self._dragging:
+            s = self.selected_slot()
+            self.time_label.setText(f"{format_duration(value)} / {format_duration(s.player.duration)}")
+
+    def _on_seek_released(self) -> None:
+        self._dragging = False
+        s = self.selected_slot()
+        if s.occupied and s._started:
+            s.player.seek(float(self.seek_slider.value()))
+
+    def _on_quality_changed(self, index: int) -> None:
+        if self._syncing or index < 0:
+            return
+        s = self.selected_slot()
+        if not s.occupied or s.plan is None:
+            return
+        new_id = self.quality_combo.itemData(index)
+        if new_id == s.variant_id:
+            return
+        self.reload_slot(s.idx, variant_id=new_id, audio_id=s.audio_id, variant_changed=True)
+
+    def _on_speed_changed(self, index: int) -> None:
+        if self._syncing or index < 0:
+            return
+        rate = self.speed_combo.itemData(index)
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            return
+        s = self.selected_slot()
+        s.speed = rate
+        if s.occupied and s._started:
+            s.player.set_speed(rate)
+
+    def _on_audio_changed(self, index: int) -> None:
+        if self._syncing or index < 0:
+            return
+        s = self.selected_slot()
+        if not s.occupied or s.plan is None:
+            return
+        new_id = self.audio_combo.itemData(index)
+        if new_id == s.audio_id:
+            return
+        self.reload_slot(s.idx, variant_id=s.variant_id, audio_id=new_id, audio_changed=True)
+
+    # -- teclado ---------------------------------------------------------------
+    def handle_key(self, key: int, modifiers=None) -> bool:
+        """Atalhos do player (chamado pelo MainWindow quando não há campo de texto focado)."""
+        mods = modifiers if modifiers is not None else Qt.NoModifier
+        shift = bool(mods & Qt.ShiftModifier)
+        # 1..4 (e Shift+1..4 → !@#$ em teclados US/ABNT2): seleciona a n-ésima tela aberta
+        digit_map = {
+            Qt.Key_1: 0, Qt.Key_Exclam: 0, Qt.Key_2: 1, Qt.Key_At: 1,
+            Qt.Key_3: 2, Qt.Key_NumberSign: 2, Qt.Key_4: 3, Qt.Key_Dollar: 3,
+        }
+        if key in digit_map:
+            pos = digit_map[key]
+            used = self.occupied_slots()
+            if pos < len(used):
+                self.select_slot(used[pos])
+            return True
+        if key == Qt.Key_Space:
+            self._toggle_play()
+            return True
+        if key == Qt.Key_R:
+            self._replay_selected()
+            return True
+        if key == Qt.Key_M:
+            self._toggle_mute()
+            return True
+        if key == Qt.Key_F:
+            self.fullscreenRequested.emit()
+            return True
+        if key == Qt.Key_C:
+            self.chatToggleRequested.emit()
+            return True
+        if key == Qt.Key_N:
+            self.statsRequested.emit()
+            return True
+        if key == Qt.Key_Left:
+            self._seek_relative(-10.0)
+            return True
+        if key == Qt.Key_Right:
+            self._seek_relative(10.0)
+            return True
+        if key == Qt.Key_Up:
+            self._change_volume(5)
+            return True
+        if key == Qt.Key_Down:
+            self._change_volume(-5)
+            return True
+        return False
+
+    def _seek_relative(self, delta: float) -> None:
+        s = self.selected_slot()
+        if not s.occupied or not s._started or s.plan is None or s.plan.is_live:
+            return
+        target = max(0.0, min(float(s.player.duration or 0.0), float(s.player.time_pos or 0.0) + delta))
+        s.player.seek(target)
+
+    def _change_volume(self, delta: int) -> None:
+        s = self.selected_slot()
+        if not s.occupied or not s._started:
+            return
+        self._volume = max(0, min(100, int(self._volume) + int(delta)))
+        self._muted = False
+        self._apply_audio_routing()
+        self._syncing = True
+        try:
+            self.volume_slider.setValue(self._volume)
+        finally:
+            self._syncing = False
+        self._sync_mute_button()
+
+    def set_fullscreen_state(self, on: bool) -> None:
+        self.fullscreen_btn.setIcon(icon("fullscreen_exit" if on else "fullscreen", "#efeff1", 20))
+        self.fullscreen_btn.setToolTip("Sair da tela cheia (Esc / F)" if on else "Tela cheia (F / Esc para sair)")

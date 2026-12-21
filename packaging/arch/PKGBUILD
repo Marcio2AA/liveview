@@ -1,0 +1,58 @@
+# Maintainer: LiveView contributors
+# Pacote do Arch Linux para o LiveView (Python + PySide6 + mpv).
+#
+# Build local (a partir de packaging/arch):
+#   ./make-source.sh
+#   makepkg -si
+pkgname=liveview
+pkgver=0.8.0
+pkgrel=1
+pkgdesc="Lives, vídeos e chats da Kick, Twitch e YouTube em um só player com multiview (Linux)"
+arch=('any')
+url="https://github.com/Marcio2AA/liveview"
+license=('MIT')
+depends=(
+  'python'
+  'pyside6'
+  'python-requests'
+  'python-websockets'
+  'python-pillow'
+  'python-cryptography'
+  'yt-dlp'
+  'mpv'
+  'libx11'
+  'libxext'
+)
+optdepends=(
+  'qt6-webengine: navegador integrado opcional para login'
+  'noto-fonts-emoji: emojis coloridos no chat'
+  'libva-mesa-driver: decodificação de vídeo por hardware (VA-API)'
+  'xdg-utils: abrir o navegador do sistema para o login por cookies'
+)
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('21277e7ac02379bd4a2a5b5215d4750aa994fae7635399342c66eed2f8f64380')
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  python -m compileall -q liveview
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+
+  install -Dm644 packaging/liveview.desktop "$pkgdir/usr/share/applications/liveview.desktop"
+  install -Dm644 packaging/liveview.metainfo.xml "$pkgdir/usr/share/metainfo/liveview.metainfo.xml"
+  install -Dm644 packaging/icons/liveview.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/liveview.svg"
+  for size in 128 256 512; do
+    install -Dm644 "packaging/icons/liveview-$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/liveview.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
