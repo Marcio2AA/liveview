@@ -344,9 +344,8 @@ def render_message_html(msg: dict, *, pending: bool = False, emote_height: int =
     identity = sender.get("identity") if isinstance(sender.get("identity"), dict) else {}
     username = str(msg.get("display_name") or sender.get("display_name") or sender.get("username") or "desconhecido")
     color = safe_color(msg.get("color") or identity.get("color"), "#dcdce0")
-    badges = msg.get("badges_html")
-    if badges is None:
-        badges = render_badges_html(identity)
+    # Selos/etiquetas de cargo (MOD, SUB 12, MEMBRO, VOCÊ etc.) não são exibidos
+    # antes do nick do remetente em nenhuma plataforma.
     clock = format_clock(msg.get("created_at")) or str(msg.get("time_text") or "")
     time_html = f'<span style="color:#7a7a85; font-size:9pt;">{html.escape(clock)}</span> ' if clock else ""
     reply_html = ""
@@ -390,7 +389,7 @@ def render_message_html(msg: dict, *, pending: bool = False, emote_height: int =
     meta_html = str(msg.get("meta_html") or "")
     meta_part = f' <span style="color:#7a7a85; font-size:9pt;">{meta_html}</span>' if meta_html else ""
     return (
-        f'{reply_html}{time_html}{badges}{highlight_html}'
+        f'{reply_html}{time_html}{highlight_html}'
         f'<b style="color:{color};">{html.escape(username)}</b>'
         f'<span style="color:#7a7a85;">:</span> {body}{suffix}{meta_part}'
     )

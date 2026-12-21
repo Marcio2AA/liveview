@@ -298,6 +298,9 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Chat limpo e curtidas no player (0.8.3):** removidos os selos/etiquetas (SUB, MOD, MEMBRO,
+  VOCÊ etc.) exibidos antes do nick do remetente nas três plataformas; no player do YouTube,
+  botões de texto **Gostar** e **Não gostei** aparecem dentro do vídeo/live ao passar o mouse.
 - **Emotes externos e animados (0.8.2):** provedores 7TV, BetterTTV e FrankerFaceZ (globais e
   por canal) para Twitch e Kick, reconhecimento por código no texto (inclusive códigos com
   pontuação como `:tf:`), seletor com abas 7TV/BTTV/FFZ + paginação e animação de GIF/WebP/APNG
@@ -358,11 +361,11 @@ sudo pacman -U dist/liveview-0.8.1-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.1-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.3-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.1-x86_64.AppImage
-./dist/LiveView-0.8.1-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.3-x86_64.AppImage
+./dist/LiveView-0.8.3-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -374,7 +377,7 @@ chmod +x dist/LiveView-0.8.1-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.1-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.3-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.

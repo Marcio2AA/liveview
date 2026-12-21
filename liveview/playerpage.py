@@ -97,8 +97,9 @@ class PlayerController(QObject):
         self._live_timer.timeout.connect(self._check_lives)
         self._live_timer.start()
 
-        from .overlays import AdBlockBadgeManager
+        from .overlays import AdBlockBadgeManager, YouTubeLikeOverlayManager
         self.adblock_badges = AdBlockBadgeManager(self)
+        self.youtube_like_overlay = YouTubeLikeOverlayManager(self)
 
     # -- operações ------------------------------------------------------------
     def play(self, request: StreamRequest, *, multiview: bool = False, slot: int | None = None) -> int | None:
@@ -173,6 +174,10 @@ class PlayerController(QObject):
             self.chat_hub.close_chat(idx)
             self._open_chat(idx, req)
         self._sync_chat_visibility()
+        try:
+            self.youtube_like_overlay.invalidate()
+        except Exception:  # noqa: BLE001
+            pass
         self.page.refresh_top()
 
     # -- callbacks do multiview ---------------------------------------------------
@@ -298,6 +303,10 @@ class PlayerController(QObject):
         self._live_timer.stop()
         try:
             self.adblock_badges.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.youtube_like_overlay.shutdown()
         except Exception:  # noqa: BLE001
             pass
         try:
