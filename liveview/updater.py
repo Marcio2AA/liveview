@@ -1,0 +1,682 @@
+"""Atualização automática (live update) do LiveView a partir das releases do GitHub.
+
+Suporta todas as formas de distribuição do app:
+
+- **Windows** instalado (Inno Setup): baixa o instalador mais recente, executa em modo
+  silencioso depois que o processo atual fechar e abre a nova versão sozinho.
+- **Windows portátil** (`.zip`): baixa e extrai a nova pasta para um diretório temporário;
+  um script PowerShell aguarda o app fechar, troca a pasta e inicia o novo executável.
+- **macOS ARM64** (`.app` / `.dmg`): baixa o DMG, copia o novo `.app` para um diretório
+  temporário e um script troca o app depois que o processo atual sair, abrindo-o em seguida.
+- **Linux AppImage**: baixa o novo AppImage, substitui o arquivo em uso de forma atômica e
+  relança o novo AppImage.
+- **Linux Arch (pacote do sistema)**: baixa o `.pkg.tar.zst` e instala com `pkexec pacman -U`
+  (com fallback para `sudo -n`), depois relança o LiveView.
+- **Código-fonte / ambiente virtual / instalação Python**: baixa o código da tag no GitHub,
+  atualiza o pacote `liveview` instalado e relança com a nova versão.
+
+A verificação e o download são feitos em segundo plano pela interface; este módulo não
+depende do Qt para poder ser testado isoladamente.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import requests
+
+from . import __version__
+from . import config
+from . import platform_support as ps
+
+GITHUB_REPO = "Marcio2AA/liveview"
+GITHUB_API = f"https://api.github.com/repos/{GITHUB_REPO}"
+RELEASES_LATEST_URL = f"{GITHUB_API}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+
+ProgressFn = Callable[[int, str], None]
+
+
+class UpdateError(RuntimeError):
+    """Falha amigável durante a verificação, download ou instalação da atualização."""
+
+
+@dataclass
+class ReleaseInfo:
+    version: str
+    tag: str
+    title: str = ""
+    notes: str = ""
+    html_url: str = ""
+    assets: dict[str, str] = field(default_factory=dict)
+    published_at: str = ""
+
+    def asset_url(self, name: str) -> str:
+        return self.assets.get(name, "")
+
+
+@dataclass
+class PreparedUpdate:
+    """Atualização baixada/preparada; `launch()` inicia a troca/reinício."""
+
+    version: str
+    kind: str
+    launch: Callable[[], None]
+    artifact: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Versões e release do GitHub
+# ---------------------------------------------------------------------------
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    raw = (value or "").strip().lstrip("vV")
+    # ignora sufixos de pré-lançamento/metadados (ex.: 1.2.3-beta.1)
+    raw = re.split(r"[-+]", raw, maxsplit=1)[0]
+    parts: list[int] = []
+    for piece in raw.split("."):
+        m = re.match(r"\d+", piece)
+        if not m:
+            break
+        parts.append(int(m.group(0)))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def is_newer(latest: str, current: str = __version__) -> bool:
+    """True se a versão `latest` for mais nova que `current`."""
+    return _version_tuple(latest) > _version_tuple(current)
+
+
+def fetch_latest_release(timeout: float = 12.0) -> ReleaseInfo:
+    """Consulta a release mais recente publicada no GitHub."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"LiveView/{__version__}",
+    }
+    token = os.environ.get("LIVEVIEW_GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = requests.get(RELEASES_LATEST_URL, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise UpdateError(f"Não foi possível consultar o GitHub: {exc}") from exc
+    if resp.status_code == 404:
+        raise UpdateError("Nenhuma versão publicada encontrada no GitHub.")
+    if resp.status_code == 403:
+        raise UpdateError("O GitHub limitou as consultas de atualização. Tente novamente mais tarde.")
+    if resp.status_code >= 400:
+        raise UpdateError(f"O GitHub respondeu com erro HTTP {resp.status_code}.")
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise UpdateError("Resposta inválida do GitHub.") from exc
+    if not isinstance(data, dict):
+        raise UpdateError("Resposta inválida do GitHub.")
+    tag = str(data.get("tag_name") or "").strip()
+    version = str(data.get("name") or "").strip() or tag
+    # Prefere a versão numérica do nome ("LiveView 0.9.0") ou da tag ("v0.9.0")
+    m = re.search(r"(\d+(?:\.\d+)+)", version) or re.search(r"(\d+(?:\.\d+)+)", tag)
+    if m:
+        version = m.group(1)
+    elif tag:
+        version = tag.lstrip("vV")
+    if not tag and not version:
+        raise UpdateError("A release mais recente do GitHub não tem versão.")
+    assets: dict[str, str] = {}
+    for item in data.get("assets") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        url = str(item.get("browser_download_url") or "")
+        if name and url:
+            assets[name] = url
+    return ReleaseInfo(
+        version=version,
+        tag=tag or f"v{version}",
+        title=str(data.get("name") or ""),
+        notes=str(data.get("body") or ""),
+        html_url=str(data.get("html_url") or RELEASES_PAGE),
+        assets=assets,
+        published_at=str(data.get("published_at") or ""),
+    )
+
+
+def check_for_update(current: str = __version__, timeout: float = 12.0) -> ReleaseInfo | None:
+    """Retorna a release mais recente se houver versão nova; caso contrário None."""
+    release = fetch_latest_release(timeout=timeout)
+    if not is_newer(release.version, current):
+        return None
+    return release
+
+
+# ---------------------------------------------------------------------------
+# Detecção da forma de instalação e escolha do arquivo certo
+# ---------------------------------------------------------------------------
+
+def _app_bundle_path() -> Path | None:
+    exe = Path(sys.executable).resolve()
+    for parent in exe.parents:
+        if parent.suffix.lower() == ".app":
+            return parent
+    return None
+
+
+def detect_install_kind() -> str:
+    """Identifica como o LiveView está sendo executado."""
+    appimage = (os.environ.get("LIVEVIEW_APPIMAGE") or os.environ.get("APPIMAGE") or "").strip()
+    if appimage and Path(appimage).is_file():
+        return "appimage"
+    if ps.IS_WINDOWS:
+        if ps.is_frozen():
+            exe_dir = Path(sys.executable).resolve().parent
+            if (exe_dir / "unins000.exe").is_file() or (exe_dir / "unins001.exe").is_file():
+                return "windows-installed"
+            return "windows-portable"
+        return "source"
+    if ps.IS_MACOS:
+        if ps.is_frozen() and _app_bundle_path() is not None:
+            return "macos-app"
+        return "source"
+    # Linux sem AppImage
+    try:
+        pkg_dir = Path(__file__).resolve().parent
+        if str(pkg_dir).startswith("/usr/"):
+            return "arch-package"
+    except OSError:
+        pass
+    return "source"
+
+
+def select_asset(release: ReleaseInfo, kind: str) -> tuple[str, str]:
+    """Retorna (nome_do_arquivo, url) adequado ao tipo de instalação."""
+    if kind == "source":
+        tag = release.tag or f"v{release.version}"
+        name = f"liveview-{release.version}-source.tar.gz"
+        url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/{tag}.tar.gz"
+        return name, url
+
+    def pick(pattern: str) -> tuple[str, str]:
+        rx = re.compile(pattern)
+        # prefere a versão exata; se não houver, aceita qualquer asset que combine
+        matches = [(name, url) for name, url in release.assets.items() if rx.search(name)]
+        if not matches:
+            raise UpdateError(
+                f"A versão {release.version} não publicou o pacote necessário para esta instalação ({pattern})."
+            )
+        ver = release.version.replace(".", r"\.")
+        matches.sort(key=lambda item: (0 if re.search(ver, item[0]) else 1, item[0]))
+        return matches[0]
+
+    if kind == "appimage":
+        return pick(r"^LiveView-.*-x86_64\.AppImage$")
+    if kind == "windows-installed":
+        return pick(r"^LiveView-Setup-.*-x64\.exe$")
+    if kind == "windows-portable":
+        return pick(r"^LiveView-.*-windows-x64-portable\.zip$")
+    if kind == "macos-app":
+        return pick(r"^LiveView-.*-macos-arm64\.dmg$")
+    if kind == "arch-package":
+        return pick(r"^liveview-.*-any\.pkg\.tar\.zst$")
+    raise UpdateError(f"Tipo de instalação desconhecido: {kind}")
+
+
+# ---------------------------------------------------------------------------
+# Download com progresso e verificação SHA-256
+# ---------------------------------------------------------------------------
+
+def _emit(progress: ProgressFn | None, pct: int, message: str) -> None:
+    if progress is None:
+        return
+    try:
+        progress(max(0, min(100, int(pct))), str(message))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _expected_sha256(release: ReleaseInfo, asset_name: str) -> str:
+    """Lê SHA256SUMS.txt da release (se existir) e retorna o hash do arquivo."""
+    url = release.assets.get("SHA256SUMS.txt", "")
+    if not url:
+        return ""
+    try:
+        resp = requests.get(url, timeout=12, headers={"User-Agent": f"LiveView/{__version__}"})
+        if resp.status_code != 200:
+            return ""
+        for line in resp.text.splitlines():
+            bits = line.split()
+            if len(bits) >= 2 and bits[-1].lstrip("*") == asset_name:
+                digest = bits[0].strip().lower()
+                if re.fullmatch(r"[0-9a-f]{64}", digest):
+                    return digest
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 256)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_file(url: str, dest: Path, *, progress: ProgressFn | None = None,
+                  expected_sha256: str = "", start_pct: int = 0, end_pct: int = 78,
+                  label: str = "Baixando atualização") -> Path:
+    """Baixa `url` para `dest` mostrando o progresso e opcionalmente confere o SHA-256."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with requests.get(url, stream=True, timeout=(15, 120),
+                          headers={"User-Agent": f"LiveView/{__version__}"}) as resp:
+            if resp.status_code >= 400:
+                raise UpdateError(f"Falha ao baixar a atualização (HTTP {resp.status_code}).")
+            total = 0
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            done = 0
+            last_pct = -1
+            with tmp.open("wb") as fh:
+                for chunk in resp.iter_content(chunk_size=1024 * 128):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if total > 0:
+                        frac = min(1.0, done / total)
+                        pct = int(start_pct + frac * (end_pct - start_pct))
+                        if pct != last_pct:
+                            last_pct = pct
+                            _emit(progress, pct, f"{label}… {int(frac * 100)}%")
+                    else:
+                        mb = done / (1024 * 1024)
+                        _emit(progress, start_pct, f"{label}… {mb:.1f} MB")
+        if expected_sha256:
+            _emit(progress, end_pct, "Verificando integridade do arquivo…")
+            got = _sha256_file(tmp)
+            if got.lower() != expected_sha256.lower():
+                raise UpdateError("O arquivo baixado está corrompido (SHA-256 não confere). Tente novamente.")
+        tmp.replace(dest)
+        return dest
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Instalação por plataforma
+# ---------------------------------------------------------------------------
+
+def _detached_kwargs() -> dict:
+    if ps.IS_WINDOWS:
+        flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
+        return {"creationflags": flags, "close_fds": True}
+    return {"start_new_session": True, "close_fds": True}
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _sh_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def _relaunch_current_command() -> list[str]:
+    """Comando para abrir o próprio LiveView de novo (usado após atualizar)."""
+    args = list(sys.argv[1:])
+    if ps.is_frozen():
+        return [sys.executable, *args]
+    appimage = (os.environ.get("LIVEVIEW_APPIMAGE") or os.environ.get("APPIMAGE") or "").strip()
+    if appimage and Path(appimage).is_file():
+        return [appimage, *args]
+    return [sys.executable, "-m", "liveview", *args]
+
+
+def _spawn_now(command: list[str]) -> None:
+    try:
+        subprocess.Popen(command, **_detached_kwargs())
+    except OSError as exc:
+        raise UpdateError(f"Não foi possível iniciar a nova versão: {exc}") from exc
+
+
+def _current_pid() -> int:
+    return int(os.getpid())
+
+
+def _prepare_windows_installed(release: ReleaseInfo, url: str, name: str,
+                               progress: ProgressFn | None, work: Path) -> PreparedUpdate:
+    setup = work / name
+    sha = _expected_sha256(release, name)
+    download_file(url, setup, progress=progress, expected_sha256=sha, label="Baixando instalador")
+    exe = Path(sys.executable).resolve()
+    pid = _current_pid()
+    script = work / "liveview-update.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"try {{ Wait-Process -Id {pid} -Timeout 90 }} catch {{}}\n"
+        "Start-Sleep -Milliseconds 400\n"
+        f"Start-Process -FilePath {_ps_quote(str(setup))} "
+        "-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-' -Wait\n"
+        f"Start-Process -FilePath {_ps_quote(str(exe))}\n"
+        f"Remove-Item -LiteralPath {_ps_quote(str(work))} -Recurse -Force\n",
+        encoding="utf-8",
+    )
+
+    def launch() -> None:
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-File", str(script)],
+            **_detached_kwargs(),
+        )
+
+    _emit(progress, 100, "Atualização pronta. Reiniciando…")
+    return PreparedUpdate(release.version, "windows-installed", launch, str(setup))
+
+
+def _prepare_windows_portable(release: ReleaseInfo, url: str, name: str,
+                              progress: ProgressFn | None, work: Path) -> PreparedUpdate:
+    archive = work / name
+    sha = _expected_sha256(release, name)
+    download_file(url, archive, progress=progress, expected_sha256=sha,
+                  end_pct=72, label="Baixando atualização")
+    _emit(progress, 76, "Extraindo atualização…")
+    staging_root = work / "staging"
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.infolist():
+                # proteção contra caminhos maliciosos (zip slip)
+                target = (staging_root / member.filename).resolve()
+                if not str(target).startswith(str(staging_root.resolve()) + os.sep) and target != staging_root.resolve():
+                    raise UpdateError("Arquivo de atualização inválido.")
+            zf.extractall(staging_root)
+    except zipfile.BadZipFile as exc:
+        raise UpdateError("O pacote de atualização baixado está inválido.") from exc
+    new_dir = None
+    for candidate in (staging_root / "LiveView", staging_root):
+        if (candidate / "LiveView.exe").is_file():
+            new_dir = candidate
+            break
+    if new_dir is None:
+        for exe in staging_root.rglob("LiveView.exe"):
+            new_dir = exe.parent
+            break
+    if new_dir is None:
+        raise UpdateError("O pacote portátil não contém LiveView.exe.")
+    old_dir = Path(sys.executable).resolve().parent
+    pid = _current_pid()
+    script = work / "liveview-update.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"try {{ Wait-Process -Id {pid} -Timeout 90 }} catch {{}}\n"
+        "Start-Sleep -Milliseconds 600\n"
+        f"$old = {_ps_quote(str(old_dir))}\n"
+        f"$new = {_ps_quote(str(new_dir))}\n"
+        "for ($i = 0; $i -lt 30; $i++) {\n"
+        "  if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }\n"
+        "  if (-not (Test-Path -LiteralPath $old)) { break }\n"
+        "  Start-Sleep -Milliseconds 400\n"
+        "}\n"
+        "Move-Item -LiteralPath $new -Destination $old -Force\n"
+        "Start-Process -FilePath (Join-Path $old 'LiveView.exe')\n"
+        f"Remove-Item -LiteralPath {_ps_quote(str(work))} -Recurse -Force\n",
+        encoding="utf-8",
+    )
+
+    def launch() -> None:
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-File", str(script)],
+            **_detached_kwargs(),
+        )
+
+    _emit(progress, 100, "Atualização pronta. Reiniciando…")
+    return PreparedUpdate(release.version, "windows-portable", launch, str(archive))
+
+
+def _prepare_macos(release: ReleaseInfo, url: str, name: str,
+                   progress: ProgressFn | None, work: Path) -> PreparedUpdate:
+    dmg = work / name
+    sha = _expected_sha256(release, name)
+    download_file(url, dmg, progress=progress, expected_sha256=sha, end_pct=74, label="Baixando atualização")
+    _emit(progress, 78, "Preparando nova versão…")
+    mount = work / "mnt"
+    mount.mkdir(parents=True, exist_ok=True)
+    attached = False
+    try:
+        res = subprocess.run(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mount), str(dmg)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if res.returncode != 0:
+            raise UpdateError(f"Não foi possível abrir o DMG: {(res.stderr or res.stdout).strip()}")
+        attached = True
+        apps = list(mount.glob("*.app"))
+        if not apps:
+            raise UpdateError("O DMG da atualização não contém o LiveView.app.")
+        staging = work / "LiveView.app"
+        res = subprocess.run(["ditto", str(apps[0]), str(staging)],
+                             capture_output=True, text=True, timeout=180)
+        if res.returncode != 0:
+            raise UpdateError(f"Não foi possível copiar o novo app: {(res.stderr or res.stdout).strip()}")
+    finally:
+        if attached:
+            subprocess.run(["hdiutil", "detach", str(mount), "-quiet"], capture_output=True, timeout=60)
+    target = _app_bundle_path()
+    if target is None:
+        raise UpdateError("Não foi possível localizar o LiveView.app em execução.")
+    if not os.access(target.parent, os.W_OK):
+        raise UpdateError(
+            f"Sem permissão para atualizar {target}. Mova o LiveView.app para Aplicativos/uma pasta sua "
+            "ou baixe o DMG manualmente no GitHub."
+        )
+    pid = _current_pid()
+    script = work / "liveview-update.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
+        "sleep 0.4\n"
+        f"rm -rf {_sh_quote(str(target))}\n"
+        f"ditto {_sh_quote(str(staging))} {_sh_quote(str(target))} || true\n"
+        f"xattr -dr com.apple.quarantine {_sh_quote(str(target))} >/dev/null 2>&1 || true\n"
+        f"open {_sh_quote(str(target))}\n"
+        f"rm -rf {_sh_quote(str(work))}\n",
+        encoding="utf-8",
+    )
+    try:
+        script.chmod(0o755)
+    except OSError:
+        pass
+
+    def launch() -> None:
+        subprocess.Popen(["/bin/sh", str(script)], **_detached_kwargs())
+
+    _emit(progress, 100, "Atualização pronta. Reiniciando…")
+    return PreparedUpdate(release.version, "macos-app", launch, str(dmg))
+
+
+def _prepare_appimage(release: ReleaseInfo, url: str, name: str,
+                      progress: ProgressFn | None, _work: Path) -> PreparedUpdate:
+    target = Path((os.environ.get("LIVEVIEW_APPIMAGE") or os.environ.get("APPIMAGE") or "").strip())
+    if not target.is_file():
+        raise UpdateError("Não foi possível localizar o arquivo AppImage em execução.")
+    sha = _expected_sha256(release, name)
+    tmp = target.with_name(f".{target.name}.update.part")
+    try:
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        download_file(url, tmp, progress=progress, expected_sha256=sha, end_pct=94, label="Baixando atualização")
+    except PermissionError as exc:
+        raise UpdateError("Sem permissão para gravar ao lado do AppImage. Mova-o para uma pasta sua e tente novamente.") from exc
+    try:
+        tmp.chmod(0o755)
+    except OSError:
+        pass
+
+    def launch() -> None:
+        os.replace(tmp, target)
+        _spawn_now([str(target), *sys.argv[1:]])
+
+    shutil.rmtree(_work, ignore_errors=True)
+    _emit(progress, 100, "Atualização pronta. Reiniciando…")
+    return PreparedUpdate(release.version, "appimage", launch, str(target))
+
+
+def _prepare_arch(release: ReleaseInfo, url: str, name: str,
+                  progress: ProgressFn | None, work: Path) -> PreparedUpdate:
+    pkg = work / name
+    sha = _expected_sha256(release, name)
+    download_file(url, pkg, progress=progress, expected_sha256=sha, end_pct=90, label="Baixando atualização")
+    _emit(progress, 93, "Instalando pacote (autorização necessária)…")
+    pkexec = shutil.which("pkexec")
+    if pkexec:
+        cmd = [pkexec, "pacman", "-U", "--noconfirm", str(pkg)]
+    else:
+        sudo = shutil.which("sudo")
+        if not sudo:
+            raise UpdateError(f"Baixe e instale manualmente com: sudo pacman -U {pkg}")
+        cmd = [sudo, "-n", "pacman", "-U", "--noconfirm", str(pkg)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except Exception as exc:  # noqa: BLE001
+        raise UpdateError(f"Falha ao instalar o pacote: {exc}") from exc
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        if "not authorized" in detail.lower() or "dismissed" in detail.lower():
+            raise UpdateError("Autorização cancelada. A atualização não foi instalada.")
+        raise UpdateError(f"Falha ao instalar o pacote ({detail or 'código ' + str(res.returncode)}).")
+    _emit(progress, 100, "Atualização instalada. Reiniciando…")
+    launcher = Path("/usr/bin/liveview")
+    if launcher.is_file() and os.access(launcher, os.X_OK):
+        command = [str(launcher), *sys.argv[1:]]
+    else:
+        command = [sys.executable, "-m", "liveview", *sys.argv[1:]]
+    shutil.rmtree(work, ignore_errors=True)
+    return PreparedUpdate(release.version, "arch-package", lambda: _spawn_now(command), str(pkg))
+
+
+def _prepare_source(release: ReleaseInfo, url: str, _name: str,
+                    progress: ProgressFn | None, work: Path) -> PreparedUpdate:
+    archive = work / f"source-{release.version}.tar.gz"
+    download_file(url, archive, progress=progress, end_pct=82, label="Baixando código da nova versão")
+    _emit(progress, 86, "Atualizando arquivos do LiveView…")
+    pkg_dir = Path(__file__).resolve().parent
+    try:
+        if not os.access(pkg_dir, os.W_OK):
+            raise UpdateError(
+                f"Sem permissão para atualizar {pkg_dir}. Instale como pacote do sistema (Arch) "
+                "ou use o AppImage para receber atualizações automáticas."
+            )
+        extract = work / "src"
+        extract.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive, "r:gz") as tf:
+            for member in tf.getmembers():
+                target = (extract / member.name).resolve()
+                if not str(target).startswith(str(extract.resolve()) + os.sep) and target != extract.resolve():
+                    raise UpdateError("Arquivo de atualização inválido.")
+            tf.extractall(extract)
+        candidates = list(extract.glob("*/liveview/__init__.py"))
+        if not candidates:
+            raise UpdateError("O código baixado não contém o pacote liveview.")
+        new_pkg = candidates[0].parent
+        init_text = (new_pkg / "__init__.py").read_text(encoding="utf-8", errors="replace")
+        if f'__version__ = "{release.version}"' not in init_text and f"__version__ = '{release.version}'" not in init_text:
+            m = re.search(r'__version__\s*=\s*["\']([^"\']+)', init_text)
+            found = m.group(1) if m else "?"
+            if not is_newer(found, __version__) and found != release.version:
+                raise UpdateError("A versão baixada do GitHub não corresponde à release anunciada.")
+        backup = work / "backup-liveview"
+        shutil.copytree(pkg_dir, backup, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        try:
+            shutil.copytree(
+                new_pkg, pkg_dir, dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            for pycache in pkg_dir.rglob("__pycache__"):
+                shutil.rmtree(pycache, ignore_errors=True)
+        except Exception:
+            # restaura o backup em caso de falha no meio da cópia
+            try:
+                shutil.copytree(backup, pkg_dir, dirs_exist_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+    except PermissionError as exc:
+        raise UpdateError("Sem permissão para atualizar os arquivos do LiveView.") from exc
+    shutil.rmtree(work, ignore_errors=True)
+    _emit(progress, 100, "Atualização pronta. Reiniciando…")
+    return PreparedUpdate(
+        release.version, "source",
+        lambda: _spawn_now([sys.executable, "-m", "liveview", *sys.argv[1:]]),
+        str(pkg_dir),
+    )
+
+
+def prepare_update(release: ReleaseInfo, *, progress: ProgressFn | None = None,
+                   kind: str | None = None) -> PreparedUpdate:
+    """Baixa e prepara a atualização para a release informada."""
+    kind = kind or detect_install_kind()
+    name, url = select_asset(release, kind)
+    _emit(progress, 0, f"Baixando LiveView {release.version}…")
+    work = Path(tempfile.mkdtemp(prefix="liveview-update-"))
+    try:
+        if kind == "windows-installed":
+            return _prepare_windows_installed(release, url, name, progress, work)
+        if kind == "windows-portable":
+            return _prepare_windows_portable(release, url, name, progress, work)
+        if kind == "macos-app":
+            return _prepare_macos(release, url, name, progress, work)
+        if kind == "appimage":
+            return _prepare_appimage(release, url, name, progress, work)
+        if kind == "arch-package":
+            return _prepare_arch(release, url, name, progress, work)
+        if kind == "source":
+            return _prepare_source(release, url, name, progress, work)
+        raise UpdateError(f"Tipo de instalação não suportado: {kind}")
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        # remove download parcial do AppImage, se existir
+        if kind == "appimage":
+            try:
+                target = Path((os.environ.get("LIVEVIEW_APPIMAGE") or os.environ.get("APPIMAGE") or "").strip())
+                target.with_name(f".{target.name}.update.part.part").unlink()
+            except OSError:
+                pass
+            try:
+                target.with_name(f".{target.name}.update.part").unlink()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+
+
+def update_cache_dir() -> Path:
+    path = config.cache_dir() / "updates"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return path

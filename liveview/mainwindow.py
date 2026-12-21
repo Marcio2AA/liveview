@@ -12,8 +12,8 @@ from __future__ import annotations
 import re
 import time
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
 
 from . import __version__, config
 from .auth import LoginDialog
+from .updatebanner import UpdateBanner
+from .updater import PreparedUpdate, ReleaseInfo, check_for_update, prepare_update
 from .icons import icon
 from .images import ImageLoader
 from .playerpage import PlayerController
@@ -41,13 +43,18 @@ from .workers import run_async
 FOLLOWED_TTL = 60.0  # s
 
 
+class _UpdateSignals(QObject):
+    progress = Signal(int, str)
+    ready = Signal(object)
+    failed = Signal(str)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, *, startup_channel: str = "") -> None:
         super().__init__()
         self.loader = ImageLoader(self)
         self.setWindowTitle(f"LiveView {__version__}")
-        self.setMinimumSize(1080, 660)
-        self.resize(1480, 900)
+        self.setMinimumSize(640, 440)
         self.setStyleSheet(build_qss())
 
         self.adapters: dict = {}
@@ -58,6 +65,7 @@ class MainWindow(QMainWindow):
         self._sidebar_visible = True
         self._cinema = False
         self._window_state_before_cinema = None
+        self._was_maximized_before_cinema = False
         self._geometry_before_cinema = None
         self._followed: dict[str, dict] = {}
         self._followed_gen: dict[str, int] = {}
@@ -65,11 +73,24 @@ class MainWindow(QMainWindow):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._hide_toast)
         self._stats_popup = None
+        self._shutdown_done = False
+        self.update_banner: UpdateBanner | None = None
+        self._latest_release: ReleaseInfo | None = None
+        self._update_checking = False
+        self._update_preparing = False
+        self._update_dismissed_version = ""
+        self._pending_update: PreparedUpdate | None = None
+        self._update_signals = _UpdateSignals(self)
+        self._update_signals.progress.connect(self._on_update_progress)
+        self._update_signals.ready.connect(self._on_update_ready)
+        self._update_signals.failed.connect(self._on_update_failed)
 
         self._build_adapters()
         self.player = PlayerController(self.adapters, self.loader, self)
         self._build_ui()
+        self._build_update_banner()
         self._connect_player()
+        self._apply_screen_constraints()
         self._restore_geometry()
         self._restore_sidebar_pref()
         self._restore_platform()
@@ -78,6 +99,8 @@ class MainWindow(QMainWindow):
         start = (startup_channel or "").strip()
         if start:
             QTimer.singleShot(350, lambda: self.open_deep_link(start))
+        # verifica novas versões no GitHub em segundo plano (sem travar a abertura)
+        QTimer.singleShot(1800, lambda: self._check_updates(interactive=False))
 
     # ------------------------------------------------------------------ setup
     def _build_adapters(self) -> None:
@@ -178,7 +201,7 @@ class MainWindow(QMainWindow):
         p.loginRequested.connect(lambda pid: self.open_login(pid))
         p.authInvalid.connect(self._on_auth_invalid)
         p.toastRequested.connect(self.show_toast)
-        p.fullscreenRequested.connect(lambda _on=True: self._set_cinema(True))
+        p.fullscreenRequested.connect(self._set_cinema)
         p.sidebarToggleRequested.connect(self._toggle_sidebar)
         p.statsRequested.connect(self._toggle_stats_popup)
         p.selectionChanged.connect(lambda _r: self._stats_popup_refresh_selection())
@@ -190,27 +213,68 @@ class MainWindow(QMainWindow):
         self.sidebar.setVisible(self._sidebar_visible)
         self.player.set_sidebar_visible(self._sidebar_visible)
 
+    def _available_geometry(self):
+        """Geometria útil da tela atual (descontando barra de tarefas/painéis)."""
+        try:
+            screen = QGuiApplication.screenAt(self.frameGeometry().center())
+            if screen is None:
+                screen = QGuiApplication.primaryScreen()
+            return screen.availableGeometry() if screen is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _apply_screen_constraints(self) -> None:
+        """Garante que a janela (inclusive maximizada) nunca ultrapasse a tela.
+
+        No Windows, um tamanho mínimo maior que a área útil (comum em telas com
+        escala de 150-200%) faz a janela maximizada extrapolar a moldura e ficar
+        impossível de mover/restaurar. Aqui o mínimo é limitado à tela e o tamanho
+        inicial é reduzido para caber com folga para a moldura.
+        """
+        avail = self._available_geometry()
+        if avail is None:
+            self.resize(1480, 900)
+            return
+        max_w = max(480, avail.width() - 16)
+        max_h = max(360, avail.height() - 56)
+        min_w = max(480, min(900, avail.width() - 40))
+        min_h = max(360, min(560, avail.height() - 80))
+        self.setMinimumSize(min(min_w, max_w), min(min_h, max_h))
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
+        w = max(self.minimumWidth(), min(1480, avail.width() - 48))
+        h = max(self.minimumHeight(), min(900, avail.height() - 96))
+        self.resize(w, h)
+
     def _restore_geometry(self) -> None:
         g = config.load_settings().get("geometry")
         if isinstance(g, list) and len(g) == 4 and all(isinstance(v, int) for v in g):
             x, y, w, h = g
-            if w >= 900 and h >= 600:
+            avail = self._available_geometry()
+            if avail is not None:
+                max_w = max(self.minimumWidth(), avail.width() - 16)
+                max_h = max(self.minimumHeight(), avail.height() - 56)
+                w = max(self.minimumWidth(), min(w, max_w))
+                h = max(self.minimumHeight(), min(h, max_h))
+                x = max(avail.x(), min(x, avail.x() + max(0, avail.width() - w)))
+                y = max(avail.y(), min(y, avail.y() + max(0, avail.height() - h - 8)))
+            if w >= 400 and h >= 300:
                 self.setGeometry(x, y, w, h)
                 self._ensure_on_screen()
 
     def _ensure_on_screen(self) -> None:
         try:
-            from PySide6.QtGui import QGuiApplication
-
-            center = self.frameGeometry().center()
-            for screen in QGuiApplication.screens():
-                if screen.availableGeometry().contains(center):
-                    return
-            screen = QGuiApplication.primaryScreen()
-            if screen is not None:
-                avail = screen.availableGeometry()
-                self.move(avail.x() + max(0, (avail.width() - self.width()) // 2),
-                          avail.y() + max(0, (avail.height() - self.height()) // 2))
+            avail = self._available_geometry()
+            if avail is None:
+                return
+            max_w = max(self.minimumWidth(), avail.width() - 16)
+            max_h = max(self.minimumHeight(), avail.height() - 56)
+            w = min(max(self.minimumWidth(), self.width()), max_w)
+            h = min(max(self.minimumHeight(), self.height()), max_h)
+            x = max(avail.x(), min(self.x(), avail.x() + max(0, avail.width() - w)))
+            y = max(avail.y(), min(self.y(), avail.y() + max(0, avail.height() - h - 8)))
+            if (x, y, w, h) != (self.x(), self.y(), self.width(), self.height()):
+                self.setGeometry(x, y, w, h)
         except Exception:  # noqa: BLE001
             pass
 
@@ -694,11 +758,14 @@ class MainWindow(QMainWindow):
 
     def _set_cinema(self, on: bool) -> None:
         if on:
-            if self.player.is_empty():
+            if self._cinema or self.player.is_empty():
                 return
             self._cinema = True
             self._window_state_before_cinema = self.windowState()
-            self._geometry_before_cinema = self.geometry()
+            self._was_maximized_before_cinema = bool(self.windowState() & Qt.WindowMaximized)
+            self._geometry_before_cinema = (
+                self.normalGeometry() if self._was_maximized_before_cinema else self.geometry()
+            )
             self.sidebar.setVisible(False)
             self.player.set_sidebar_visible(False)
             self._show_player()
@@ -708,14 +775,137 @@ class MainWindow(QMainWindow):
             if not self._cinema:
                 return
             self._cinema = False
+            was_maximized = self._was_maximized_before_cinema
+            geom = self._geometry_before_cinema
             self.showNormal()
-            if self._window_state_before_cinema is not None and (self._window_state_before_cinema & Qt.WindowMaximized):
+            if was_maximized:
                 self.showMaximized()
-            elif self._geometry_before_cinema is not None:
-                self.setGeometry(self._geometry_before_cinema)
+            elif geom is not None and geom.isValid():
+                self.setGeometry(geom)
             self.player.set_fullscreen(False)
             self.sidebar.setVisible(self._sidebar_visible)
             self.player.set_sidebar_visible(self._sidebar_visible)
+
+    # ---------------------------------------------------------------- atualizações (live update)
+    def _build_update_banner(self) -> None:
+        self.update_banner = UpdateBanner(self)
+        self.update_banner.updateRequested.connect(self._start_update)
+        self.update_banner.dismissed.connect(self._dismiss_update)
+        self._position_update_banner()
+
+    def _position_update_banner(self) -> None:
+        banner = self.update_banner
+        if banner is None:
+            return
+        banner.move(12, 12)
+
+    def _dismiss_update(self) -> None:
+        if self.update_banner is not None:
+            if self._latest_release is not None:
+                self._update_dismissed_version = self._latest_release.version
+            self.update_banner.hide()
+
+    def _check_updates(self, *, interactive: bool = False) -> None:
+        if self._update_checking or self._update_preparing:
+            return
+        self._update_checking = True
+        if interactive:
+            self.show_toast("Buscando atualizações…", 2500)
+
+        def done(release) -> None:
+            self._update_checking = False
+            if release is None or not isinstance(release, ReleaseInfo):
+                self._latest_release = None
+                if interactive:
+                    self.show_toast(
+                        f"O LiveView está na última versão! (v{__version__})", 4200,
+                    )
+                return
+            self._latest_release = release
+            banner = self.update_banner
+            if banner is not None and release.version != self._update_dismissed_version:
+                banner.reset_tooltip()
+                banner.show_version(release.version)
+                self._position_update_banner()
+            if interactive:
+                self.show_toast(f"Nova versão disponível: v{release.version}", 4200)
+
+        def fail(message: str, _tb: str) -> None:
+            self._update_checking = False
+            if interactive:
+                self.show_toast(f"Não foi possível verificar atualizações: {message}", 5200)
+
+        run_async(lambda: check_for_update(__version__), on_done=done, on_error=fail)
+
+    def _start_update(self) -> None:
+        if self._update_preparing:
+            return
+        release = self._latest_release
+        if release is None:
+            self._check_updates(interactive=True)
+            return
+        self._update_preparing = True
+        banner = self.update_banner
+        if banner is not None:
+            banner.reset_tooltip()
+            banner.set_progress(0, "Preparando atualização…")
+
+        def progress(pct: int, message: str) -> None:
+            try:
+                self._update_signals.progress.emit(int(pct), str(message))
+            except RuntimeError:
+                pass
+
+        def done(plan) -> None:
+            self._update_preparing = False
+            self._update_signals.ready.emit(plan)
+
+        def fail(message: str, _tb: str) -> None:
+            self._update_preparing = False
+            self._update_signals.failed.emit(message)
+
+        run_async(lambda: prepare_update(release, progress=progress), on_done=done, on_error=fail)
+
+    def _on_update_progress(self, pct: int, message: str) -> None:
+        banner = self.update_banner
+        if banner is not None and banner.isVisible():
+            banner.set_progress(pct, message)
+            self._position_update_banner()
+
+    def _on_update_failed(self, message: str) -> None:
+        banner = self.update_banner
+        if banner is not None:
+            banner.set_error(message)
+            self._position_update_banner()
+        self.show_toast(f"Falha ao atualizar: {message}", 6500)
+
+    def _on_update_ready(self, plan) -> None:
+        if not isinstance(plan, PreparedUpdate):
+            self._on_update_failed("Falha inesperada ao preparar a atualização.")
+            return
+        self._pending_update = plan
+        banner = self.update_banner
+        if banner is not None:
+            banner.set_busy(f"Atualizando para v{plan.version}…")
+        self.show_toast(
+            "Atualização baixada. O LiveView vai reiniciar na nova versão…", 5000,
+        )
+        QTimer.singleShot(450, self._launch_updated_version)
+
+    def _launch_updated_version(self) -> None:
+        plan = self._pending_update
+        self._pending_update = None
+        if plan is None:
+            return
+        try:
+            plan.launch()
+        except Exception as exc:  # noqa: BLE001
+            self._on_update_failed(str(exc))
+            return
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # ---------------------------------------------------------------- conta / login
     def _show_account_menu(self, pos: QPoint) -> None:
@@ -752,6 +942,9 @@ class MainWindow(QMainWindow):
         act_side = QAction("Ocultar barra lateral (Ctrl+B)", menu)
         act_side.triggered.connect(self._toggle_sidebar)
         menu.addAction(act_side)
+        act_update = QAction("Buscar atualização", menu)
+        act_update.triggered.connect(lambda _c=False: self._check_updates(interactive=True))
+        menu.addAction(act_update)
         menu.exec(pos)
 
     def open_login(self, platform: str | None = None, *_args, notice: str = "") -> None:
@@ -938,9 +1131,39 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if self.toast.isVisible():
             self._position_toast()
+        self._position_update_banner()
+        self._schedule_video_sync()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._schedule_video_sync()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self._apply_screen_constraints()
+            self._schedule_video_sync()
+
+    def _schedule_video_sync(self) -> None:
+        try:
+            mv = self.player.mv
+        except Exception:  # noqa: BLE001
+            return
+        for delay in (0, 60, 180, 420):
+            QTimer.singleShot(delay, lambda m=mv: self._sync_video_surfaces(m))
+
+    @staticmethod
+    def _sync_video_surfaces(mv) -> None:
+        try:
+            mv.sync_native_video()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- encerramento
     def shutdown(self) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         popup = self._stats_popup
         if popup is not None:
             try:
@@ -967,7 +1190,12 @@ class MainWindow(QMainWindow):
         try:
             if self._cinema:
                 self._set_cinema(False)
-            g = self.geometry()
+            if self.isMinimized() or self.isMaximized() or self.isFullScreen():
+                g = self.normalGeometry()
+            else:
+                g = self.geometry()
+            if not g.isValid() or g.width() < 400 or g.height() < 300:
+                g = self.geometry()
             settings = config.load_settings()
             settings["geometry"] = [int(g.x()), int(g.y()), int(g.width()), int(g.height())]
             settings["last_platform"] = self._platform

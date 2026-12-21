@@ -241,9 +241,13 @@ class X11VideoSurface(_ClickMixin, QFrame):
         self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._init_clicks()
+        # Mantém o timer sempre ativo: mesmo quando o gerenciador de janelas
+        # minimiza/maximiza sem entregar showEvent ao widget filho, o timer
+        # reposiciona a janela nativa do mpv alguns instantes depois.
         self._x_timer = QTimer(self)
-        self._x_timer.setInterval(250)
+        self._x_timer.setInterval(150)
         self._x_timer.timeout.connect(self.sync_native_children)
+        self._x_timer.start()
 
     def set_player(self, player) -> None:
         self._player = player
@@ -264,28 +268,40 @@ class X11VideoSurface(_ClickMixin, QFrame):
         base = win.mapToGlobal(QPoint(0, 0))
         return base.x() + dx, base.y() + dy
 
+    def _schedule_sync(self) -> None:
+        for delay in (0, 80, 220, 500):
+            QTimer.singleShot(delay, self.sync_native_children)
+
     def sync_native_children(self) -> None:
         try:
-            if self.isVisible():
-                wid = int(self.winId())
-                gx, gy = self._global_origin()
-                # o Qt às vezes não move a janela nativa quando só o pai alienígena se move
-                _x11_move_window_global(wid, gx, gy, self.width(), self.height())
-                _x11_sync_mpv_children(wid, self.width(), self.height())
+            if not self.isVisible():
+                return
+            win = self.window()
+            if win is not None and win.isMinimized():
+                return
+            wid = int(self.winId())
+            gx, gy = self._global_origin()
+            # o Qt às vezes não move a janela nativa quando só o pai alienígena se move
+            _x11_move_window_global(wid, gx, gy, self.width(), self.height())
+            _x11_sync_mpv_children(wid, self.width(), self.height())
         except Exception:  # noqa: BLE001
             pass
 
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._schedule_sync()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self.sync_native_children()
+        self._schedule_sync()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._x_timer.start()
-        QTimer.singleShot(80, self.sync_native_children)
+        self._schedule_sync()
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        self._x_timer.stop()
+        # não para o timer: ao restaurar de minimizado alguns WMs não reenviam showEvent
         super().hideEvent(event)
 
 

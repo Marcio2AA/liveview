@@ -395,6 +395,22 @@ chmod +x dist/LiveView-0.8.0-x86_64.AppImage
 - Reconstruir em um Mac Apple Silicon: `packaging/macos/build.sh` (Instala `mpv` e `dylibbundler`
   via Homebrew, gera o `.app`, re-assina e cria o `.dmg`; roda o autoteste libmpv antes do DMG).
 
+### Atualizações automáticas (live update)
+
+O LiveView consulta as releases do GitHub (`Marcio2AA/liveview`) em segundo plano e, quando há
+uma versão mais nova, mostra um aviso no **canto superior esquerdo** com o botão **Atualizar**.
+O menu de contas (avatar) também tem a opção **Buscar atualização**; quando já está atualizado,
+o app informa que o LiveView está na última versão. Ao atualizar, o pacote é baixado conforme a
+forma de instalação, instalado/substituído e a **nova versão é aberta automaticamente**:
+
+- **Windows instalado:** baixa o `LiveView-Setup-…-x64.exe` e executa em modo silencioso após
+  fechar o app; **Windows portátil:** baixa o `.zip` e troca a pasta portátil.
+- **macOS ARM64:** baixa o `.dmg`, copia o novo `LiveView.app` e reabre o app.
+- **Linux AppImage:** baixa o novo AppImage, substitui o arquivo atual e relança.
+- **Linux Arch (pacote do sistema):** baixa o `.pkg.tar.zst` e instala com `pkexec pacman -U`
+  (ou `sudo -n`), depois relança.
+- **Código-fonte / venv:** baixa o código da tag no GitHub, atualiza o pacote `liveview` e relança.
+
 ### GitHub Actions
 
 - `CI`: em push para `main`, pull requests e manual — roda compilação, testes unitários e o

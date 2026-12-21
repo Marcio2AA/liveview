@@ -905,6 +905,17 @@ class MultiViewWidget(QWidget):
             "Ocultar a barra de canais (Ctrl+B)" if visible else "Mostrar a barra de canais (Ctrl+B)"
         )
 
+    def sync_native_video(self) -> None:
+        """Recalcula o layout e reposiciona as janelas nativas do mpv (X11) na tela."""
+        self.video_area.relayout()
+        for s in self.slots:
+            if s.occupied:
+                try:
+                    s.sync_layout()
+                    s.video_frame.sync_native_children()
+                except Exception:  # noqa: BLE001
+                    pass
+
     def shutdown(self) -> None:
         for s in self.slots:
             s.shutdown()
@@ -1022,12 +1033,15 @@ class MultiViewWidget(QWidget):
 
     def _sync_play_button(self) -> None:
         s = self.selected_slot()
-        if self._slot_is_ended(s):
-            self.play_btn.setIcon(icon("replay", "#efeff1", 20))
-            self.play_btn.setToolTip("Rever do início (espaço)")
+        ended = self._slot_is_ended(s)
+        # No fim do vídeo o botão de play continua sendo play/pause; o botão
+        # externo de "rever do início" é o único com o ícone de replay.
+        paused = bool(s.plan is not None and (s.player.paused or s.status == "paused"))
+        if ended:
+            self.play_btn.setIcon(icon("play", "#efeff1", 20))
+            self.play_btn.setToolTip("Reproduzir do início (espaço)")
             self.play_btn.setEnabled(True)
             return
-        paused = bool(s.plan is not None and (s.player.paused or s.status == "paused"))
         self.play_btn.setIcon(icon("play" if paused else "pause", "#efeff1", 20))
         self.play_btn.setToolTip("Reproduzir a tela selecionada (espaço)" if paused else "Pausar a tela selecionada (espaço)")
         self.play_btn.setEnabled(bool(s.occupied and s.plan is not None and s.status != "error"))

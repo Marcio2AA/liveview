@@ -84,7 +84,7 @@ class PlayerController(QObject):
         self.mv.streamError.connect(self._on_stream_error)
         self.mv.emptyChanged.connect(self._on_empty_changed)
         self.mv.toastRequested.connect(self.toastRequested.emit)
-        self.mv.fullscreenRequested.connect(lambda: self.fullscreenRequested.emit(True))
+        self.mv.fullscreenRequested.connect(self._toggle_fullscreen)
         self.mv.chatToggleRequested.connect(self._toggle_chat)
         self.mv.sidebarToggleRequested.connect(self.sidebarToggleRequested.emit)
         self.mv.statsRequested.connect(self.statsRequested.emit)
@@ -133,6 +133,15 @@ class PlayerController(QObject):
 
     def handle_key(self, event) -> bool:
         return self.mv.handle_key(event.key(), event.modifiers())
+
+    def _toggle_fullscreen(self) -> None:
+        target = not self._fullscreen
+        if self.mv.is_empty():
+            target = False
+        self._fullscreen = target
+        self.mv.set_fullscreen_state(target)
+        self.page.set_fullscreen(target)
+        self.fullscreenRequested.emit(target)
 
     def set_fullscreen(self, on: bool) -> None:
         self._fullscreen = bool(on)
