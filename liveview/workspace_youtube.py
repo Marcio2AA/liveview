@@ -98,7 +98,14 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._rating_seq = 0
         self._later_busy: set[str] = set()
         self._sub_busy: set[str] = set()
+        # sessões de reprodução registradas no histórico (request.id -> contexto do beacon)
+        self._history_sessions: dict[str, dict] = {}
+        self._history_items: list[dict] = []   # último resultado normalizado do Histórico
+        self._history_recent: list[dict] = []   # itens assistidos no app ainda não confirmados em FEhistory
         super().__init__(adapter, loader, parent)
+        self._history_refresh_timer = QTimer(self)
+        self._history_refresh_timer.setSingleShot(True)
+        self._history_refresh_timer.timeout.connect(self._refresh_history_after_play)
 
     # ======================================================================
     def nav_items(self) -> list[tuple[str, str, str]]:
@@ -488,6 +495,14 @@ class YouTubeWorkspace(PlatformWorkspace):
         later_ids = self.yt._later_ids
         for it in norm:
             it["later"] = it["id"] in later_ids or self.yt.is_in_watch_later(it["id"])
+        # vídeos assistidos no LiveView há pouco podem ainda não ter aparecido no FEhistory
+        # (o servidor leva alguns segundos): mantém no topo os que o servidor ainda não devolveu
+        server_ids = {it.get("id") for it in norm}
+        pending_local = [dict(it) for it in self._history_recent if it.get("id") not in server_ids]
+        self._history_recent = [it for it in self._history_recent if it.get("id") in server_ids]
+        if pending_local:
+            norm = pending_local + norm
+        self._history_items = norm
         shorts = [it for it in norm if it.get("short")]
         videos = [it for it in norm if not it.get("short")]
         self.history_shorts.set_items(shorts, self.loader)
@@ -521,7 +536,10 @@ class YouTubeWorkspace(PlatformWorkspace):
             self.history_refresh.setEnabled(False)
             self.history_shorts.setVisible(False)
             return
-        self._load_history(force=False)
+        # se houve reproduções no app desde a última carga, busca a versão do servidor
+        # (forçado), mesclando com as entradas otimistas que o FEhistory ainda não devolveu
+        force = bool(self._history_recent) or self._history_dirty
+        self._load_history(force=force)
 
     # ---- Assistir mais tarde -----------------------------------------------------
     def _build_later_page(self) -> QWidget:
@@ -1409,6 +1427,9 @@ class YouTubeWorkspace(PlatformWorkspace):
         for grid in (self.home_grid, self.subs_grid, self.history_grid):
             grid.set_items([])
         self.history_shorts.set_items([], self.loader)
+        self._history_items = []
+        self._history_recent = []
+        self._history_sessions = {}
         self._home_loaded = False
         self._subs_loaded = False
         self._history_loaded = False
@@ -1445,6 +1466,121 @@ class YouTubeWorkspace(PlatformWorkspace):
         if self._current_page == "video" and request.id != self._video_id:
             self._load_video(request.id, force=True)
         self._history_dirty = True
+        self._history_record_start(request)
+
+    # ---- histórico: registrar o que foi assistido no app --------------------------------
+    def _history_record_start(self, request) -> None:
+        """Avisa o YouTube (beacon videostats) que o vídeo começou a ser assistido no LiveView."""
+        if request is None or getattr(request, "platform", "") != "youtube":
+            return
+        if getattr(request, "kind", "") != "video" or getattr(request, "live", False):
+            return
+        vid = str(getattr(request, "id", "") or "")
+        if not vid or not self._logged():
+            return
+        # entrada imediata no Histórico do app (otimista): o FEhistory só reflete depois do beacon
+        self._note_history_item(request)
+        def work():
+            session = self.yt.client.record_playback_start(vid)
+            return session
+
+        def done(session) -> None:
+            if isinstance(session, dict) and session:
+                self._history_sessions[vid] = session
+            self._history_dirty = True
+            # a conta pode demorar alguns segundos para listar o vídeo em FEhistory: tenta de novo
+            # (sem forçar se o usuário não estiver na aba) quando a gravação estiver mais velha
+            self._history_refresh_timer.start(8000)
+
+        def fail(_m: str, _tb: str) -> None:
+            return
+
+        run_async(work, on_done=done, on_error=fail)
+
+    def _note_history_item(self, request) -> None:
+        """Coloca o vídeo no topo da aba Histórico assim que ele começa (feedback imediato)."""
+        vid = str(getattr(request, "id", "") or "")
+        if not vid:
+            return
+        try:
+            item = {
+                "id": vid, "video_id": vid, "kind": "video", "title": str(getattr(request, "title", "") or ""),
+                "channel": str(getattr(request, "channel", "") or ""),
+                "channel_id": str(getattr(request, "channel_id", "") or ""),
+                "channel_ref": str(getattr(request, "channel_slug", "") or ""),
+                "thumbnail": str(getattr(request, "thumbnail", "") or ""),
+                "avatar": str(getattr(request, "avatar", "") or ""),
+                "duration_text": str((getattr(request, "extra", None) or {}).get("duration_text") or ""),
+                "viewers": None, "category": "", "published": "", "later": False, "verified": False,
+                "live": False, "short": False, "history_optimistic": True,
+            }
+            if not item["title"]:
+                info = self._video_info or {}
+                if str(info.get("video_id") or "") == vid:
+                    item["title"] = str(info.get("title") or "")
+                    item["channel"] = item["channel"] or str(info.get("channel") or "")
+            self._history_recent = [it for it in self._history_recent if it.get("id") != vid]
+            self._history_recent.insert(0, item)
+            del self._history_recent[60:]
+            if self._current_page == "history" and self._history_loaded:
+                # já está na aba: atualiza a lista na hora, sem esperar o servidor
+                self._prepend_history_rows(self._history_recent[0])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_playback_progress(self, request, watched: float) -> None:
+        """Progresso periódico (a cada ~15 s): envia ``watchtime`` para o histórico da conta."""
+        if request is None or getattr(request, "platform", "") != "youtube":
+            return
+        vid = str(getattr(request, "id", "") or "")
+        session = self._history_sessions.get(vid)
+        if not session or not self._logged():
+            return
+        try:
+            self.yt.client.record_playback_watchtime(session, seconds=float(watched or 0.0))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_playback_closed(self, request, watched: float) -> None:
+        """A tela do vídeo foi fechada: encerra a sessão no histórico (watchtime final)."""
+        if request is None or getattr(request, "platform", "") != "youtube":
+            return
+        vid = str(getattr(request, "id", "") or "")
+        session = self._history_sessions.pop(vid, None)
+        if not session:
+            return
+        try:
+            self.yt.client.record_playback_end(session, seconds=float(watched or 0.0))
+        except Exception:  # noqa: BLE001
+            pass
+        self._history_dirty = True
+        self._history_refresh_timer.start(4000)
+
+    def on_playback_ended(self, request, watched: float) -> None:
+        """A reprodução terminou (EOF): encerra o beacon; o vídeo fica no topo do Histórico."""
+        self.on_playback_closed(request, watched)
+
+    def _refresh_history_after_play(self) -> None:
+        """Recarrega a aba Histórico (se estiver aberta) depois do beacon ser processado."""
+        if self._current_page != "history" or not self._logged():
+            return
+        self._load_history(force=True)
+
+    def _prepend_history_rows(self, item: dict) -> None:
+        """Atualiza a grade do Histórico com o item recém-assistido (topo), sem recarregar tudo."""
+        try:
+            norm = [_yt_item(item)]
+            later_ids = self.yt._later_ids
+            for it in norm:
+                it["later"] = it["id"] in later_ids or self.yt.is_in_watch_later(it["id"])
+            cur = list(getattr(self, "_history_items", []) or [])
+            cur = [c for c in cur if c.get("id") != norm[0]["id"]]
+            merged = norm + cur
+            self._history_items = merged
+            videos = [it for it in merged if not it.get("short")]
+            self.history_grid.set_items(videos, empty_text="Você ainda não assistiu a nenhum vídeo ou Short neste canal/conta. Assista a algo e volte aqui para rever.")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- deep link ------------------------------------------------------------------
     def open_deep_link(self, value: str) -> None:

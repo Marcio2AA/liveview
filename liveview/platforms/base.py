@@ -182,10 +182,13 @@ class ChatAdapter(QObject):
     sendFailed = Signal(str, str)        # message_ref, mensagem de erro
     chatEnded = Signal(str)              # motivo (ex.: "A live terminou")
     authInvalid = Signal(str)            # sessão inválida/expirada
+    pollUpdated = Signal(dict)           # enquete criada/atualizada (modelo de liveview.polls + "event")
+    voteFinished = Signal(str, int, bool, str)  # poll_id, índice, ok, erro
 
     platform = ""
     platform_name = ""
     supports_emotes = False
+    supports_polls = False
     message_limits = (500, 2048)         # (máx. grafemas, máx. bytes UTF-8) por mensagem
     logged_out_hint = "Entre na sua conta para participar do chat."
 
@@ -207,6 +210,11 @@ class ChatAdapter(QObject):
 
     def send(self, content: str, message_ref: str) -> None:  # pragma: no cover
         raise NotImplementedError
+
+    def vote(self, poll_id: str, choice_index: int) -> None:
+        """Registra um voto em enquete (opcional; só plataformas com ``supports_polls``)."""
+        self.voteFinished.emit(str(poll_id or ""), int(choice_index), False,
+                               "Enquetes não são suportadas nesta plataforma.")
 
     def pending_message(self, content: str, account: dict | None) -> dict:
         """Mensagem otimista (ainda sem eco do servidor) para exibir no painel."""

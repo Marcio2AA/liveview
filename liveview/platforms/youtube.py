@@ -22,7 +22,7 @@ from pathlib import Path
 
 import requests
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Signal
 
 from .base import (
     AudioTrack,
@@ -36,6 +36,7 @@ from .base import (
 )
 from .. import browsers, config
 from ..chat_utils import body_from_parts, chips_html
+from ..polls import POLL_TYPE_VIDEO, merge_poll, parse_poll_renderer, poll_from_action
 from ..util import ellipsis
 from ..workers import run_async
 
@@ -581,7 +582,8 @@ class YouTubeClient:
         return ctx
 
     def innertube(self, endpoint: str, body: dict, *, auth: bool = False, authuser: str | None = None,
-                 referer: str | None = None, timeout: int | tuple = 25, page_id: str | None = None) -> dict:
+                 referer: str | None = None, timeout: int | tuple = 25, page_id: str | None = None,
+                 closed_poll_ok: bool = False) -> dict:
         boot = self.boot()
         pid = self.page_id if page_id is None else page_id
         headers = {
@@ -603,12 +605,18 @@ class YouTubeClient:
         except requests.RequestException as exc:
             raise YouTubeAPIError(f"Falha de rede ao falar com o YouTube: {exc}") from exc
         if r.status_code in (401, 403):
+            if closed_poll_ok and not auth:
+                return {"_http_status": r.status_code}
             raise YouTubeAPIError("Sessão do YouTube expirada ou sem permissão. Entre na sua conta novamente.", status=r.status_code, auth_error=True)
         if r.status_code >= 400:
+            if closed_poll_ok:
+                return {"_http_status": r.status_code}
             raise YouTubeAPIError(f"O YouTube recusou a requisição (HTTP {r.status_code}).", status=r.status_code)
         try:
             data = r.json()
         except ValueError as exc:
+            if closed_poll_ok:
+                return {"_http_status": r.status_code, "_empty": True}
             raise YouTubeAPIError("Resposta inválida do YouTube.") from exc
         return data if isinstance(data, dict) else {}
 
@@ -678,7 +686,138 @@ class YouTubeClient:
             "duration": int(vd.get("lengthSeconds") or 0),
             "hls_manifest_url": bool(sd.get("hlsManifestUrl")),
             "live_stream_offline": status == "LIVE_STREAM_OFFLINE",
+            "playback_tracking": data.get("playbackTracking") if isinstance(data.get("playbackTracking"), dict) else {},
         }
+
+    # e periodicamente (watchtime) — ver docs/research/youtube.md §1.12.
+    def playback_tracking(self, video_id: str) -> dict:
+        """URLs base do beacon de videostats para o vídeo (``playbackTracking`` do ``player``)."""
+        info = self.player_info(video_id, auth=self.logged_in)
+        pt = info.get("playback_tracking") if isinstance(info.get("playback_tracking"), dict) else {}
+        out: dict = {}
+        for key in ("videostatsPlaybackUrl", "videostatsWatchtimeUrl", "videostatsDelayplayUrl", "atrUrl", "ptrackingUrl"):
+            node = pt.get(key)
+            url = str((node or {}).get("baseUrl") or "") if isinstance(node, dict) else ""
+            if url:
+                out[key] = url
+        return out
+
+    @staticmethod
+    def _stats_cpn() -> str:
+        import random as _random
+        import string as _string
+        alphabet = _string.ascii_letters + _string.digits + "_-"
+        return "".join(_random.choice(alphabet) for _ in range(16))
+
+    def _stats_url(self, url: str, *, cpn: str, extra: dict | None = None) -> str:
+        """Troca o host ``s.youtube.com`` por ``www.youtube.com`` (aceita cookies/POST) e completa os parâmetros."""
+        if not url:
+            return ""
+        parts = urllib.parse.urlsplit(url)
+        if parts.netloc.endswith("s.youtube.com"):
+            parts = parts._replace(netloc="www.youtube.com")
+        q = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+        boot = self.boot()
+        q.setdefault("ver", "2")
+        q.setdefault("c", "WEB")
+        q.setdefault("cver", boot["cv"])
+        if cpn:
+            q["cpn"] = cpn
+        for k, v in (extra or {}).items():
+            if v is not None and v != "":
+                q[k] = str(v)
+        return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(q)))
+
+    def _stats_post(self, url: str, params: dict, *, authuser: str | None = None, page_id: str | None = None) -> bool:
+        if not url:
+            return False
+        headers = {
+            "User-Agent": UA, "Origin": ORIGIN, "Referer": ORIGIN + "/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        data = dict(params)
+        boot = self.boot()
+        data.setdefault("ver", "2")
+        data.setdefault("c", "WEB")
+        data.setdefault("cver", boot["cv"])
+        if self.cookies:
+            # beacon autenticado: cookies + SAPISIDHASH (é o que liga o vídeo à conta/histórico)
+            auth = self._auth_headers(authuser if authuser is not None else self.authuser,
+                                      page_id if page_id is not None else self.page_id)
+            cookie = auth.pop("Cookie", "")
+            headers.update(auth)
+            if cookie:
+                headers["Cookie"] = cookie
+        try:
+            r = self.session.post(url, data=data, headers=headers, timeout=(4, 10), allow_redirects=False)
+        except requests.RequestException:
+            return False
+        return r.status_code < 400
+
+    def record_playback_start(self, video_id: str, *, seconds: float = 0.0) -> dict:
+        """Envia ``/api/stats/playback`` + ``atr`` (início da reprodução). Devolve o contexto da sessão.
+
+        O contexto (``cpn``, ``length``, ``plid``) é reutilizado nos ``watchtime`` seguintes.
+        """
+        if not (self.logged_in and video_id):
+            return {}
+        try:
+            tracking = self.playback_tracking(video_id)
+        except YouTubeAPIError:
+            return {}
+        if not tracking:
+            return {}
+        cpn = self._stats_cpn()
+        now = int(time.time() * 1000)
+        length = ""
+        try:
+            mm = urllib.parse.parse_qs(urllib.parse.urlsplit(tracking.get("videostatsPlaybackUrl") or "").query)
+            length = (mm.get("len") or [""])[0]
+        except Exception:  # noqa: BLE001
+            length = ""
+        session = {"cpn": cpn, "video_id": video_id, "length": length, "tracking": tracking, "started": now,
+                   "last": 0.0, "authuser": self.authuser, "page_id": self.page_id}
+        pb = self._stats_url(tracking.get("videostatsPlaybackUrl") or "", cpn=cpn, extra={
+            "pbt": str(now), "bt": str(now), "et": str(now), "rt": str(int(seconds * 1000)),
+            "rtn": "0", "state": "playing", "ve": "2"})
+        self._stats_post(pb, {}, authuser=session["authuser"], page_id=session["page_id"])
+        atr = self._stats_url(tracking.get("atrUrl") or "", cpn=cpn)
+        if atr:
+            self._stats_post(atr, {}, authuser=session["authuser"], page_id=session["page_id"])
+        self._last_playback = session
+        return session
+
+    def record_playback_watchtime(self, session: dict, *, seconds: float, state: str = "playing",
+                                  ended: bool = False) -> bool:
+        """Envia ``/api/stats/watchtime`` (progresso) para o histórico da conta."""
+        if not isinstance(session, dict) or not session.get("tracking") or not self.logged_in:
+            return False
+        now = int(time.time() * 1000)
+        last_ms = int(float(session.get("last") or 0) * 1000)
+        cur_ms = int(max(0.0, float(seconds or 0)) * 1000)
+        if cur_ms <= last_ms and state == "playing" and not ended:
+            return True
+        extra = {
+            "cpn": session.get("cpn") or "", "docid": session.get("video_id") or "",
+            "len": session.get("length") or "", "el": "detailpage", "ns": "yt",
+            "st": str(last_ms), "et": str(cur_ms), "state": state, "cmt": str(cur_ms),
+            "final": "1" if ended else "0",
+        }
+        url = self._stats_url(session["tracking"].get("videostatsWatchtimeUrl") or "", cpn=str(session.get("cpn") or ""), extra=extra)
+        ok = self._stats_post(url, {k: v for k, v in extra.items() if v != ""},
+                              authuser=str(session.get("authuser") or self.authuser),
+                              page_id=str(session.get("page_id") or ""))
+        if ok:
+            session["last"] = float(seconds or 0)
+        return ok
+
+    def record_playback_end(self, session: dict, *, seconds: float) -> bool:
+        """Fecha a sessão: watchtime final (``state=ended``) para o vídeo entrar no histórico."""
+        if not isinstance(session, dict) or not session.get("tracking"):
+            return False
+        ok = self.record_playback_watchtime(session, seconds=seconds, state="ended", ended=True)
+        self._last_playback = None
+        return ok
 
     def stream_live_state(self, video_id: str) -> bool | None:
         """True = ao vivo, False = encerrado/offline, None = incerto (não fechar a tela)."""
@@ -1439,7 +1578,40 @@ class YouTubeClient:
         inner = base64.b64encode(msg).decode("ascii")
         return base64.b64encode(urllib.parse.quote(inner, safe="").encode("ascii")).decode("ascii")
 
-    def send_live_chat_message(self, video_id: str, channel_id: str, text: str, client_message_id: str) -> None:
+    @staticmethod
+    def _live_chat_error_of(data: dict) -> str:
+        """Mensagem de erro real do YouTube (se houver) numa resposta do chat."""
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            msg = str(err.get("message") or "")
+            status = str(err.get("status") or "")
+            return f"{msg} ({status})" if msg and status else (msg or status)
+        return ""
+
+    @classmethod
+    def _live_chat_refusal(cls, data: dict) -> str:
+        """Traduz uma recusa do ``send_message`` (sem levantar exceção em respostas válidas)."""
+        if not isinstance(data, dict):
+            return ""
+        err = cls._live_chat_error_of(data)
+        if err:
+            low = err.lower()
+            if "sign in" in low or "unauthenticated" in low or "401" in low:
+                return "O YouTube não aceitou a mensagem: faça login novamente para enviar neste chat."
+            if "rate" in low or "too many" in low or "429" in low:
+                return "O YouTube limitou o envio agora. Aguarde alguns segundos e tente de novo."
+            return f"O YouTube recusou a mensagem: {ellipsis(err, 140)}"
+        obj = json.dumps(data, ensure_ascii=True)
+        if "dimChatItemAction" in obj or "runAttestationCommand" in obj:
+            return "O YouTube pediu verificação antes de enviar (anti-bot ou o chat está restrito para a sua conta)."
+        return ""
+
+    def send_live_chat_message(self, video_id: str, channel_id: str, text: str, client_message_id: str) -> dict:
+        """Envia a mensagem ao chat ao vivo. Devolve ``{"refused": str, "message_id": str}``.
+
+        A validação usa os dicionários da resposta (nunca ``json.dumps``): textos com acento/emoji
+        são escapados como ``\\u00e3`` no JSON e faziam a checagem antiga recusar envios válidos.
+        """
         if not self.logged_in:
             raise YouTubeAPIError("Entre na sua conta YouTube para enviar mensagens no chat.", status=401, auth_error=True)
         body = {
@@ -1448,16 +1620,114 @@ class YouTubeClient:
             "params": self._live_message_params(video_id, channel_id or "UC0000000000000000000000"),
         }
         try:
-            data = self.innertube("live_chat/send_message", body, auth=True, referer=f"{ORIGIN}/watch?v={video_id}")
+            data = self.innertube("live_chat/send_message", body, auth=True, referer=f"{ORIGIN}/watch?v={video_id}",
+                                  timeout=(5, 20))
         except YouTubeAPIError as exc:
             if exc.status == 401:
-                raise YouTubeAPIError("O YouTube não aceitou a mensagem: faça login novamente ou verifique se você pode comentar nesta live.", status=401, auth_error=True) from exc
+                # 401 no envio costuma ser restrição do chat (ex.: só inscritos) e não sessão
+                # expirada: devolve recusa tratável em vez de derrubar o login da conta
+                return {"refused": "O YouTube não aceitou a mensagem: verifique se você pode comentar nesta live (chat restrito a inscritos/membros) ou entre na conta novamente.",
+                        "message_id": ""}
             raise
-        s = json.dumps(data)
-        if "dimChatItemAction" in s or "runAttestationCommand" in s:
-            raise YouTubeAPIError("O YouTube recusou a mensagem (pode ser necessário verificação/anti-bot ou o chat está restrito).")
-        if "error" in s.lower() and "addChatItemAction" not in s:
-            raise YouTubeAPIError("O YouTube não aceitou a mensagem neste chat.")
+        refused = self._live_chat_refusal(data)
+        if refused:
+            return {"refused": refused, "message_id": ""}
+        mid = ""
+        for act in data.get("actions") or []:
+            if not isinstance(act, dict):
+                continue
+            add = act.get("addChatItemAction")
+            if isinstance(add, dict):
+                item = add.get("item") or {}
+                if isinstance(item, dict):
+                    for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer", "liveChatMembershipItemRenderer"):
+                        r = item.get(key)
+                        if isinstance(r, dict):
+                            mid = str(r.get("id") or "")
+                            break
+                if mid:
+                    break
+        return {"refused": "", "message_id": mid}
+
+    # -- enquetes do chat ao vivo -------------------------------------------------------------
+    @staticmethod
+    def _vote_params(poll_id: str, choice_index: int) -> str:
+        """Proto ``LiveChatVoteParams`` (ver docs/research/youtube.md §1.11) em base64(urlencoded base64)."""
+        def varint(n: int) -> bytes:
+            out = b""
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                out += bytes([b | 0x80]) if n else bytes([b])
+                if not n:
+                    return out
+
+        def field_str(num: int, data: bytes) -> bytes:
+            return varint((num << 3) | 2) + varint(len(data)) + data
+
+        def field_var(num: int, val: int) -> bytes:
+            return varint((num << 3) | 0) + varint(val)
+
+        pid = (poll_id or "").encode("utf-8")
+        inner = field_str(1, pid) + field_var(2, int(choice_index))
+        msg = field_str(1, inner)
+        b64 = base64.b64encode(msg).decode("ascii")
+        return base64.b64encode(urllib.parse.quote(b64, safe="").encode("ascii")).decode("ascii")
+
+    def send_live_chat_vote(self, poll_id: str, choice_index: int) -> dict:
+        """Vota numa enquete do chat ao vivo (``live_chat/send_live_chat_vote``).
+
+        O histórico de votação devolve o estado real; aqui só confirmamos que o YouTube aceitou.
+        """
+        if not self.logged_in:
+            raise YouTubeAPIError("Entre na sua conta YouTube para votar nas enquetes.", status=401, auth_error=True)
+        if not poll_id:
+            raise YouTubeAPIError("Enquete inválida (sem identificação).")
+        body = {"params": self._vote_params(poll_id, choice_index)}
+        try:
+            data = self.innertube("live_chat/send_live_chat_vote", body, auth=True, referer=ORIGIN + "/")
+        except YouTubeAPIError as exc:
+            if exc.status == 401:
+                raise YouTubeAPIError("Entre na sua conta YouTube para votar nas enquetes.", status=401, auth_error=True) from exc
+            raise
+        err = self._live_chat_error_of(data)
+        if err:
+            low = err.lower()
+            if "rate" in low or "too many" in low or "429" in low:
+                raise YouTubeAPIError("O YouTube limitou os votos agora. Aguarde alguns segundos e tente de novo.", status=429)
+            if "sign in" in low or "unauthenticated" in low or "401" in low:
+                raise YouTubeAPIError("Entre na sua conta YouTube para votar nas enquetes.", status=401, auth_error=True)
+            raise YouTubeAPIError(f"O YouTube recusou o voto: {ellipsis(err, 140)}")
+        return data if isinstance(data, dict) else {}
+
+    def poll_info(self, video_id: str, *, auth: bool | None = None) -> dict | None:
+        """Enquete associada ao vídeo (painel "Enquetes" de ``/next``), se houver."""
+        use_auth = self.logged_in if auth is None else bool(auth)
+        data = self.innertube("next", {"videoId": video_id}, auth=use_auth,
+                              referer=f"{ORIGIN}/watch?v={video_id}", closed_poll_ok=True)
+        if not isinstance(data, dict) or data.get("_http_status"):
+            return None
+        found = None
+        stack = [data]
+        while stack and found is None:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                pr = cur.get("pollRenderer")
+                if isinstance(pr, dict) and isinstance(pr.get("choices"), list):
+                    model = parse_poll_renderer(pr)
+                    if model:
+                        model["poll_type"] = model.get("poll_type") or POLL_TYPE_VIDEO
+                        model["source"] = "video"
+                        found = model
+                        break
+                for v in cur.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+            elif isinstance(cur, list):
+                for v in cur:
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+        return found
 
 
 # ---------------------------------------------------------------------------
@@ -1820,12 +2090,15 @@ class YouTubeChatAdapter(ChatAdapter):
     platform = "youtube"
     platform_name = "YouTube"
     supports_emotes = True
+    supports_polls = True
     message_limits = (200, 800)
     logged_out_hint = "Entre na sua conta YouTube para participar do chat."
+    _uiOps = Signal(object)
 
     def __init__(self, client: YouTubeClient, *, parent: QObject | None = None) -> None:
         super().__init__(parent=parent)
         self.client = client
+        self._uiOps.connect(self._run_ui_op)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._gen = 0
@@ -1834,6 +2107,17 @@ class YouTubeChatAdapter(ChatAdapter):
         self._authors: dict[str, str] = {}
         self._token = ""
         self._live_ended = False
+        # eco da mensagem enviada: clientMessageId -> {"content", "ref", "done"}
+        self._sent_pending: dict[str, dict] = {}
+        self._recent_sent: dict[str, tuple[str, float]] = {}  # texto -> (id, timestamp)
+        self._echoed_refs: dict[str, bool] = {}               # refs já confirmados pelo eco
+        # enquetes
+        self._polls: dict[str, dict] = {}
+        self._poll_vote_local: dict[str, int] = {}     # poll_id -> índice escolhido localmente
+        self._poll_vote_pending: str = ""              # poll_id com voto em andamento
+        self._poll_reload: threading.Event = threading.Event()
+        self._wake: threading.Event = threading.Event()   # acorda o poll (ex.: após enviar)
+        self._state_lock = threading.RLock()
 
     def start(self, channel: dict, account: dict | None) -> None:
         self.stop()
@@ -1845,9 +2129,16 @@ class YouTubeChatAdapter(ChatAdapter):
         self._channel_id = str(channel.get("channel_id") or "")
         self._authors = {}
         self._live_ended = False
+        self._polls = {}
+        self._poll_vote_local = {}
+        self._poll_vote_pending = ""
+        self._poll_reload = threading.Event()
+        self._wake = threading.Event()
         self._stop = threading.Event()
+        self._state_lock = threading.RLock()
         self.statusChanged.emit("connecting", "")
         self._emit_unicode_emotes()
+        self._load_video_poll(gen)
         stop = self._stop
         vid = self._video_id
 
@@ -1864,12 +2155,214 @@ class YouTubeChatAdapter(ChatAdapter):
         self._gen += 1
         self._stop.set()
         self._thread = None
+        # quem chama stop() é o ChatPanel.close() (disparado antes de um start() novo). O envio em voo
+        # pode terminar depois disso e ainda precisa de `_video_id`/`_channel_id` e dos registros de
+        # eco — por isso eles não são limpos aqui.
         self.channel = None
 
     def _emit_unicode_emotes(self) -> None:
         from ..emotes import build_emote_sections
 
         self.emotesReady.emit(build_emote_sections([], [], include_unicode=True))
+
+    # -- enquetes -----------------------------------------------------------------------
+    def _load_video_poll(self, gen: int) -> None:
+        """Busca a enquete do painel do vídeo ("Enquetes" em /next), quando houver."""
+        if not self._video_id:
+            return
+
+        def work():
+            if gen != self._gen:
+                return None
+            model = self.client.poll_info(self._video_id, auth=self.client.logged_in)
+            if not isinstance(model, dict) or gen != self._gen:
+                return None
+            existing = self._polls.get(str(model.get("id") or ""))
+            merged = merge_poll(existing, model) if existing else dict(model)
+            pub = self._publish_poll(merged, open_event=True)
+            return {"item": dict(pub, event="open")} if pub else None
+
+        def done(res) -> None:
+            # o estado já foi publicado na thread de trabalho; aqui só sinaliza para a UI
+            if gen == self._gen and isinstance(res, dict) and isinstance(res.get("item"), dict):
+                m = res["item"]
+                self.pollUpdated.emit(m)
+
+        run_async(work, on_done=done)
+
+    def _publish_poll(self, model: dict, *, open_event: bool) -> dict:
+        """Guarda o estado normalizado e devolve o modelo a emitir (mantendo a escolha otimista).
+
+        A escolha do usuário (`selected`) só vem do servidor quando o YouTube confirma o voto e o
+        poll seguinte a carrega; a escolha local (`_poll_vote_local`) existe apenas enquanto o
+        voto está em andamento ou logo após ser aceito (ainda sem eco no poll).
+        """
+        pid = str(model.get("id") or "")
+        if not pid:
+            return dict(model or {})
+        model = dict(model)
+        for ch in model.get("choices") or []:
+            if ch.get("selected"):
+                self._poll_vote_local.setdefault(pid, int(ch.get("index") or 0))
+        local = self._poll_vote_local.get(pid)
+        pending = (pid == self._poll_vote_pending)
+        if local is not None and pending:
+            # enquanto o voto está sendo registrado, mantém a escolha otimista na tela
+            for ch in model.get("choices") or []:
+                ch["selected"] = int(ch.get("index") or 0) == local
+        elif local is not None and not pending:
+            # voto confirmado: o servidor manda no `selected`; se a atualização ainda não o trouxe,
+            # a escolha confirmada continua marcada localmente
+            if not any(bool(ch.get("selected")) for ch in model.get("choices") or []):
+                for ch in model.get("choices") or []:
+                    ch["selected"] = int(ch.get("index") or 0) == local
+        model["vote_pending"] = pending
+        model["logged_in"] = bool(self.client.logged_in and (self.account or {}).get("username"))
+        self._polls[pid] = model
+        return model
+
+    def _emit_poll(self, model: dict, event: str) -> None:
+        self.pollUpdated.emit(dict(model, event=event))
+
+    def _handle_poll_action(self, act: dict, gen: int) -> bool:
+        parsed = poll_from_action(act)
+        if parsed is None:
+            return False
+        kind, model = parsed
+        if gen != self._gen:
+            return True
+        pid = str(model.get("id") or "")
+        current = self._polls.get(pid)
+        merged = merge_poll(current, model) if (current and kind == "update") else model
+        if kind == "update" and current:
+            merged = merge_poll(current, model)
+        self._emit_poll(self._publish_poll(merged, open_event=(kind == "open")), kind)
+        return True
+
+    def vote(self, poll_id: str, choice_index: int) -> None:
+        """Voto otimista: a interface marca na hora; ``voteFinished`` confirma ou reverte."""
+        poll_id = str(poll_id or "")
+        poll = self._polls.get(poll_id)
+        if not poll:
+            self.voteFinished.emit(poll_id, int(choice_index), False, "Enquete não encontrada (ela pode ter terminado).")
+            return
+        if not (self.account and self.client.logged_in):
+            self.voteFinished.emit(poll_id, int(choice_index), False, "Entre na sua conta YouTube para votar nas enquetes.")
+            return
+        if poll.get("closed"):
+            self.voteFinished.emit(poll_id, int(choice_index), False, "Esta enquete já foi encerrada.")
+            return
+        if self._poll_vote_pending == poll_id:
+            return
+        choice_index = int(choice_index)
+        if any(int(c.get("index") or 0) == choice_index and c.get("selected") for c in poll.get("choices") or []):
+            return
+        self._poll_vote_pending = poll_id
+        self._poll_vote_local[poll_id] = choice_index
+        self._emit_poll(self._publish_poll(poll, open_event=False), "update")
+        gen = self._gen
+
+        def work():
+            return self.client.send_live_chat_vote(poll_id, choice_index)
+
+        def done(_res) -> None:
+            if gen != self._gen:
+                return
+            self._poll_vote_pending = ""
+            if poll_id in self._polls:
+                # escolha confirmada: passa a ser parte do estado da enquete
+                for ch in self._polls[poll_id].get("choices") or []:
+                    if int(ch.get("index") or 0) == choice_index:
+                        ch["selected"] = True
+                self.voteFinished.emit(poll_id, choice_index, True, "")
+                self._emit_poll(self._publish_poll(self._polls[poll_id], open_event=False), "update")
+            else:
+                self.voteFinished.emit(poll_id, choice_index, True, "")
+            self._poll_reload.set()
+
+        def fail(message: str, _tb: str) -> None:
+            if gen != self._gen:
+                return
+            self._poll_vote_pending = ""
+            self._poll_vote_local.pop(poll_id, None)
+            if poll_id in self._polls:
+                for ch in self._polls[poll_id].get("choices") or []:
+                    ch["selected"] = bool(ch.get("server_selected"))
+                self._emit_poll(self._publish_poll(self._polls[poll_id], open_event=False), "update")
+            self.voteFinished.emit(poll_id, choice_index, False, message or "Não foi possível registrar o voto.")
+
+        run_async(work, on_done=done, on_error=fail)
+
+    @staticmethod
+    def _framework_poll_states(data: dict) -> list[dict]:
+        """Lista as entidades ``liveChatPollStateEntity`` (em ordem) de ``frameworkUpdates``."""
+        out: list[dict] = []
+        stack = [data]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                pe = cur.get("liveChatPollStateEntity")
+                if isinstance(pe, dict) and pe.get("pollChoiceStates"):
+                    out.append(pe)
+                stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
+            elif isinstance(cur, list):
+                stack.extend(v for v in cur if isinstance(v, (dict, list)))
+        out.reverse()
+        return out
+
+    def apply_framework_poll_states(self, states: list[dict]) -> None:
+        """Aplica (na thread da interface) as entidades de enquete recebidas em ``frameworkUpdates``."""
+        if not states:
+            return
+        # a entidade não traz o id da enquete: o último lote pertence à enquete aberta/atual
+        current_ids = list(self._polls.keys())
+        for ent in states[-1:]:
+            for pid in current_ids:
+                poll = self._polls.get(pid)
+                if not poll:
+                    continue
+                changed = self._apply_poll_state(poll, ent)
+                if changed:
+                    self._emit_poll(self._publish_poll(poll, open_event=False), "update")
+
+    def _apply_poll_state(self, poll: dict, ent: dict) -> bool:
+        local = self._poll_vote_local.get(poll.get("id") or "")
+        by_index = {int(s.get("key") or 0): (s.get("value") or {}) for s in (ent.get("pollChoiceStates") or []) if isinstance(s, dict)}
+        changed = False
+        for ch in poll.get("choices") or []:
+            st = by_index.get(int(ch.get("index") or 0))
+            if not isinstance(st, dict):
+                continue
+            if "voteRatio" in st:
+                try:
+                    ratio = max(0.0, min(1.0, float(st.get("voteRatio") or 0)))
+                    raw = st.get("votePercentage")
+                    txt = _text(raw).strip() if isinstance(raw, dict) else str(raw or "").strip()
+                    m = re.search(r"(\d+(?:[.,]\d+)?)", txt)
+                    if m:
+                        pct = int(round(float(m.group(1).replace(",", "."))))
+                    else:
+                        pct = int(round(ratio * 100))
+                    ch["ratio"] = ratio
+                    ch["percent"] = max(0, min(100, pct))
+                    changed = True
+                except (TypeError, ValueError):
+                    pass
+        if ent.get("metadataText"):
+            meta = _text(ent.get("metadataText")).strip()
+            if meta:
+                poll["meta_text"] = meta
+                poll["votes_text"] = meta.split("•")[-1].strip()
+                mm = re.search(r"(\d[\d.,]*)\s*votos?", meta, re.IGNORECASE)
+                if mm:
+                    try:
+                        poll["total_votes"] = int(re.sub(r"[^\d]", "", mm.group(1)) or 0)
+                    except ValueError:
+                        pass
+        if local is not None and str(poll.get("id") or "") not in self._poll_vote_pending:
+            for ch in poll.get("choices") or []:
+                ch["selected"] = int(ch.get("index") or 0) == local
+        return changed
 
     def _poll_loop(self, gen: int, stop: threading.Event, video_id: str) -> None:
         backoff = 2.0
@@ -1886,6 +2379,12 @@ class YouTubeChatAdapter(ChatAdapter):
             return
         if not self._channel_id:
             self._channel_id = str(info.get("channel_id") or "")
+        if isinstance(info.get("poll"), dict):
+            try:
+                self._publish_poll(info["poll"], open_event=True)
+                self._on_thread(lambda m=dict(info["poll"], event="open"): self.pollUpdated.emit(m), gen)
+            except Exception:  # noqa: BLE001
+                pass
         if not info.get("chat_available") or not info.get("chat_continuation"):
             msg = info.get("chat_message") or "O chat não está disponível para esta transmissão (chat desativado)."
             self.noticeReceived.emit(msg, "muted")
@@ -1898,10 +2397,26 @@ class YouTubeChatAdapter(ChatAdapter):
         connected_once = False
         empty_streak = 0
         backoff = 2.0
+        need_reload = False
         while not stop.is_set() and gen == self._gen:
+            self._wake.clear()
+            if need_reload or self._poll_reload.is_set():
+                # a continuação invalidou (ex.: `forceLiveChatContinuationCommand`, fim de enquete)
+                # ou acabamos de votar: reabre o chat por `/next` para pegar o estado novo
+                self._poll_reload.clear()
+                need_reload = False
+                try:
+                    fresh = self.client.next_info(video_id, auth=self.client.logged_in)
+                    new_token = str(fresh.get("chat_continuation") or "")
+                    if new_token:
+                        token = new_token
+                        endpoint = "live_chat/get_live_chat_replay" if fresh.get("chat_replay") else "live_chat/get_live_chat"
+                except YouTubeAPIError:
+                    pass
             try:
                 use_auth = self.client.logged_in
-                data = self.client.innertube(endpoint, {"continuation": token}, auth=use_auth, referer=referer)
+                data = self.client.innertube(endpoint, {"continuation": token}, auth=use_auth, referer=referer,
+                                             timeout=(5, 20))
             except YouTubeAPIError as exc:
                 if exc.status in (400, 404):
                     empty_streak += 1
@@ -1954,31 +2469,247 @@ class YouTubeChatAdapter(ChatAdapter):
                 connected_once = True
                 self.statusChanged.emit("connected", "")
             backoff = 2.0
-            for act in actions:
-                if gen != self._gen or stop.is_set():
-                    return
-                try:
-                    self._handle_action(act, gen)
-                except Exception:  # noqa: BLE001
-                    pass
-            if not next_token:
+            # parte "pura" (roda nesta thread): interpreta ações, casa o eco das mensagens enviadas
+            # e coleta os dados das enquetes; os avisos para a interface vão por _on_thread (UI thread).
+            ui_ops: list = []
+            force_cont = self._process_actions(gen, actions, ui_ops)
+            poll_states = self._framework_poll_states(data)
+            for fn in ui_ops:
+                if getattr(fn, "_direct", False):
+                    if gen == self._gen:
+                        self._run_ui_op(fn)
+                else:
+                    self._on_thread(fn, gen)
+            if poll_states:
+                self._on_thread(lambda ps=poll_states: self._apply_framework_ui(ps), gen)
+            if replay:
+                stop.wait(min(2.0, max(0.0, timeout_ms / 1000.0)))
+                token = next_token
+                if not next_token:
+                    stop.wait(1.0)
+                continue
+            if force_cont and next_token:
+                # o chat pediu nova continuação: busca na hora (sem esperar o timeout)
+                token = next_token
+                continue
+            if next_token:
+                token = next_token
+            if actions:
+                # houve atividade: rebusca logo em seguida para o eco/novas mensagens chegarem sem
+                # esperar o `timeoutMs` (10 s) — o eco da mensagem enviada normalmente vem no
+                # primeiro poll depois de ela ser aceita.
+                stop.wait(0.25)
+                continue
+            # resposta vazia: respeita o timeoutMs informado pelo YouTube, mas acorda cedo se
+            # uma mensagem foi enviada (o eco precisa ser buscado logo, não depois dos 10 s)
+            wait_s = max(1.5, min(15.0, timeout_ms / 1000.0))
+            poll_wait = getattr(self, "poll_wait_s", None)
+            if poll_wait is not None:
+                wait_s = max(0.05, min(wait_s, float(poll_wait)))
+            deadline = time.monotonic() + wait_s
+            while not stop.is_set() and gen == self._gen and time.monotonic() < deadline:
+                if self._wake.is_set() or self._poll_reload.is_set():
+                    break
+                stop.wait(min(0.1, max(0.0, deadline - time.monotonic())))
+            if not next_token and not stop.is_set():
                 state = self.client.stream_live_state(video_id)
                 if state is False:
                     self._finish_live(gen, "A live terminou.")
                     return
-                if state is True:
-                    self.statusChanged.emit("offline", "chat encerrado")
-                    return
-                stop.wait(min(backoff, 8.0))
-                backoff = min(20.0, backoff * 1.5)
-                continue
-            token = next_token
-            wait_s = max(1.5, min(15.0, timeout_ms / 1000.0))
-            if replay:
-                wait_s = min(wait_s, 2.0)
-            stop.wait(wait_s)
         if gen == self._gen and not stop.is_set():
             self.statusChanged.emit("offline", "")
+
+    def _run_ui_op(self, fn) -> None:
+        try:
+            fn()
+        except RuntimeError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_thread(self, fn, gen: int) -> None:
+        """Agenda ``fn`` na thread da interface (via sinal) se esta geração ainda estiver viva."""
+        if gen == self._gen:
+            self._uiOps.emit(fn)
+
+    def _apply_ui_ops(self, ops: list, poll_states: list) -> None:
+        """Aplica em lote (testes / chamadas manuais)."""
+        for fn in ops:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+        self._apply_framework_ui(poll_states)
+
+    def _apply_framework_ui(self, poll_states: list) -> None:
+        try:
+            self.apply_framework_poll_states(poll_states)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _take_sent_by_echo(self, r: dict, text: str) -> str:
+        """Casa o eco de uma mensagem enviada por nós (pelo clientMessageId ou pelo texto recente).
+
+        Devolve o ``message_ref`` correspondente (ou "") se o eco não for de um envio nosso.
+        """
+        with self._state_lock:
+            return self._take_sent_by_echo_locked(r, text)
+
+    def _take_sent_by_echo_locked(self, r: dict, text: str) -> str:
+        ref = ""
+        cid = str(r.get("clientMessageId") or "")
+        if cid:
+            entry = self._sent_pending.pop(cid, None)
+            if entry is not None:
+                ref = str(entry.get("ref") or "")
+            else:
+                # o YouTube pode mandar outro clientMessageId no eco: usa o mais antigo do mesmo texto
+                tkey0 = (text or "").strip()
+                if tkey0:
+                    cands = sorted(
+                        ((k, v) for k, v in self._sent_pending.items() if v.get("echo_text") == tkey0),
+                        key=lambda kv: kv[1].get("at", 0),
+                    )
+                    if cands:
+                        k0, e0 = cands[0]
+                        self._sent_pending.pop(k0, None)
+                        ref = str(e0.get("ref") or "")
+        tkey = (text or "").strip()
+        if not ref and tkey:
+            info = self._recent_sent.get(tkey)
+            if info and time.time() - info[1] <= 90.0:
+                self._recent_sent.pop(tkey, None)
+                ref = str(info[0] or "")
+        if ref:
+            self._echoed_refs[ref] = True
+            if len(self._echoed_refs) > 200:
+                for old in list(self._echoed_refs.keys())[:100]:
+                    self._echoed_refs.pop(old, None)
+        return ref
+
+    def _process_actions(self, gen: int, actions: list, ui_ops: list) -> bool:
+        """Interpreta as ações do poll nesta thread e agenda os sinais na UI. Devolve ``force_cont``."""
+        force_cont = False
+        for act in actions:
+            if gen != self._gen or self._stop.is_set():
+                return force_cont
+            if not isinstance(act, dict):
+                continue
+            try:
+                inner = (act.get("replayChatItemAction") or {}).get("actions") if isinstance(act.get("replayChatItemAction"), dict) else None
+                if isinstance(inner, list):
+                    if self._process_actions(gen, inner, ui_ops):
+                        force_cont = True
+                    continue
+                if "forceLiveChatContinuationCommand" in act:
+                    force_cont = True
+                    continue
+                if "reloadLiveChatRendererAction" in act or "replaceLiveChatRendererAction" in act:
+                    force_cont = True
+                    continue
+                # enquetes: o estado é publicado AQUI (thread do poll); o sinal vai direto daqui
+                # (a linha de enquetes é o único consumidor desse estado, então não há corrida)
+                parsed = poll_from_action(act)
+                if parsed is not None:
+                    kind, model = parsed
+                    pid = str(model.get("id") or "")
+                    current = self._polls.get(pid)
+                    merged = merge_poll(current, model) if (current and kind == "update") else model
+                    pub = self._publish_poll(merged, open_event=(kind == "open"))
+                    op = lambda m=dict(pub), k=kind: self._emit_poll(m, k)
+                    op._direct = True
+                    ui_ops.append(op)
+                    continue
+                show = act.get("showLiveChatActionPanelAction")
+                if isinstance(show, dict):
+                    panel = ((show.get("panelToShow") or {}).get("liveChatActionPanelRenderer")) or {}
+                    contents = panel.get("contents") if isinstance(panel, dict) else None
+                    if isinstance(contents, dict) and "pollRenderer" not in contents:
+                        # outro painel (sem enquete) ocupou o lugar do painel de enquete aberto
+                        for pid, poll in list(self._polls.items()):
+                            if not poll.get("closed") and str(poll.get("source") or "") == "live":
+                                poll["closed"] = True
+                                pub = self._publish_poll(poll, open_event=False)
+                                ui_ops.append(lambda m=dict(pub): self._emit_poll(m, "close"))
+                    continue
+                close = act.get("closeLiveChatActionPanelAction")
+                if isinstance(close, dict):
+                    target = str(close.get("targetPanelId") or "")
+                    for pid, poll in list(self._polls.items()):
+                        if poll.get("closed") or str(poll.get("source") or "") != "live":
+                            continue
+                        if not target or target == str(poll.get("id") or "") or target == "live-chat-action-panel":
+                            poll["closed"] = True
+                            pub = self._publish_poll(poll, open_event=False)
+                            ui_ops.append(lambda m=dict(pub): self._emit_poll(m, "close"))
+                    continue
+                if "addChatItemAction" in act:
+                    item = ((act.get("addChatItemAction") or {}).get("item")) or {}
+                    if isinstance(item, dict):
+                        self._msg_from_item(item, gen, ui_ops)
+                    continue
+                if "replaceChatItemAction" in act:
+                    rep = act.get("replaceChatItemAction") or {}
+                    if str(rep.get("targetItemId") or ""):
+                        # edição: a mensagem antiga sai e a nova (mesmo id) entra no lugar
+                        old_id = str(rep.get("targetItemId"))
+                        ui_ops.append(lambda mid=old_id: self.messageDeleted.emit(mid))
+                    ritem = rep.get("replacementItem")
+                    if isinstance(ritem, dict):
+                        self._msg_from_item(ritem, gen, ui_ops)
+                    continue
+                if "removeChatItemAction" in act:
+                    tid = (act.get("removeChatItemAction") or {}).get("targetItemId")
+                    if tid:
+                        mid = str(tid)
+                        self._authors.pop(mid, None)
+                        ui_ops.append(lambda mid=mid: self.messageDeleted.emit(mid))
+                    continue
+                if "markChatItemAsDeletedAction" in act:
+                    m = act.get("markChatItemAsDeletedAction") or {}
+                    tid = m.get("targetItemId")
+                    if tid:
+                        mid = str(tid)
+                        self._authors.pop(mid, None)
+                        ui_ops.append(lambda mid=mid: self.messageDeleted.emit(mid))
+                    continue
+                if "markChatItemsByAuthorAsDeletedAction" in act:
+                    m = act.get("markChatItemsByAuthorAsDeletedAction") or {}
+                    ch = str(m.get("externalChannelId") or "")
+                    gone = [mid for mid, author in list(self._authors.items()) if ch and author == ch]
+                    for mid in gone:
+                        self._authors.pop(mid, None)
+                        ui_ops.append(lambda mid=mid: self.messageDeleted.emit(mid))
+                    continue
+                if "addBannerToLiveChatCommand" in act:
+                    banner = (((act.get("addBannerToLiveChatCommand") or {}).get("bannerRenderer") or {}).get("liveChatBannerRenderer") or {})
+                    contents = banner.get("contents") or {}
+                    header = banner.get("header") or {}
+                    text = ""
+                    for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
+                        r = contents.get(key) if isinstance(contents, dict) else None
+                        if isinstance(r, dict):
+                            text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
+                            author = _text(r.get("authorName"))
+                            if author and text:
+                                text = f"{author}: {text}"
+                            break
+                    if not text and isinstance(header, dict):
+                        text = _yt_text_of_runs(((header.get("liveChatBannerHeaderRenderer") or {}).get("text")) or {})
+                    if text:
+                        payload = {"platform": "youtube", "content": text,
+                                   "body_html": body_from_parts([("text", text)], emote_height=24)}
+                        ui_ops.append(lambda p=payload: self.pinnedChanged.emit(p))
+                    continue
+                if "removeBannerForLiveChatCommand" in act:
+                    ui_ops.append(lambda: self.pinnedChanged.emit(None))
+                    continue
+                if "addLiveChatTickerItemAction" in act:
+                    continue
+                # demais ações (reações, etc.): ignora
+            except Exception:  # noqa: BLE001
+                pass
+        return force_cont
 
     def _finish_live(self, gen: int, reason: str) -> None:
         if gen != self._gen or self._live_ended:
@@ -1992,119 +2723,105 @@ class YouTubeChatAdapter(ChatAdapter):
             return
         mid = str(msg.get("id") or "")
         if mid:
-            self._authors[mid] = str((msg.get("meta") or {}).get("channel_id") or "")
+            self._authors[mid] = str((msg.get("meta") or {}).get("channel_id") or msg.get("sender_channel_id") or "")
         self.messageReceived.emit(msg)
 
-    def _handle_action(self, act, gen: int) -> None:
-        if not isinstance(act, dict):
-            return
-        if "replayChatItemAction" in act:
-            inner = (act.get("replayChatItemAction") or {}).get("actions") or []
-            for a in inner:
-                self._handle_action(a, gen)
-            return
-        if "addChatItemAction" in act:
-            item = ((act.get("addChatItemAction") or {}).get("item")) or {}
-            self._handle_item(item, gen)
-            return
-        if "replaceChatItemAction" in act:
-            rep = act.get("replaceChatItemAction") or {}
-            ritem = rep.get("replacementItem")
-            if isinstance(ritem, dict):
-                self._handle_item(ritem, gen)
-            return
-        if "addBannerToLiveChatCommand" in act:
-            banner = (((act.get("addBannerToLiveChatCommand") or {}).get("bannerRenderer") or {}).get("liveChatBannerRenderer") or {})
-            contents = banner.get("contents") or {}
-            header = banner.get("header") or {}
-            text = ""
-            msg_renderer = ((((contents.get("liveChatBannerRenderer") or {}).get("contents")) or {}))
-            for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
-                r = contents.get(key) if isinstance(contents, dict) else None
-                if isinstance(r, dict):
-                    text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
-                    author = _text(r.get("authorName"))
-                    if author and text:
-                        text = f"{author}: {text}"
-                    break
-            if not text and isinstance(header, dict):
-                text = _yt_text_of_runs(((header.get("liveChatBannerHeaderRenderer") or {}).get("text")) or {})
-            if text:
-                self.pinnedChanged.emit({"platform": "youtube", "content": text, "body_html": body_from_parts([("text", text)], emote_height=24)})
-            return
-        if "removeBannerForLiveChatCommand" in act:
-            self.pinnedChanged.emit(None)
-            return
-        if "removeChatItemAction" in act:
-            tid = (act.get("removeChatItemAction") or {}).get("targetItemId")
-            if tid:
-                self.messageDeleted.emit(str(tid))
-            return
-        if "markChatItemAsDeletedAction" in act:
-            m = act.get("markChatItemAsDeletedAction") or {}
-            tid = m.get("targetItemId")
-            if tid:
-                self.messageDeleted.emit(str(tid))
-            return
-        if "markChatItemsByAuthorAsDeletedAction" in act:
-            m = act.get("markChatItemsByAuthorAsDeletedAction") or {}
-            ch = str(m.get("externalChannelId") or "")
-            for mid, author in list(self._authors.items()):
-                if ch and author == ch:
-                    self.messageDeleted.emit(mid)
-                    self._authors.pop(mid, None)
-            return
-        if "addLiveChatTickerItemAction" in act:
-            return
+    def _process_renderer(self, gen: int, r: dict, ui_ops: list) -> None:
+        """Converte um renderer de mensagem (texto/Super Chat) em modelo normalizado (nesta thread).
 
-    def _handle_item(self, item: dict, gen: int) -> None:
+        Casa o eco de mensagens enviadas por nós aqui mesmo (``_sent_pending``/``_recent_sent`` só
+        são acessados pela thread do poll e pela UI nos eventos de envio), para que o ``send()``
+        confirme na hora em que o eco chega, sem esperar o ``send_message`` inteiro.
+        """
+        if not isinstance(r, dict):
+            return
+        msg = self._msg_from_renderer(r)
+        plain = str(msg.get("content") or "")
+        mid = str(msg.get("id") or "")
+        ref = self._take_sent_by_echo(r, plain)
+        if ref:
+            if gen == self._gen:
+                # o eco da própria mensagem é a confirmação: confirma o pendente e entrega a
+                # mensagem já marcada com o ref, para o painel trocar o placeholder "enviando…"
+                # por ela sem duplicar. O eco é a 1ª confirmação e a resposta do `send_message`
+                # pode chegar depois com outro id; por isso o painel só remove o placeholder
+                # quando A MENSAGEM chega (não na confirmação isolada).
+                msg["echo_ref"] = ref
+                self.sendSucceeded.emit(ref, mid)
+                self.messageReceived.emit(msg)
+            # (o `_echoed_refs` garante que uma resposta atrasada do send_message não vire erro)
+            return
+        ui_ops.append(lambda msg=msg: self.messageReceived.emit(msg))
+
+    def _msg_from_renderer(self, r: dict) -> dict:
+        """Modelo normalizado de uma mensagem do chat (texto/Super Chat/eco da própria conta)."""
+        message = r.get("message")
+        runs = []
+        plain = ""
+        if isinstance(message, dict):
+            runs = message.get("runs") or []
+            if not runs and isinstance(message.get("content"), str):
+                plain = message["content"]
+        elif isinstance(message, str):
+            plain = message
+        if not runs and isinstance(r.get("runs"), list):
+            runs = r.get("runs") or []
+        if not runs and isinstance(r.get("message_runs"), list):
+            runs = r.get("message_runs") or []
+        if not plain and runs:
+            plain = _yt_text_of_runs(runs)
+        parts = _yt_runs_parts(runs) if runs else ([("text", plain)] if plain else [])
+        name = _text(r.get("authorName")) or _text(r.get("authorNameText")) or "Alguém"
+        ch_id = str(r.get("authorExternalChannelId") or "")
+        body_html = body_from_parts(parts, emote_height=24)
+        if r.get("isDeleted") or (r.get("deletedStateMessage") and not plain):
+            body_html = '<span style="color:#9a9aa5; font-style:italic;">mensagem removida</span>'
+        try:
+            ts = self._yt_ts(r.get("timestampUsec") or 0)
+        except Exception:  # noqa: BLE001
+            ts = datetime.now(timezone.utc).isoformat()
+        msg: dict = {
+            "id": str(r.get("id") or f"yt-{uuid.uuid4().hex[:12]}"),
+            "platform": "youtube", "content": plain, "body_html": body_html,
+            "badges_html": _yt_badges_html(r.get("authorBadges")),
+            "color": _yt_color_for(ch_id, name),
+            "created_at": ts,
+            "sender": {"username": name, "display_name": name},
+            "type": "message",
+            "meta": {"channel_id": ch_id, "client_message_id": str(r.get("clientMessageId") or "")},
+        }
+        amount = _text(r.get("purchaseAmountText")) or ""
+        if amount and "purchaseAmountText" in r:
+            msg["highlight"] = {"label": f"Super Chat {amount}", "color": "#f59e0b"}
+        return msg
+
+    def _msg_from_item(self, item: dict, gen: int, ui_ops: list) -> None:
+        """Traduz um item do chat (texto/Super Chat/membros/avisos) agendando os sinais na UI."""
         if not isinstance(item, dict):
             return
-        if "liveChatTextMessageRenderer" in item:
-            r = item["liveChatTextMessageRenderer"]
-            self._emit_msg(gen, self._msg_from_renderer(r))
-            return
-        if "liveChatPaidMessageRenderer" in item:
-            r = item["liveChatPaidMessageRenderer"]
-            msg = self._msg_from_renderer(r)
-            amount = _text(r.get("purchaseAmountText")) or ""
-            color = str(r.get("headerBackgroundColor") or "#f59e0b")
-            if amount:
-                msg["highlight"] = {"label": f"Super Chat {amount}", "color": "#f59e0b"}
-            # mensagem de Super Chat pode não ter texto
-            if not msg.get("body_html") and not msg.get("content"):
-                msg["body_html"] = '<span style="color:#ff9a1f;">enviou um Super Chat</span>'
-            self._emit_msg(gen, msg)
-            return
-        if "liveChatMembershipItemRenderer" in item:
-            r = item["liveChatMembershipItemRenderer"]
-            name = _text(r.get("authorName")) or "Alguém"
-            sub = _yt_text_of_runs((r.get("headerSubtext") or {}).get("runs"))
-            text = f"⭐ {name} — {sub or 'membro do canal'}"
-            msg_text = _yt_text_of_runs((r.get("message") or {}).get("runs")) if isinstance(r.get("message"), dict) else ""
-            parts = [("text", text)] + ([("text", " — " + msg_text)] if msg_text else [])
-            self._emit_msg(gen, {
-                "id": str(r.get("id") or f"ytm-{uuid.uuid4().hex[:10]}"), "platform": "youtube",
-                "content": text, "body_html": body_from_parts(parts, emote_height=24),
-                "color": "#86d86a", "created_at": self._yt_ts(r.get("timestampUsec")),
-                "sender": {"username": "youtube", "display_name": ""}, "type": "membership",
-                "meta": {"channel_id": str(r.get("authorExternalChannelId") or "")},
-            })
+        for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
+            if key in item and isinstance(item[key], dict):
+                self._process_renderer(gen, item[key], ui_ops)
+                return
+        if isinstance(item.get("liveChatMembershipItemRenderer"), dict):
+            self._process_membership(gen, item["liveChatMembershipItemRenderer"], ui_ops)
             return
         if "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer" in item:
             r = item["liveChatSponsorshipsGiftPurchaseAnnouncementRenderer"]
-            self.noticeReceived.emit("🎁 " + (self._gift_text(r) or "Alguém presenteou membros do canal!"), "accent")
+            text = "🎁 " + (self._gift_text(r) or "Alguém presenteou membros do canal!")
+            ui_ops.append(lambda t=text: self.noticeReceived.emit(t, "accent"))
             return
         if "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer" in item:
             r = item["liveChatSponsorshipsGiftRedemptionAnnouncementRenderer"]
             name = _text(r.get("authorName")) or "Alguém"
-            self.noticeReceived.emit(f"🎁 {name} recebeu um presente de membro do canal!", "accent")
+            text = f"🎁 {name} recebeu um presente de membro do canal!"
+            ui_ops.append(lambda t=text: self.noticeReceived.emit(t, "accent"))
             return
         if "liveChatViewerEngagementMessageRenderer" in item:
             r = item["liveChatViewerEngagementMessageRenderer"]
             text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
             if text:
-                self.noticeReceived.emit(text, "muted")
+                ui_ops.append(lambda t=text: self.noticeReceived.emit(t, "muted"))
             return
         if "giftMessageViewModel" in item:
             g = item["giftMessageViewModel"]
@@ -2115,21 +2832,37 @@ class YouTubeChatAdapter(ChatAdapter):
             if isinstance(g.get("text"), dict):
                 text = _text(g["text"])
             if author or text:
-                self.noticeReceived.emit(f"🎁 {author} {text}".strip(), "accent")
+                full = f"🎁 {author} {text}".strip()
+                ui_ops.append(lambda t=full: self.noticeReceived.emit(t, "accent"))
             return
         if "liveChatPlaceholderItemRenderer" in item:
             return
-        # outros tipos: tenta extrair texto genérico
         name = _text(item.get("authorName"))
         text = _yt_text_of_runs((item.get("message") or {}).get("runs")) if isinstance(item.get("message"), dict) else ""
         if name and text:
-            self._emit_msg(gen, {
+            msg = {
                 "id": str(item.get("id") or f"yt-{uuid.uuid4().hex[:10]}"), "platform": "youtube",
                 "content": text, "body_html": body_from_parts([("text", text)], emote_height=24),
                 "color": _yt_color_for(str(item.get("authorExternalChannelId") or ""), name),
-                "created_at": self._yt_ts(item.get("timestampUsec")),
+                "created_at": self._yt_ts(item.get("timestampUsec") or 0),
                 "sender": {"username": name, "display_name": name}, "type": "message", "meta": {},
-            })
+            }
+            ui_ops.append(lambda m=msg: self.messageReceived.emit(m))
+
+    def _process_membership(self, gen: int, r: dict, ui_ops: list) -> None:
+        name = _text(r.get("authorName")) or "Alguém"
+        sub = _yt_text_of_runs((r.get("headerSubtext") or {}).get("runs"))
+        text = f"⭐ {name} — {sub or 'membro do canal'}"
+        msg_text = _yt_text_of_runs((r.get("message") or {}).get("runs")) if isinstance(r.get("message"), dict) else ""
+        parts = [("text", text)] + ([("text", " — " + msg_text)] if msg_text else [])
+        msg = {
+            "id": str(r.get("id") or f"ytm-{uuid.uuid4().hex[:10]}"), "platform": "youtube",
+            "content": text, "body_html": body_from_parts(parts, emote_height=24),
+            "color": "#86d86a", "created_at": self._yt_ts(r.get("timestampUsec") or 0),
+            "sender": {"username": "youtube", "display_name": ""}, "type": "membership",
+            "meta": {"channel_id": str(r.get("authorExternalChannelId") or "")},
+        }
+        ui_ops.append(lambda m=msg: self.messageReceived.emit(m))
 
     @staticmethod
     def _gift_text(r: dict) -> str:
@@ -2149,26 +2882,6 @@ class YouTubeChatAdapter(ChatAdapter):
         except Exception:  # noqa: BLE001
             return datetime.now(timezone.utc).isoformat()
 
-    def _msg_from_renderer(self, r: dict) -> dict:
-        runs = (r.get("message") or {}).get("runs") or []
-        parts = _yt_runs_parts(runs)
-        plain = _yt_text_of_runs(runs)
-        name = _text(r.get("authorName")) or "Alguém"
-        ch_id = str(r.get("authorExternalChannelId") or "")
-        body_html = body_from_parts(parts, emote_height=24)
-        if r.get("isDeleted") or (r.get("deletedStateMessage") and not plain):
-            body_html = '<span style="color:#9a9aa5; font-style:italic;">mensagem removida</span>'
-        msg: dict = {
-            "id": str(r.get("id") or f"yt-{uuid.uuid4().hex[:12]}"),
-            "platform": "youtube", "content": plain, "body_html": body_html,
-            "badges_html": _yt_badges_html(r.get("authorBadges")),
-            "color": _yt_color_for(ch_id, name),
-            "created_at": self._yt_ts(r.get("timestampUsec")),
-            "sender": {"username": name, "display_name": name},
-            "type": "message", "meta": {"channel_id": ch_id},
-        }
-        return msg
-
     def send(self, content: str, message_ref: str) -> None:
         if not (self.account and self.client.logged_in):
             self.sendFailed.emit(message_ref, "Entre na sua conta YouTube para enviar mensagens.")
@@ -2178,15 +2891,57 @@ class YouTubeChatAdapter(ChatAdapter):
             return
         vid, cid = self._video_id, self._channel_id
         client_id = str(uuid.uuid4())
+        gen = self._gen
+        # o eco desta mensagem confirma o envio (send_message pode ser lento: attestation/anti-bot);
+        # o texto fica registrado para casar o eco caso o YouTube não replique o clientMessageId
+        tkey = (content or "").strip()
+        panel_echoed = self._echoed_refs
+        panel_echoed.pop(message_ref, None)
+        with self._state_lock:
+            self._sent_pending[client_id] = {"ref": message_ref, "content": content, "echo_text": tkey,
+                                             "at": time.time()}
+            if tkey:
+                self._recent_sent[tkey] = (message_ref, time.time())
+        # acorda o poll: o eco da mensagem chega no próximo get_live_chat (não esperar o timeoutMs)
+        self._wake.set()
 
         def work():
-            self.client.send_live_chat_message(vid, cid, content, client_id)
-            return True
+            res = self.client.send_live_chat_message(vid, cid, content, client_id)
+            if isinstance(res, dict) and res.get("refused"):
+                return {"refused": str(res.get("refused")), "message_id": ""}
+            return {"refused": "", "message_id": str((res or {}).get("message_id") or "") if isinstance(res, dict) else ""}
 
-        def done(_res) -> None:
-            self.sendSucceeded.emit(message_ref, "")
+        def forget() -> bool:
+            """Remove os registros de eco desta mensagem; devolve True se o eco já chegou."""
+            with self._state_lock:
+                echoed = bool(panel_echoed.pop(message_ref, False))
+                # se o eco já chegou (e a mensagem já está confirmada), não mexe nos registros
+                # (o texto pode já ter sido casado com a PRÓXIMA mensagem idêntica)
+                if not echoed:
+                    entry = self._sent_pending.get(client_id)
+                    if entry is not None and entry.get("ref") == message_ref:
+                        self._sent_pending.pop(client_id, None)
+                    if tkey and self._recent_sent.get(tkey, ("", 0))[0] == message_ref:
+                        self._recent_sent.pop(tkey, None)
+            return echoed
+
+        def done(res) -> None:
+            if gen != self._gen:
+                return
+            echo_done = forget()
+            refused = str((res or {}).get("refused") or "") if isinstance(res, dict) else ""
+            if refused:
+                if echo_done:
+                    return  # o eco já confirmou (ex.: recusa atrasada demais): não gera falso erro
+                self.sendFailed.emit(message_ref, refused)
+                return
+            self.sendSucceeded.emit(message_ref, str(res.get("message_id") or "") if isinstance(res, dict) else "")
 
         def fail(message: str, _tb: str) -> None:
+            if gen != self._gen:
+                return
+            if forget():
+                return
             self.sendFailed.emit(message_ref, message or "Falha ao enviar a mensagem.")
 
         run_async(work, on_done=done, on_error=fail)
@@ -2198,6 +2953,8 @@ class YouTubeChatAdapter(ChatAdapter):
             "id": None, "content": content, "type": "message", "platform": "youtube",
             "color": "#ff8a80", "sender": {"username": name, "display_name": name},
         }
+
+
 
 
 class YouTubeCommentsAdapter(ChatAdapter):

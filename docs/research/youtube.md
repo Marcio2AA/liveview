@@ -460,7 +460,8 @@ Action / item kinds seen live:
 | `liveChatPaidStickerRenderer`, `liveChatSponsorshipsGiftPurchaseAnnouncementRenderer`, `liveChatSponsorshipsGiftRedemptionAnnouncementRenderer`, `liveChatAutoModMessageRenderer`, `liveChatModeChangeMessageRenderer` | **NOT VERIFIED** | YouTube.js `livechat/items/*` |
 | `markChatItemsByAuthorAsDeletedAction` | **NOT VERIFIED** | YouTube.js: `{externalChannelId, deletedStateMessage}` (delete all messages by author) |
 | `markChatItemAsDeletedAction` | **NOT VERIFIED** | YouTube.js: `{targetItemId, deletedStateMessage}` |
-| `replaceChatItemAction`, `addLiveChatTickerItemAction`, `removeBannerForLiveChatCommand`, `updateLiveChatPollAction`, `showLiveChatActionPanelAction` | **NOT VERIFIED** | YouTube.js `livechat/*` |
+| `replaceChatItemAction`, `addLiveChatTickerItemAction`, `removeBannerForLiveChatCommand` | **NOT VERIFIED** | YouTube.js `livechat/*` |
+| `showLiveChatActionPanelAction`, `updateLiveChatPollAction`, `closeLiveChatActionPanelAction` | **VERIFIED LIVE** (anônimo) | ver §1.11 |
 
 Renderer ownership on the client: keep a dict `id -> {authorChannelId, ...}` from `addChatItemAction` so `removeChatItemAction.targetItemId` and `markChatItemsByAuthorAsDeletedAction.externalChannelId` can delete the right rows.
 
@@ -502,6 +503,40 @@ def live_message_params(video_id, channel_id):
 ```
 
 Response: `actions[]` with `addChatItemAction` (the sent message; note newer web UI may answer with `dimChatItemAction` on refusal, and `runAttestationCommand` if a BotGuard attestation is demanded). Requires signed-in cookies + SAPISIDHASH headers; may fail for subscribers-only / slow mode / blocked users. Treat as best-effort with clear error surfacing.
+
+**Eco da própria mensagem (VERIFIED LIVE, anônimo):** o chat devolve as mensagens do *próprio* usuário como `addChatItemAction.item.liveChatTextMessageRenderer` com `message: {"runs": [...]}` (o mesmo formato das demais). O servidor pode ecoar com um `clientMessageId` diferente do enviado — casar também pelo texto normalizado. Em `send_message` a resposta de sucesso traz `actions[].addChatItemAction.item.liveChatTextMessageRenderer.id`; validar a recusa pelos **dicionários** (`dimChatItemAction`, `runAttestationCommand`, `error`), nunca por `json.dumps` (textos com acento viram `\u00e3`).
+
+### 1.11 Enquetes no chat ao vivo — VERIFIED LIVE (anônimo; leitura)
+
+Observado numa live com enquete (`PQYryideCls`, 2026-12-21). A enquete chega pelo poll de `live_chat/get_live_chat` em **três ações**:
+
+| Ação | Quando | Forma observada |
+|---|---|---|
+| `showLiveChatActionPanelAction` | enquete aberta | `panelToShow.liveChatActionPanelRenderer.contents.pollRenderer` com `liveChatPollId`, `header.pollHeaderRenderer.{pollQuestion.runs, metadataText.runs ("@autor • há 40 min. • 0 votos"), liveChatPollType: "LIVE_CHAT_POLL_TYPE_CREATOR", thumbnail}` e `choices[].{text.runs (texto + emoji), selected, voteRatio (0..1), votePercentage.simpleText ("57%"), signinEndpoint}` |
+| `updateLiveChatPollAction` | a cada ~2 s enquanto há enquete | `pollToUpdate.pollRenderer` com `choices` (percentuais, `voteRatio`, `selected`) e `header` **sem** a pergunta (só `metadataText`); fundir com o estado anterior |
+| `closeLiveChatActionPanelAction` | enquete encerrada/substituída | `targetPanelId: "live-chat-action-panel"` (ou o `id` do painel) |
+| outro `showLiveChatActionPanelAction` | outro painel ocupou o lugar | `contents` sem `pollRenderer` ⇒ a enquete anterior acabou |
+
+- O `liveChatPollId` (ex.: `ChwKGkNNZl9fZXZBNVpnREZaMlJMUWtkUTVveUx3`) é um base64 de `{field 1: "CMf__evA5ZgDFZ2RLQkdQ5oyLw"}`; não mudar entre abertura/atualização.
+- `frameworkUpdates.entityBatchUpdate.mutations[].payload.liveChatPollStateEntity` repete o estado: `metadataText.runs` ("@autor • há 41 min. • 5 votos"), `pollChoiceStates[{key: índice, value: {voteRatio, votePercentage.runs}}]`. Não traz o id da enquete: aplicar só à enquete aberta.
+- Emoji das opções: o run do emoji vem como `{"emoji": {"emojiId": "1f534", "shortcuts": [":red_circle:"], "image": {"thumbnails": [...]}}}`; o símbolo visível está em `shortcuts[0]` (ex.: "🔴").
+- **Voto:** `POST /youtubei/v1/live_chat/send_live_chat_vote` (nome tirado do bundle `live_chat_base` do YT: `sendLiveChatVoteEndpoint`), corpo `{"context": ctx, "params": "<base64(encodeURIComponent(base64(protobuf)))>"}`. Protobuf inferido: `{field 1 (bytes): {field 1 (string): liveChatPollId, field 2 (varint): índice da escolha}}`. **NOT VERIFIED com login** (anônimo: 404 no endpoint errado / 401 no certo): se o voto real for recusado, conferir a ordem dos campos (o Chrome envia `params` gerado pelo próprio player; checar a chamada real no DevTools logado). Depois de votar, o `selected: true` só aparece quando o poll seguinte carrega o estado: reler `next` → `get_live_chat`.
+- Existe ainda `pollRenderer` dentro de `/next` (painel "Enquetes" da página de vídeo): mesma forma, `choices[]` com `voteRatio`/`votePercentage` e `header.pollHeaderRenderer.pollQuestion`, `liveChatPollId` no topo.
+
+### 1.12 Registro no histórico (beacon de videostats) — VERIFIED (anônimo; o registro na conta depende de cookies)
+
+O histórico do YouTube (`browse FEhistory`) só recebe vídeos assistidos quando o player manda os sinais de **videostats**; tocar via yt-dlp + mpv não registra nada. O `player` (Web) devolve `playbackTracking`:
+
+```text
+videostatsPlaybackUrl  https://s.youtube.com/api/stats/playback?cl=…&docid=<id>&len=<s>&plid=…&of=…
+videostatsWatchtimeUrl https://s.youtube.com/api/stats/watchtime?…
+atrUrl                 https://s.youtube.com/api/stats/atr?c=WEB&docid=<id>&len=214&plid=…&ver=2&vm=…
+```
+
+- Trocar `s.youtube.com` por **`www.youtube.com`** (204 = aceito, anônimo VERIFIED LIVE); o site envia **POST** `application/x-www-form-urlencoded` com `ver=2&c=WEB&cver=<ytcfg>&cpn=<16 chars>&docid&el=detailpage&ns=yt&len&…`, mais `Content-Type`, `Origin`/`Referer: https://www.youtube.com/`.
+- Para registrar na **conta**: mesmos headers do InnerTube autenticado (`Cookie` + `Authorization: SAPISIDHASH …` + `X-Goog-AuthUser`/`X-Goog-PageId`). ⚠️ NOT VERIFIED com login real.
+- Parâmetros observados no site: `playback` no início (`pbt/bt/et/rt/ve=2/state=playing`), `watchtime` a cada ~15–30 s (`st` = último progresso enviado, `et` = atual, `state=playing|paused`, `final=0`) e `watchtime` final (`final=1, state=ended`) ao fechar/concluir. Em vídeos com `atrUrl`, o `/api/stats/atr` vem junto do `playback`.
+- `FEhistory` pode levar alguns segundos para listar o vídeo recém-assistido: recarregar após alguns segundos e manter no topo a entrada otimista local até o servidor devolver.
 
 ---
 

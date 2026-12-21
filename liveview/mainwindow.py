@@ -194,6 +194,9 @@ class MainWindow(QMainWindow):
         p.playbackLoading.connect(self._on_playback_loading)
         p.playbackStarted.connect(self._on_playback_started)
         p.playbackEnded.connect(self._on_playback_ended)
+        p.playbackProgress.connect(self._on_playback_progress)
+        p.playbackClosed.connect(self._on_playback_closed)
+        p.playbackFinished.connect(self._on_playback_finished)
         p.selectionChanged.connect(self._on_player_selection)
         p.emptyChanged.connect(self._on_player_empty)
         p.openChannelRequested.connect(self._open_channel_for_request)
@@ -417,6 +420,30 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar_active()
         self._update_title()
         self._update_now_playing()
+
+    def _on_playback_progress(self, _idx: int, request, watched: float) -> None:
+        ws = self.workspaces.get("youtube")
+        if ws is not None and getattr(request, "platform", "") == "youtube":
+            try:
+                ws.on_playback_progress(request, watched)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_playback_closed(self, _idx: int, request, watched: float) -> None:
+        ws = self.workspaces.get("youtube")
+        if ws is not None and getattr(request, "platform", "") == "youtube":
+            try:
+                ws.on_playback_closed(request, watched)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_playback_finished(self, _idx: int, request, watched: float) -> None:
+        ws = self.workspaces.get("youtube")
+        if ws is not None and getattr(request, "platform", "") == "youtube":
+            try:
+                ws.on_playback_ended(request, watched)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _on_player_selection(self, request) -> None:
         self._refresh_sidebar_active()

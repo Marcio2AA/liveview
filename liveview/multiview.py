@@ -16,6 +16,7 @@ próprio widget Qt (veja `video.py`/`libmpv_backend.py`).
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
@@ -79,6 +80,11 @@ class StreamSlot(QFrame):
         self.generation = 0
         self.last_error = ""
         self._started = False
+        # beacon de histórico: requisição em reprodução, segundos assistidos, última posição
+        self.watched_request: StreamRequest | None = None
+        self._watched = 0.0
+        self._watch_pos = 0.0
+        self._watch_emit = 0.0
 
         self.player = create_mpv_controller(self)
         self.player.fileLoaded.connect(self._on_file_loaded)
@@ -206,6 +212,10 @@ class StreamSlot(QFrame):
         self.variant_id = None
         self.audio_id = None
         self.last_error = ""
+        self.watched_request = None
+        self._watched = 0.0
+        self._watch_pos = 0.0
+        self._watch_emit = 0.0
         self.set_status("empty", "")
         self._show_placeholder("", "")
         self.set_focused(False, False)
@@ -230,6 +240,17 @@ class StreamSlot(QFrame):
         if initial:
             self.variant_id = plan.selected_variant or None
             self.audio_id = plan.selected_audio or None
+        # acompanha a reprodução para o beacon de histórico (só VOD do YouTube; sem live)
+        try:
+            req = self.request
+            if req is not None and not plan.is_live and getattr(req, "platform", "") == "youtube" and getattr(req, "kind", "") == "video":
+                if self.watched_request is not req or initial:
+                    self.watched_request = req
+                    self._watched = 0.0
+                    self._watch_pos = 0.0
+                    self._watch_emit = 0.0
+        except Exception:  # noqa: BLE001
+            pass
         self.set_status("loading", "")
         if initial or self.stack.currentWidget() is not self.video_page:
             title = plan.title or (self.request.title if self.request else "") or "Carregando…"
@@ -433,6 +454,9 @@ class MultiViewWidget(QWidget):
     slotClosed = Signal(int)                      # idx
     streamEnded = Signal(int, str)                # idx, motivo
     streamError = Signal(int, str)                # idx, mensagem
+    slotClosedByUser = Signal(int, object, float) # idx, request, segundos assistidos (fechou a tela)
+    slotVideoFinished = Signal(int, object, float) # idx, request, segundos assistidos (VOD chegou ao fim)
+    playbackProgress = Signal(int, object, float)  # idx, request, segundos assistidos (periódico)
     emptyChanged = Signal(bool)
     toastRequested = Signal(str)
     openChannelRequested = Signal(object)         # StreamRequest
@@ -816,7 +840,14 @@ class MultiViewWidget(QWidget):
             return
         s = self.slots[idx]
         was_occupied = s.occupied
+        req = s.watched_request
+        watched = float(getattr(s, "_watched", 0.0) or 0.0)
         s.reset()
+        if was_occupied and req is not None:
+            try:
+                self.slotClosedByUser.emit(idx, req, watched)
+            except Exception:  # noqa: BLE001
+                pass
         if was_occupied and idx == self._selected:
             for j, other in enumerate(self.slots):
                 if j != idx and other.occupied:
@@ -848,7 +879,9 @@ class MultiViewWidget(QWidget):
         self._update_empty_state()
         self._sync_controls()
 
-    def _on_slot_status(self, idx: int, _status: str) -> None:
+    def _on_slot_status(self, idx: int, status: str) -> None:
+        if status == "ended" and 0 <= idx < MAX_SLOTS:
+            self._on_slot_ended_tracked(self.slots[idx])
         if idx == self._selected:
             self._sync_controls()
 
@@ -898,6 +931,10 @@ class MultiViewWidget(QWidget):
             s.shutdown()
 
     # -- notificações internas dos slots ---------------------------------------
+    def _on_slot_ended_tracked(self, s: StreamSlot) -> None:
+        if s.plan is not None and not s.plan.is_live:
+            self._on_slot_video_finished(s)
+
     def _on_slot_pause(self, s: StreamSlot) -> None:
         if s.idx != self._selected:
             return
@@ -918,6 +955,7 @@ class MultiViewWidget(QWidget):
         self._sync_mute_button()
 
     def _on_slot_position(self, s: StreamSlot, pos: float, dur: float) -> None:
+        self._track_watched(s, pos)
         if s.idx != self._selected:
             return
         plan = s.plan
@@ -931,6 +969,45 @@ class MultiViewWidget(QWidget):
         if not self._dragging:
             self.seek_slider.setValue(int(pos))
             self.time_label.setText(f"{format_duration(pos)} / {format_duration(dur)}")
+
+    def _track_watched(self, s: StreamSlot, pos: float) -> None:
+        """Acumula o tempo assistido de um slot (para o beacon de histórico do YouTube)."""
+        try:
+            pos = float(pos or 0.0)
+        except (TypeError, ValueError):
+            pos = 0.0
+        if pos < 0:
+            return
+        prev = float(getattr(s, "_watch_pos", 0.0) or 0.0)
+        delta = pos - prev
+        # seek para frente/trás: só conta o trecho realmente tocado (limitado a 2 s por atualização)
+        if 0 < delta <= 4.0:
+            s._watched = float(getattr(s, "_watched", 0.0) or 0.0) + delta
+        s._watch_pos = pos
+        now = time.monotonic()
+        last_emit = float(getattr(s, "_watch_emit", 0.0) or 0.0)
+        watched = float(getattr(s, "_watched", 0.0) or 0.0)
+        # emite a cada ~15 s (ou a cada 5 s assistidos quando o relógio de parede não avançou,
+        # ex.: relógio congelado/simulado)
+        if s.watched_request is not None and watched >= 5.0 and (
+            (now - last_emit) >= 15.0 or (watched - float(getattr(s, "_watch_emit_at", 0.0) or 0.0)) >= 5.0
+        ):
+            s._watch_emit = now
+            s._watch_emit_at = watched
+            try:
+                self.playbackProgress.emit(s.idx, s.watched_request, watched)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_slot_video_finished(self, s: StreamSlot) -> None:
+        """VOD chegou ao fim: avisa o workspace para encerrar o registro no histórico."""
+        req = s.watched_request
+        if req is None:
+            return
+        try:
+            self.slotVideoFinished.emit(s.idx, req, float(getattr(s, "_watched", 0.0) or 0.0))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_slot_duration(self, s: StreamSlot, dur: float) -> None:
         if s.idx != self._selected:

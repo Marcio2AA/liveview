@@ -53,6 +53,9 @@ class PlayerController(QObject):
     playbackLoading = Signal(object)           # request (começou a carregar)
     playbackStarted = Signal(object, object)   # request, plan
     playbackEnded = Signal(int)                # slot fechado
+    playbackProgress = Signal(int, object, float)  # idx, request, segundos assistidos (periódico)
+    playbackClosed = Signal(int, object, float)    # idx, request, segundos assistidos (tela fechada)
+    playbackFinished = Signal(int, object, float)  # idx, request, segundos assistidos (VOD terminou)
     selectionChanged = Signal(object)          # request selecionado (ou None)
     emptyChanged = Signal(bool)
     openChannelRequested = Signal(object)      # request
@@ -82,6 +85,9 @@ class PlayerController(QObject):
         self.mv.streamReloaded.connect(self._on_stream_reloaded)
         self.mv.slotClosed.connect(self._on_slot_closed)
         self.mv.streamEnded.connect(self._on_stream_ended)
+        self.mv.playbackProgress.connect(self.playbackProgress.emit)
+        self.mv.slotClosedByUser.connect(self._on_slot_closed_by_user)
+        self.mv.slotVideoFinished.connect(self.playbackFinished.emit)
         self.mv.streamError.connect(self._on_stream_error)
         self.mv.emptyChanged.connect(self._on_empty_changed)
         self.mv.toastRequested.connect(self.toastRequested.emit)
@@ -215,6 +221,9 @@ class PlayerController(QObject):
         self._sync_chat_visibility()
         self.page.refresh_top()
         self.playbackEnded.emit(idx)
+
+    def _on_slot_closed_by_user(self, idx: int, request, watched: float) -> None:
+        self.playbackClosed.emit(idx, request, watched)
 
     def _on_stream_ended(self, idx: int, reason: str) -> None:
         self.chat_hub.close_chat(idx)

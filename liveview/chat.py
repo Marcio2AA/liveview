@@ -48,11 +48,14 @@ from .chat_utils import (
 from .emote_providers import ExternalEmote, ExternalEmoteSet
 from .emotes import EmotesPanel
 from .icons import icon
+from .poll_widget import PollCard
+from .polls import poll_key
 from .util import ellipsis
 
 MAX_MESSAGES = 400
 SEND_GAP_MS = 650      # intervalo entre partes de uma mensagem longa
-SEND_TIMEOUT_MS = 30000
+SEND_TIMEOUT_MS = 60000
+SLOW_SEND_MS = 3000    # após isso, mostra "enviando…" (o envio segue; o eco confirma)
 
 _SRC_RE = re.compile(r'src="((?:emote|badge)://[^"]+)"')
 
@@ -320,6 +323,19 @@ class ChatPanel(QFrame):
         self._send_timer.setSingleShot(True)
         self._send_timer.timeout.connect(self._on_send_timeout)
 
+        # enquetes: estado por live (quando ocultas) e voto em andamento
+        self._poll: dict | None = None
+        self._poll_hidden: set[str] = set()      # ids ocultados pelo usuário nesta live
+        self._polls_seen: set[str] = set()        # ids já anunciados (aviso único)
+        self._vote_pending: str = ""              # poll_id aguardando confirmação do voto
+        self._poll_closed_ids: set[str] = set()
+        self._stuck = False                       # envio que não respondeu: segue confirmando pelo eco
+
+        # atualiza o "enviando" só se o envio continuar sem resposta por um tempo
+        self._slow_timer = QTimer(self)
+        self._slow_timer.setSingleShot(True)
+        self._slow_timer.timeout.connect(self._on_slow_send)
+
         self._anim_timer = QTimer(self)
         self._anim_timer.setInterval(50)
         self._anim_timer.timeout.connect(self._on_anim_tick)
@@ -407,6 +423,13 @@ class ChatPanel(QFrame):
         uw.addStretch(1)
         self.unread_wrap.setVisible(False)
         root.addWidget(self.unread_wrap)
+
+        # cartão de enquete (acima do compositor; oculto quando não há enquete)
+        self.poll_card = PollCard(self)
+        self.poll_card.voteRequested.connect(self._on_vote_requested)
+        self.poll_card.dismissed.connect(self._on_poll_dismissed)
+        self.poll_card.set_login_callback(self.loginRequested.emit)
+        root.addWidget(self.poll_card)
 
         # seletor de emotes (oculto até clicar no botão)
         self.emote_panel = EmotesPanel(self.loader)
@@ -497,6 +520,14 @@ class ChatPanel(QFrame):
                 placeholder = getattr(self.adapter, "composer_placeholder", placeholder) or placeholder
             self.edit.setPlaceholderText(placeholder)
         self._update_counter()
+        try:
+            self.poll_card.set_logged_in(bool(self.account))
+
+            if self._poll is not None:
+                self._poll = dict(self._poll, logged_in=bool(self.account))
+                self.poll_card.set_poll({**self._poll, "vote_pending": self._vote_pending == self._poll.get("id")})
+        except Exception:  # noqa: BLE001
+            pass
 
     # -- abrir / fechar canal ----------------------------------------------
     def open(self, adapter, channel: dict, account: dict | None) -> None:
@@ -529,6 +560,8 @@ class ChatPanel(QFrame):
         adapter.sendFailed.connect(self._on_send_error)
         adapter.chatEnded.connect(self._on_adapter_chat_ended)
         adapter.authInvalid.connect(self.authInvalid.emit)
+        adapter.pollUpdated.connect(self._on_poll_updated)
+        adapter.voteFinished.connect(self._on_vote_finished)
 
         label = channel.get("username") or channel.get("title") or channel.get("slug") or "Chat"
         prefix = getattr(adapter, "panel_title_prefix", "Chat") or "Chat"
@@ -542,6 +575,15 @@ class ChatPanel(QFrame):
         self._stick_bottom = True
         self._has_history = False
         self._hide_unread()
+        self._poll = None
+        self._poll_hidden = set()
+        self._polls_seen = set()
+        self._vote_pending = ""
+        self._poll_closed_ids = set()
+        try:
+            self.poll_card.clear()
+        except Exception:  # noqa: BLE001
+            pass
         self._set_status("connecting")
         self._apply_account_state()
         if getattr(adapter, "supports_emotes", False):
@@ -562,7 +604,7 @@ class ChatPanel(QFrame):
                 adapter.historyReady, adapter.messageReceived, adapter.messageDeleted, adapter.chatCleared,
                 adapter.pinnedChanged, adapter.noticeReceived, adapter.statusChanged, adapter.streamEvent,
                 adapter.emotesReady, adapter.sendSucceeded, adapter.sendFailed, adapter.chatEnded,
-                adapter.authInvalid,
+                adapter.authInvalid, adapter.pollUpdated, adapter.voteFinished,
             ):
                 try:
                     sig.disconnect()
@@ -582,7 +624,15 @@ class ChatPanel(QFrame):
         self._send_index = 0
         self._send_total = 0
         self._sending = False
+        self._stuck = False
+        self._slow_timer.stop()
         self._inflight_ref = ""
+        self._poll = None
+        self._poll_hidden = set()
+        self._polls_seen = set()
+        self._vote_pending = ""
+        self._poll_closed_ids = set()
+        self.poll_card.clear()
         self._clear_messages()
         self._hide_pinned()
         self._hide_unread()
@@ -656,17 +706,25 @@ class ChatPanel(QFrame):
             return
         msg_id = msg.get("id")
         key = str(msg_id) if msg_id is not None else ""
-        ref = str(msg.get("ref") or message_ref_of(msg) or "")
+        ref = str(msg.get("ref") or message_ref_of(msg) or msg.get("echo_ref") or "")
         pending_ref = ""
         if ref and ref in self._pending:
             pending_ref = ref
         elif key and key in self._pending_by_id:
             pending_ref = self._pending_by_id[key]
+        # a mensagem (que cansa de ser o eco da nossa) já chegou: o placeholder "enviando…"
+        # deve dar lugar a ela, logo antes de inseri-la no fim do chat
         if pending_ref:
-            self._resolve_pending(pending_ref)
+            self._remove_pending_view(pending_ref)
         if key and key in self._msg_ids:
+            if pending_ref:
+                self._resolve_pending(pending_ref)
             return
         self._add_message(msg, force_stick=False)
+        if pending_ref:
+            # a mensagem já está na tela: o placeholder cumpriu o papel (mesmo que o id do eco e
+            # o id da resposta do envio sejam diferentes, não sobra "pendente")
+            self._resolve_pending(pending_ref)
 
     def _on_adapter_deleted(self, mid) -> None:
         if mid is None:
@@ -758,6 +816,102 @@ class ChatPanel(QFrame):
         self._send_queue = []
         self._apply_account_state()
         self.chatEnded.emit(reason)
+
+    # -- enquetes ------------------------------------------------------------
+    def _on_poll_updated(self, poll: dict) -> None:
+        if self.adapter is None or not isinstance(poll, dict):
+            return
+        pid = poll_key(poll)
+        if not pid:
+            return
+        event = str(poll.get("event") or "update")
+        closed = bool(poll.get("closed")) or event == "close"
+        if closed:
+            self._poll_closed_ids.add(pid)
+        poll = dict(poll, closed=closed)
+        # guarda sempre o estado mais recente (mesmo oculto), para reabrir ao trocar/voltar
+        choices = []
+        for ch in poll.get("choices") or []:
+            c = dict(ch)
+            if not closed:
+                c["server_selected"] = bool(c.get("selected"))
+            choices.append(c)
+        poll = dict(poll, choices=choices)
+        pending = (self._vote_pending == pid)
+        self._poll = poll
+        if pid in self._poll_hidden:
+            return
+        if closed and not (choices and any(c.get("has_vote_data") or c.get("selected") for c in choices)) and not poll.get("meta_text"):
+            # encerrada sem dados de resultado: apenas some
+            self.poll_card.clear()
+            return
+        if event == "open" and pid not in self._polls_seen:
+            self._polls_seen.add(pid)
+            # aviso discreto e único (não rouba o foco de quem digita)
+            self._add_notice(f"Nova enquete no chat: {ellipsis(str(poll.get('question') or ''), 90)}", tone="accent")
+        self.poll_card.set_logged_in(bool(self.account))
+        self.poll_card.set_poll(dict(poll, logged_in=bool(self.account), vote_pending=pending))
+
+    def _on_poll_dismissed(self, poll_id: str) -> None:
+        if poll_id:
+            self._poll_hidden.add(poll_id)
+
+    def _on_vote_requested(self, poll_id: str, index: int) -> None:
+        adapter = self.adapter
+        if adapter is None or not poll_id:
+            return
+        if self.account is None:
+            self.loginRequested.emit()
+            return
+        if self._vote_pending:
+            return  # um voto por vez
+        poll = self._poll or {}
+        if poll_key(poll) != poll_id:
+            return
+        if poll.get("closed"):
+            self.poll_card.set_error("Esta enquete já foi encerrada.")
+            return
+        self._vote_pending = poll_id
+        # otimista: marca a escolha e mostra "registrando…" antes de a rede confirmar
+        choices = []
+        for ch in poll.get("choices") or []:
+            c = dict(ch)
+            c["selected"] = int(c.get("index") or 0) == int(index)
+            choices.append(c)
+        optimistic = dict(poll, choices=choices, vote_pending=True, logged_in=bool(self.account))
+        self._poll = optimistic
+        self.poll_card.set_poll(optimistic, clear_error=True)
+        try:
+            adapter.vote(poll_id, int(index))
+        except Exception as exc:  # noqa: BLE001
+            self._on_vote_finished(poll_id, int(index), False, str(exc))
+
+    def _on_vote_finished(self, poll_id: str, index: int, ok: bool, error: str) -> None:
+        if self.adapter is None:
+            return
+        if self._vote_pending != poll_id:
+            return
+        self._vote_pending = ""
+        poll = self._poll or {}
+        if ok:
+            if poll_key(poll) == poll_id:
+                self._poll = dict(poll, vote_pending=False)
+                self.poll_card.set_poll(self._poll, clear_error=True)
+                self._add_notice(f"Voto registrado na enquete: {ellipsis(str(poll.get('question') or ''), 70)}", tone="accent")
+            return
+        message = error or "Não foi possível registrar o voto."
+        if poll_key(poll) == poll_id:
+            # reverte TODAS as escolhas otimistas voltando ao que o servidor tinha marcado
+            choices = []
+            for ch in poll.get("choices") or []:
+                c = dict(ch)
+                c["selected"] = bool(ch.get("server_selected"))
+                choices.append(c)
+            self._poll = dict(poll, choices=choices, vote_pending=False)
+            self.poll_card.set_poll(self._poll, error=message)
+        low = message.lower()
+        if "sessão" in low or "entre na sua conta" in low or "login" in low or "autenticad" in low or "unauth" in low:
+            self.authInvalid.emit(message)
 
     # -- fixadas -------------------------------------------------------------
     def _set_pinned(self, msg: dict) -> None:
@@ -1087,51 +1241,123 @@ class ChatPanel(QFrame):
         self._update_counter()
         self._inflight_ref = ref
         self._send_timer.start(SEND_TIMEOUT_MS)
+        self._slow_timer.start(SLOW_SEND_MS)
         try:
             self.adapter.send(chunk, ref)
         except Exception as exc:  # noqa: BLE001
             self._send_timer.stop()
-            self._on_send_error(str(exc), ref)
+            self._slow_timer.stop()
+            self._on_send_error(ref, str(exc))
+
+    def _on_slow_send(self) -> None:
+        """O servidor ainda não respondeu ao envio: avisa sem cancelar (o eco confirma depois)."""
+        entry = self._pending.get(self._inflight_ref)
+        view = entry.get("view") if entry else None
+        if view is None or entry.get("failed") or entry.get("sent"):
+            return
+        try:
+            self._unregister_view(view)
+            view.set_html(self._sending_html(entry.get("content", ""), entry.get("msg")))
+            self._register_view(view)
+        except RuntimeError:
+            pass
 
     def _on_send_timeout(self) -> None:
         ref = self._inflight_ref
-        if ref and self._sending:
-            self._on_send_error("O envio demorou demais e foi cancelado (sem resposta do servidor).", ref)
-
-    def _on_sent(self, ref: str, server_id: str = "") -> None:
-        if self.adapter is None or not self._sending:
+        if not ref or not self._sending:
             return
-        if ref and self._inflight_ref and ref != self._inflight_ref:
-            # resposta atrasada de uma parte anterior: só reconcilia
-            if ref in self._pending and server_id:
-                self._pending[ref]["server_id"] = str(server_id)
-                self._pending_by_id[str(server_id)] = ref
-            return
-        self._send_timer.stop()
-        if server_id and ref in self._pending:
-            self._pending[ref]["server_id"] = str(server_id)
-            self._pending_by_id[str(server_id)] = ref
         entry = self._pending.get(ref)
-        if entry is not None:
-            self._mark_pending_sent(ref)
+        if entry is not None and entry.get("failed"):
+            return
+        if entry is None:
+            self._on_send_error(ref, "O envio demorou demais e foi cancelado (sem resposta do servidor).")
+            return
+        if entry.get("sent"):
+            # a confirmação (eco) já chegou, mas o fluxo travou: destrava
+            self._on_sent(ref, entry.get("server_id", ""))
+            return
+        # O servidor ainda não confirmou. Em vez de cancelar (e mostrar um erro que depois se
+        # revela falso quando o eco chega), a mensagem fica "aguardando confirmação" e a fila
+        # segue: a resposta do envio ou o eco completo confirmam este pendente quando chegarem.
+        view = entry.get("view")
+        if view is not None:
+            try:
+                self._unregister_view(view)
+                view.set_html(self._sending_html(entry.get("content", ""), entry.get("msg")))
+                self._register_view(view)
+            except RuntimeError:
+                pass
+        entry["stuck"] = True
+        self._send_timer.stop()
+        self._slow_timer.stop()
         self._inflight_ref = ""
-        self._send_index += 1
+        self._send_index = min(self._send_index + 1, len(self._send_queue))
         self._update_counter()
         if self._send_index < len(self._send_queue):
-            gen = self._gen
             QTimer.singleShot(SEND_GAP_MS, lambda: self._send_next() if self._sending and self.adapter is not None else None)
         else:
             self._finish_sending()
 
-    def _on_send_error(self, message: str, ref: str = "") -> None:
+    def _on_sent(self, ref: str, server_id: str = "") -> None:
         if self.adapter is None:
             return
-        message = message or "falha desconhecida"
-        self._send_timer.stop()
         entry = self._pending.get(ref) if ref else None
+        if not self._sending and entry is None:
+            return
+        # o envio em andamento ("inflight") é quem avança a fila; numa parte que já estourou o
+        # tempo (`_stuck`), a confirmação reconcilia o pendente e destrava o envio da próxima
+        pending_inflight = self._sending and not self._stuck and ref == self._inflight_ref
+        if entry is not None:
+            if server_id:
+                entry["server_id"] = str(server_id)
+                self._pending_by_id[str(server_id)] = ref
+            if not entry.get("sent"):
+                self._mark_pending_sent(ref)
+            # a confirmação (eco ou resposta do envio) pode chegar antes de a mensagem ser
+            # inserida: nesse caso o pendente continua esperando o eco; `_on_adapter_message`
+            # troca o placeholder pela mensagem quando ela chegar. Só removemos aqui se a
+            # mensagem já estiver no chat.
+            if (server_id and str(server_id) in self._msg_ids) or entry.get("echo_done"):
+                self._resolve_pending(ref)
+        if entry is not None:
+            entry.pop("stuck", None)
+        if not pending_inflight:
+            return
+        self._send_timer.stop()
+        self._slow_timer.stop()
+        self._inflight_ref = ""
+        self._send_index += 1
+        self._update_counter()
+        if self._send_index < len(self._send_queue):
+            QTimer.singleShot(SEND_GAP_MS, lambda: self._send_next() if self._sending and self.adapter is not None else None)
+        else:
+            self._finish_sending()
+
+    def _on_send_error(self, ref: str, message: str = "") -> None:
+        """Slot de ``ChatAdapter.sendFailed(message_ref, mensagem)``.
+
+        Atenção à ordem: o sinal emite (ref, mensagem). Antes o slot recebia (message, ref) e
+        trocava os dois — o "Não foi possível enviar: <código>" mostrava o UUID do envio em vez
+        do motivo, e o pendente nunca era marcado.
+        """
+        if self.adapter is None:
+            return
+        if not isinstance(ref, str):
+            ref, message = str(message or ""), str(ref or "")
+        ref = str(ref or "")
+        message = str(message or "") or "falha desconhecida"
+        self._send_timer.stop()
+        self._slow_timer.stop()
+        entry = self._pending.get(ref) if ref else None
+        # já confirmada pelo eco (ex.: recusa atrasada do send_message depois do eco): ignora
+        if entry is not None and entry.get("sent"):
+            return
+        if not self._sending and entry is None:
+            return
         view = entry.get("view") if entry else None
         if entry is not None:
             entry["failed"] = message
+            entry.pop("stuck", None)
             try:
                 if view is not None:
                     self._unregister_view(view)
@@ -1139,7 +1365,9 @@ class ChatPanel(QFrame):
                     self._register_view(view)
             except RuntimeError:
                 pass
-        self._add_notice(f"Não foi possível enviar: {message}", tone="error")
+        # o estado da própria mensagem já diz o motivo (sem repetir o aviso no chat)
+        if entry is None:
+            self._add_notice(f"Não foi possível enviar: {ellipsis(message, 140)}", tone="error")
         remaining = self._send_queue[self._send_index:]
         if remaining:
             restore = " ".join(remaining)
@@ -1149,6 +1377,7 @@ class ChatPanel(QFrame):
             elif restore not in current:
                 self.edit.setPlainText(current.rstrip() + " " + restore)
             self.edit.moveCursor(self.edit.textCursor().MoveOperation.End)
+        self._stuck = False
         self._sending = False
         self._inflight_ref = ""
         self._send_queue = []
@@ -1161,12 +1390,23 @@ class ChatPanel(QFrame):
 
     def _finish_sending(self) -> None:
         self._send_timer.stop()
+        self._slow_timer.stop()
         self._sending = False
+        self._stuck = False
         self._inflight_ref = ""
         self._send_queue = []
         self._send_index = 0
         self._send_total = 0
         self._update_counter()
+
+    def _sending_html(self, content: str, msg: dict | None) -> str:
+        """HTML de "enviando…" para uma mensagem ainda sem confirmação do servidor."""
+        if self.platform == "kick":
+            body = render_content_html(content, emote_height=28, external=self._external_map)
+        else:
+            from .chat_utils import plain_content
+            body = html.escape(plain_content(content) if self.platform == "kick" else content)
+        return body + ' <span style="color:#9a9aa5; font-size: 11px;">(enviando…)</span>'
 
     def _failed_html(self, content: str, message: str) -> str:
         if self.platform == "kick":
@@ -1237,6 +1477,15 @@ class ChatPanel(QFrame):
                 self._register_view(view)
             except RuntimeError:
                 pass
+
+    def _remove_pending_view(self, ref: str) -> None:
+        """Tira o placeholder da mensagem pendente da tela (mantendo o registro até o fim)."""
+        entry = self._pending.get(ref)
+        if not entry:
+            return
+        view = entry.pop("view", None)
+        if view is not None:
+            self._remove_view(view)
 
     def _resolve_pending(self, ref: str) -> None:
         entry = self._pending.pop(ref, None)

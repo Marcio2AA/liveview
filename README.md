@@ -225,7 +225,18 @@ liveview/
 - **YouTube:** `live_chat/get_live_chat` (InnerTube) com polling pela continuação/invalidação; texto,
   emojis customizados, Super Chat, membros, presentes, avisos, mensagens removidas e banner fixado;
   envio por `live_chat/send_message` com cookies do navegador (melhor esforço). Limite ~200
-  caracteres por mensagem.
+  caracteres por mensagem. O envio é **otimista**: a mensagem aparece na hora como "enviando…" e é
+  confirmada pelo eco do chat (o poll acorda assim que você envia, sem esperar os ~10 s do
+  YouTube); uma recusa real do servidor mostra o motivo na própria mensagem e devolve o texto ao
+  compositor — o envio nunca é cancelado por demora.
+- **Enquetes no chat do YouTube (lives):** enquetes criadas pelo canal aparecem num cartão acima do
+  compositor (pergunta, opções com barra de resultado e percentual, total de votos). Votar é um
+  clique: a escolha marca na hora ("Registrando seu voto…"), é confirmada pelo YouTube e o
+  resultado atualiza sozinho; sem login, o cartão oferece "Entrar para votar"; erro mostra o motivo
+  com "Tentar de novo"; enquete encerrada vira "Resultado". Dá para ocultar a enquete naquela live.
+- **Histórico do YouTube:** os vídeos assistidos no LiveView agora entram no histórico da conta (o
+  app envia os sinais de videostats — `playback`/`watchtime`/`atr` — como o player do site) e
+  aparecem na aba **Histórico** imediatamente, mesmo antes de o servidor listá-los.
 - O composer mostra o contador e divide textos longos automaticamente em partes conforme os limites
   de cada plataforma.
 
