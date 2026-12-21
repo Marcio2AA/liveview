@@ -474,6 +474,8 @@ def _dpapi_unprotect(data: bytes) -> bytes:
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_DataBlob),
         ]
         crypt32.CryptUnprotectData.restype = ctypes.c_int
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
         ok = crypt32.CryptUnprotectData(
             ctypes.byref(blob_in), None, None, None, None, 0x1, ctypes.byref(blob_out),
         )
@@ -482,7 +484,7 @@ def _dpapi_unprotect(data: bytes) -> bytes:
         try:
             return ctypes.string_at(blob_out.pbData, blob_out.cbData)
         finally:
-            kernel32.LocalFree(blob_out.pbData)
+            kernel32.LocalFree(ctypes.c_void_p(blob_out.pbData))
     except Exception:  # noqa: BLE001
         return b""
 
