@@ -251,7 +251,8 @@ def load_libmpv():
     try:
         lib = ctypes.CDLL(path)
     except OSError as exc:
-        raise RuntimeError(f"Não foi possível carregar a libmpv ({path}): {exc}") from exc
+        cause = exc.__cause__ or exc
+        raise RuntimeError(f"Não foi possível carregar a libmpv ({path}): {cause}") from exc
 
     lib.mpv_create.restype = c_void_p
     lib.mpv_create.argtypes = []

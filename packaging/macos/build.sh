@@ -110,12 +110,30 @@ chmod +x "$DENO_FOUND"
 echo "  deno no app: $DENO_FOUND"
 echo "  libs: $(find "$FRAMEWORKS" -maxdepth 1 -name '*.dylib' | wc -l | tr -d ' ') dylibs"
 
+echo "== diagnóstico das dependências do libmpv"
+otool -L "$FRAMEWORKS/libmpv.2.dylib" | head -40 || true
+MISSING=0
+for f in "$FRAMEWORKS/libmpv.2.dylib" "$MPV_LIBS"/*.dylib; do
+  [ -f "$f" ] || continue
+  otool -L "$f" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    case "$dep" in
+      @executable_path/../Frameworks/*)
+        base="${dep##*/}"
+        if [ ! -f "$FRAMEWORKS/$base" ]; then echo "  FALTA: $base (requerido por $(basename "$f"))"; fi
+        ;;
+      /System/*|/usr/lib/*|@rpath/*|@loader_path/*) ;;
+      *) echo "  dep externa: $dep (em $(basename "$f"))" ;;
+    esac
+  done
+done
+
 echo "== assinatura ad-hoc"
 # re-assina dylibs/executáveis modificados (Apple Silicon exige assinatura válida)
 find "$APP/Contents/Frameworks" -type f -name "*.dylib" -print0 2>/dev/null \
   | xargs -0 -I{} codesign --force --sign - {} >/dev/null 2>&1 || true
 codesign --force --sign - "$DENO_FOUND" >/dev/null 2>&1 || true
 codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tail -8 || true
 
 echo "== autoteste do pacote (libmpv + render + vídeo local)"
 SELF_OUT="$WORK/selftest.json"
