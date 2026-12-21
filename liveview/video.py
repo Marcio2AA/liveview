@@ -11,7 +11,7 @@ from __future__ import annotations
 import ctypes
 import os
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
 
@@ -241,6 +241,10 @@ class X11VideoSurface(_ClickMixin, QFrame):
         self.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._init_clicks()
+        # Observa a janela de topo: arrastar o app entre monitores não gera
+        # moveEvent neste widget filho, só eventos na janela de topo.
+        self._hooked_top = None
+        self._hooked_handle = None
         # Mantém o timer sempre ativo: mesmo quando o gerenciador de janelas
         # minimiza/maximiza sem entregar showEvent ao widget filho, o timer
         # reposiciona a janela nativa do mpv alguns instantes depois.
@@ -272,6 +276,39 @@ class X11VideoSurface(_ClickMixin, QFrame):
         for delay in (0, 80, 220, 500):
             QTimer.singleShot(delay, self.sync_native_children)
 
+    def _install_screen_hook(self) -> None:
+        """Observa a janela de topo para reagir quando o app muda de monitor."""
+        win = self.window()
+        if win is not self._hooked_top:
+            if self._hooked_top is not None:
+                try:
+                    self._hooked_top.removeEventFilter(self)
+                except RuntimeError:
+                    pass
+            self._hooked_top = win
+            if win is not None:
+                win.installEventFilter(self)
+        handle = win.windowHandle() if win is not None else None
+        if handle is not None and handle is not self._hooked_handle:
+            self._hooked_handle = handle
+            try:
+                handle.screenChanged.connect(self._on_top_screen_changed)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _on_top_screen_changed(self, *_args) -> None:
+        # O Qt já moveu a janela nativa ao mudar de tela; reagendar a
+        # sincronização garante que a janela filha do mpv acompanhe.
+        self._schedule_sync()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self._hooked_top and event.type() in (
+            QEvent.Type.ScreenChangeInternal,
+            QEvent.Type.WindowStateChange,
+        ):
+            self._schedule_sync()
+        return super().eventFilter(obj, event)
+
     def sync_native_children(self) -> None:
         try:
             if not self.isVisible():
@@ -298,6 +335,7 @@ class X11VideoSurface(_ClickMixin, QFrame):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._x_timer.start()
+        self._install_screen_hook()
         self._schedule_sync()
 
     def hideEvent(self, event) -> None:  # noqa: N802
