@@ -11,7 +11,7 @@ from __future__ import annotations
 import ctypes
 import os
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
 
@@ -109,13 +109,14 @@ def _x11_children(x, dpy, wid: int) -> list[int]:
     return out
 
 
-def _x11_move_window_global(wid: int, gx: int, gy: int, width: int, height: int) -> None:
-    """Posiciona a janela X11 nativa em coordenadas globais (corrige movimento só de posição).
+def _x11_move_window_local(wid: int, rel_x: int, rel_y: int, width: int, height: int) -> None:
+    """Posiciona a janela X11 nativa em coordenadas relativas à janela de topo.
 
-    O Qt não move a janela nativa da VideoFrame quando apenas o widget-pai alienígena (a tela do
-    multiview) muda de posição sem mudar de tamanho — ex.: ao alternar qual tela é a “grande” no
-    layout destaque. Isso deixava miniaturas pretas/sobrepostas. Aqui sincronizamos a geometria
-    X11 diretamente com a posição que o layout Qt quer.
+    A janela nativa da VideoFrame é filha direta da janela de topo do Qt
+    (WA_DontCreateNativeAncestors), então XMoveResizeWindow usa coordenadas
+    relativas a ela. Não dependemos de mapToGlobal(): durante um arrasto do
+    gerenciador de janelas a posição global em cache no Qt pode ficar defasada
+    e o sync acabava reancorando o vídeo na posição antiga do monitor.
     """
     libs = _x11_load()
     if not libs:
@@ -123,23 +124,8 @@ def _x11_move_window_global(wid: int, gx: int, gy: int, width: int, height: int)
     x, _xe, dpy = libs
     try:
         wid_i = int(wid)
-        root = x.XDefaultRootWindow(dpy)
-        r = ctypes.c_ulong()
-        parent = ctypes.c_ulong()
-        ch = ctypes.POINTER(ctypes.c_ulong)()
-        n = ctypes.c_uint()
-        if not x.XQueryTree(dpy, ctypes.c_ulong(wid_i), ctypes.byref(r), ctypes.byref(parent),
-                            ctypes.byref(ch), ctypes.byref(n)):
-            return
-        if n.value:
-            x.XFree(ch)
-        px = ctypes.c_int()
-        py = ctypes.c_int()
-        cw = ctypes.c_ulong()
-        if not x.XTranslateCoordinates(dpy, parent, root, 0, 0, ctypes.byref(px), ctypes.byref(py), ctypes.byref(cw)):
-            return
-        relx = int(gx) - int(px.value)
-        rely = int(gy) - int(py.value)
+        relx = int(rel_x)
+        rely = int(rel_y)
         w = max(1, int(width))
         h = max(1, int(height))
         rr = ctypes.c_ulong()
@@ -259,8 +245,8 @@ class X11VideoSurface(_ClickMixin, QFrame):
     def prepare_for_player(self):
         return int(self.winId())
 
-    def _global_origin(self) -> tuple[int, int]:
-        """Posição global desejada da VideoFrame (calculada pela cadeia Qt, sem o cache nativo)."""
+    def _local_origin(self) -> tuple[int, int]:
+        """Posição desejada da VideoFrame relativa à janela de topo (sem cache global do Qt)."""
         win = self.window()
         dx = dy = 0
         wgt = self
@@ -269,8 +255,7 @@ class X11VideoSurface(_ClickMixin, QFrame):
             dx += p.x()
             dy += p.y()
             wgt = wgt.parentWidget()
-        base = win.mapToGlobal(QPoint(0, 0))
-        return base.x() + dx, base.y() + dy
+        return dx, dy
 
     def _schedule_sync(self) -> None:
         for delay in (0, 80, 220, 500):
@@ -317,9 +302,9 @@ class X11VideoSurface(_ClickMixin, QFrame):
             if win is not None and win.isMinimized():
                 return
             wid = int(self.winId())
-            gx, gy = self._global_origin()
+            rx, ry = self._local_origin()
             # o Qt às vezes não move a janela nativa quando só o pai alienígena se move
-            _x11_move_window_global(wid, gx, gy, self.width(), self.height())
+            _x11_move_window_local(wid, rx, ry, self.width(), self.height())
             _x11_sync_mpv_children(wid, self.width(), self.height())
         except Exception:  # noqa: BLE001
             pass
