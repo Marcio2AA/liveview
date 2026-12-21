@@ -110,6 +110,38 @@ chmod +x "$DENO_FOUND"
 echo "  deno no app: $DENO_FOUND"
 echo "  libs: $(find "$FRAMEWORKS" -maxdepth 1 -name '*.dylib' | wc -l | tr -d ' ') dylibs"
 
+echo "== normalizando LC_RPATH duplicados (dyld recusa rpaths repetidos)"
+python3 - "$FRAMEWORKS" "$MPV_LIBS" <<'PY'
+import collections
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+frameworks = Path(sys.argv[1])
+mpv_libs = Path(sys.argv[2])
+files = [frameworks / "libmpv.2.dylib"]
+if mpv_libs.is_dir():
+    files += list(mpv_libs.glob("*.dylib"))
+for f in files:
+    if not f.is_file():
+        continue
+    out = subprocess.run(["otool", "-l", str(f)], capture_output=True, text=True).stdout
+    rpaths = re.findall(r"cmd LC_RPATH.*?path (.*?) \(offset", out, re.S)
+    counts = collections.Counter(rpaths)
+    for path, count in counts.items():
+        if count > 1:
+            # remove todas as ocorrências e adiciona uma só
+            for _ in range(count):
+                subprocess.run(["install_name_tool", "-delete_rpath", path, str(f)],
+                               capture_output=True)
+            subprocess.run(["install_name_tool", "-add_rpath", path, str(f)],
+                           capture_output=True)
+            print(f"  {f.name}: LC_RPATH duplicado removido ({count}x {path})")
+subprocess.run(["install_name_tool", "-id", "@executable_path/../Frameworks/libmpv.2.dylib",
+                str(frameworks / "libmpv.2.dylib")], capture_output=True)
+PY
+
 echo "== diagnóstico das dependências do libmpv"
 otool -L "$FRAMEWORKS/libmpv.2.dylib" | head -40 || true
 MISSING=0
