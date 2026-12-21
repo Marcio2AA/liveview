@@ -321,8 +321,7 @@ class LibMpvVideoSurface(_ClickMixin, QWidget):
         player = self._player
         if player is not None and self.width() > 0 and self.height() > 0:
             try:
-                painted = bool(player.render_into(painter, self.width(), self.height(),
-                                                  self.devicePixelRatioF()))
+                painted = bool(player.paint_current(painter, self.rect()))
             except Exception:  # noqa: BLE001
                 painted = False
         if not painted:

@@ -560,8 +560,16 @@ class LibMpvController(QObject):
                     self._frame_event.clear()
                     surface = self._surface
                     if surface is not None and not self._stopping:
+                        # consome o quadro mesmo que o widget esteja oculto/minimizado
+                        # (senão o mpv pode travar esperando o renderer)
+                        w = int(surface.width()) if surface is not None else 0
+                        h = int(surface.height()) if surface is not None else 0
+                        if w < 2 or h < 2:
+                            w, h = 640, 360
+                        self._render_at(w, h)
                         try:
-                            surface.update()
+                            if surface.isVisible():
+                                surface.update()
                         except RuntimeError:
                             pass
         except Exception:  # noqa: BLE001
@@ -725,8 +733,8 @@ class LibMpvController(QObject):
         except Exception:  # noqa: BLE001
             return False
 
-    def render_into(self, painter: QPainter, width: int, height: int, dpr: float = 1.0) -> bool:
-        """Renderiza o quadro atual do mpv no painter (usado pelo paintEvent do widget)."""
+    def _render_at(self, width: int, height: int) -> bool:
+        """Renderiza o quadro atual do mpv no buffer interno (sem pintar em widget)."""
         if not self._rctx or not self._lib or width <= 0 or height <= 0:
             return False
         # limita o custo em telas Retina/HiDPI: renderiza no tamanho lógico (1x)
@@ -751,13 +759,26 @@ class LibMpvController(QObject):
         if rc < 0:
             return False
         self.render_count += 1
-        img = self._image
-        if img is not None:
-            painter.drawImage(0, 0, img)
         try:
             self._lib.mpv_render_context_report_swap(self._rctx)
         except Exception:  # noqa: BLE001
             pass
+        return True
+
+    def paint_current(self, painter: QPainter, rect) -> bool:
+        """Desenha o último quadro já renderizado no widget (usado no paintEvent)."""
+        img = self._image
+        if img is None:
+            return False
+        painter.drawImage(rect, img)
+        return True
+
+    def render_into(self, painter: QPainter | None, width: int, height: int, dpr: float = 1.0) -> bool:
+        """Renderiza agora e (se painter) desenha — usado pelo autoteste e por testes."""
+        if not self._render_at(width, height):
+            return False
+        if painter is not None and self._image is not None:
+            painter.drawImage(0, 0, self._image)
         return True
 
     # -- envio de comandos -------------------------------------------------
