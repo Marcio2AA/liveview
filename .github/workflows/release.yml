@@ -156,7 +156,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          for attempt in 1 2 3 4; do
+            if gh release upload "$GITHUB_REF_NAME" assets/* --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Falha ao enviar os pacotes após 4 tentativas." >&2
+              exit 1
+            fi
+            echo "Upload falhou (tentativa $attempt); tentando novamente em 15s..."
+            sleep 15
+          done
           cat > notes.md <<EOF
           Pacotes do **LiveView $VERSION** para Linux, Windows 11 e macOS ARM64.
 

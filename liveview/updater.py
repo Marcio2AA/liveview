@@ -598,7 +598,10 @@ def _prepare_source(release: ReleaseInfo, url: str, _name: str,
                 target = (extract / member.name).resolve()
                 if not str(target).startswith(str(extract.resolve()) + os.sep) and target != extract.resolve():
                     raise UpdateError("Arquivo de atualização inválido.")
-            tf.extractall(extract)
+            try:
+                tf.extractall(extract, filter="data")
+            except TypeError:
+                tf.extractall(extract)
         candidates = list(extract.glob("*/liveview/__init__.py"))
         if not candidates:
             raise UpdateError("O código baixado não contém o pacote liveview.")

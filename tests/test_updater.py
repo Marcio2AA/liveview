@@ -200,7 +200,8 @@ class ApplyUpdateTests(unittest.TestCase):
                     plan.launch()
                 self.assertEqual(target.read_bytes(), b"new-appimage")
                 self.assertEqual(spawned[0][0], str(target))
-                self.assertTrue(target.stat().st_mode & 0o111)
+                if os.name != "nt":
+                    self.assertTrue(target.stat().st_mode & 0o111)
             finally:
                 for k, v in old_env.items():
                     if v is None:
