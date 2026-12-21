@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .api import emote_url
+from .emote_providers import provider_order, provider_title
 from .icons import icon
 from .widgets import ClickableFrame
 
@@ -30,9 +31,12 @@ class Emote:
     id: str
     name: str
     url: str
-    section: str  # "emoji" | "global" | "channel" | "unicode"
+    section: str  # "emoji" | "global" | "channel" | "unicode" | "7tv" | "bttv" | "ffz"
     subscribers_only: bool = False
     insert_text: str = ""  # texto inserido no compositor (vazio = token do Kick)
+    match_text: bool = False  # código externo reconhecido no texto da mensagem
+    animated: bool = False
+    provider: str = ""
 
     @property
     def token(self) -> str:
@@ -50,12 +54,60 @@ _UNICODE_EMOJIS = (
     "🌹 🌸 🌻 🌈 ☀️ 🌙 ⭐ 🌍 🌊 🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🦅 🦆 🦉 🦄 🐝 🦋 🐌 🐞 🐢 🐍 🐙 🦑 🦀 🐬 🐳 🐟 🦈"
 )
 
-_SECTION_TITLES = {"emoji": "Emojis", "global": "Globais", "channel": "Canal", "unicode": "Unicode"}
-_SECTION_ORDER = {"emoji": 0, "global": 1, "channel": 2, "unicode": 3}
+_SECTION_TITLES = {
+    "emoji": "Emojis", "global": "Globais", "channel": "Canal",
+    "7tv": "7TV", "bttv": "BTTV", "ffz": "FFZ", "unicode": "Unicode",
+}
+_SECTION_ORDER = {
+    "emoji": 0, "global": 1, "channel": 2,
+    "7tv": 3, "bttv": 4, "ffz": 5, "unicode": 9,
+}
+_PAGE_SIZE = 240  # botões renderizados por vez em abas com muitos emotes
 
 
 def unicode_emotes() -> list[Emote]:
     return [Emote(id=ch, name=ch, url="", section="unicode") for ch in _UNICODE_EMOJIS.split() if ch]
+
+
+def external_extras(externals) -> dict[str, tuple[str, list[Emote]]]:
+    """Agrupa emotes externos (7TV/BTTV/FFZ) em ``extras`` para o EmotesPanel."""
+    grouped: dict[str, list[Emote]] = {}
+    for ext in externals or ():
+        code = str(getattr(ext, "code", "") or getattr(ext, "name", "") or "").strip()
+        url = str(getattr(ext, "url", "") or "")
+        if not code or not url:
+            continue
+        provider = str(getattr(ext, "provider", "") or getattr(ext, "section", "") or "externo").lower()
+        grouped.setdefault(provider, []).append(Emote(
+            id=code,
+            name=code,
+            url=url,
+            section=provider,
+            insert_text=f"{code}",
+            match_text=True,
+            animated=bool(getattr(ext, "animated", False)),
+            provider=provider,
+        ))
+    ordered = sorted(grouped.items(), key=lambda kv: (provider_order(kv[0]), kv[0]))
+    return {key: (provider_title(key), items) for key, items in ordered}
+
+
+def external_sections(externals) -> list[dict]:
+    """Seções prontas (formato do EmotesPanel) para os emotes externos."""
+    extras = external_extras(externals)
+    return [{"key": key, "title": title, "emotes": items} for key, (title, items) in extras.items()]
+
+
+def external_map_from_sections(sections) -> dict[str, Emote]:
+    """Extrai ``{código: Emote}`` dos emotes externos presentes nas seções do seletor."""
+    out: dict[str, Emote] = {}
+    for sec in sections or []:
+        if not isinstance(sec, dict):
+            continue
+        for e in sec.get("emotes") or []:
+            if getattr(e, "match_text", False) and getattr(e, "url", ""):
+                out[e.name] = e
+    return out
 
 
 def build_emote_sections(global_items: list[Emote], channel_items: list[Emote],
@@ -229,6 +281,7 @@ class EmotesPanel(QWidget):
         self._query = ""
         self._columns = 0
         self._grid_widget: QWidget | None = None
+        self._shown_limit: dict[str, int] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 8, 8)
@@ -352,6 +405,10 @@ class EmotesPanel(QWidget):
             self._grid_widget.deleteLater()
             self._grid_widget = None
 
+    def _show_more(self, key: str) -> None:
+        self._shown_limit[key] = self._shown_limit.get(key, _PAGE_SIZE) + _PAGE_SIZE
+        self._rebuild_grid()
+
     def _rebuild_grid(self, extra_message: str = "") -> None:
         cols = self._columns_for_width()
         self._columns = cols
@@ -363,6 +420,8 @@ class EmotesPanel(QWidget):
 
         query = self._query
         emotes: list[Emote] = []
+        total_emotes = 0
+        current_key = self._current
         if query:
             for sec in self._sections:
                 for e in sec["emotes"]:
@@ -382,6 +441,7 @@ class EmotesPanel(QWidget):
             for sec in self._sections:
                 if sec["key"] == self._current:
                     emotes = list(sec["emotes"])
+                    total_emotes = len(emotes)
                     break
             if extra_message and (not emotes or self._current != "unicode"):
                 note = QLabel(extra_message)
@@ -390,6 +450,10 @@ class EmotesPanel(QWidget):
                 note.setAlignment(Qt.AlignCenter)
                 note.setStyleSheet("padding: 8px;")
                 vbox.addWidget(note)
+            if total_emotes > _PAGE_SIZE:
+                limit = max(_PAGE_SIZE, self._shown_limit.get(current_key, _PAGE_SIZE))
+                self._shown_limit[current_key] = limit
+                emotes = emotes[:limit]
 
         if emotes:
             grid = QGridLayout()
@@ -402,6 +466,13 @@ class EmotesPanel(QWidget):
                 btn.picked.connect(self.emotePicked.emit)
                 grid.addWidget(btn, idx // cols, idx % cols)
             vbox.addLayout(grid)
+        if not query and total_emotes > len(emotes):
+            remaining = total_emotes - len(emotes)
+            more = QPushButton(f"Mostrar mais ({remaining} restantes)")
+            more.setObjectName("emoteTabBtn")
+            more.setCursor(Qt.PointingHandCursor)
+            more.clicked.connect(lambda _checked=False, k=current_key: self._show_more(k))
+            vbox.addWidget(more)
         vbox.addStretch(1)
         self._grid_widget = host
         self._host_layout.addWidget(host)

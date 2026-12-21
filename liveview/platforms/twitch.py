@@ -35,6 +35,7 @@ from .base import (
 )
 from .. import browsers, config
 from ..chat_utils import body_from_parts, chips_html, image_res_url
+from ..emote_providers import load_external_emotes
 from ..util import ellipsis, format_clock
 from ..workers import run_async
 
@@ -860,6 +861,7 @@ def _twitch_message_from_line(parsed: dict, channel_login: str) -> dict | None:
         "platform": "twitch",
         "content": text,
         "body_html": body_html,
+        "body_parts": parts,
         "badges_html": _twitch_badges_html(tags),
         "color": color if re.match(r"^#[0-9a-fA-F]{6}$", color) else "#dcdce0",
         "created_at": _tw_ts(tags.get("tmi-sent-ts")),
@@ -910,6 +912,7 @@ class TwitchChatAdapter(ChatAdapter):
         self._gen = 0
         self._sent: list[tuple[str, str]] = []   # (conteúdo enviado, ref) aguardando eco
         self._joined = False
+        self._external_items: list = []
 
     # -- ciclo de vida ---------------------------------------------------------
     def start(self, channel: dict, account: dict | None) -> None:
@@ -925,8 +928,17 @@ class TwitchChatAdapter(ChatAdapter):
         self._authed = bool(token and self._own_login)
         self._sent = []
         self._joined = False
+        self._external_items = []
         self.statusChanged.emit("connecting", "")
         self._emit_emotes_sections()
+        cid = str(channel.get("id") or channel.get("channel_id") or "")
+        login = self._channel_login
+        if cid or login:
+            run_async(
+                lambda: load_external_emotes("twitch", channel_id=cid, channel_login=login),
+                on_done=lambda items, g=gen: self._on_external_emotes(items, g),
+                on_error=lambda _m, _tb, g=gen: None,
+            )
 
         stop_event = threading.Event()
         self._stop_event = stop_event
@@ -964,12 +976,20 @@ class TwitchChatAdapter(ChatAdapter):
         self._authed = bool(account and self.client.auth_token and self._own_login)
 
     # -- emotes ------------------------------------------------------------------
+    def _on_external_emotes(self, items, gen: int) -> None:
+        if gen != self._gen:
+            return
+        self._external_items = list(items or [])
+        self._emit_emotes_sections()
+
     def _emit_emotes_sections(self) -> None:
         # Emojis Unicode + emotes nativos do Twitch são renderizados por imagem na mensagem;
-        # o seletor oferece os Unicode (e os emotes globais mais usados como atalho de texto).
-        from ..emotes import build_emote_sections, unicode_emotes
+        # o seletor oferece os Unicode e os emotes externos (7TV/BTTV/FFZ) globais e do canal.
+        from ..emotes import build_emote_sections, external_extras
 
-        sections = build_emote_sections([], [], include_unicode=True)
+        sections = build_emote_sections(
+            [], [], include_unicode=True, extras=external_extras(self._external_items),
+        )
         self.emotesReady.emit(sections)
 
     # -- loop IRC -------------------------------------------------------------------

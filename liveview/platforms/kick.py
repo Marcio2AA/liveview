@@ -20,7 +20,8 @@ from .base import (
 from .. import browsers, config
 from ..api import KickAPI, KickAPIError
 from ..chat_utils import plain_content
-from ..emotes import normalize_emote_sections
+from ..emote_providers import load_external_emotes
+from ..emotes import external_sections, normalize_emote_sections
 from ..realtime import ChatRealtime
 from ..util import ellipsis
 from ..workers import run_async
@@ -91,6 +92,8 @@ class KickChatAdapter(ChatAdapter):
         self._gen = 0
         self._history_loaded = False
         self._channel: dict | None = None
+        self._native_sections: list[dict] = []
+        self._external_items: list = []
 
     # -- ciclo de vida -------------------------------------------------------
     def start(self, channel: dict, account: dict | None) -> None:
@@ -106,7 +109,9 @@ class KickChatAdapter(ChatAdapter):
         chatroom_id = int(channel.get("chatroom_id") or 0)
         channel_id = int(channel.get("id") or 0)
 
-        # emotes
+        # emotes (nativos do Kick + externos 7TV/BTTV/FFZ)
+        self._native_sections = []
+        self._external_items = []
         if slug:
             run_async(
                 lambda: self.api.get_emotes(slug),
@@ -114,7 +119,14 @@ class KickChatAdapter(ChatAdapter):
                 on_error=lambda _m, _tb, g=gen: self._on_emotes(None, g),
             )
         else:
-            self.emotesReady.emit([])
+            self._emit_emotes_sections()
+        ext_id = str(channel.get("user_id") or channel.get("id") or "")
+        if ext_id:
+            run_async(
+                lambda: load_external_emotes("kick", channel_id=ext_id),
+                on_done=lambda items, g=gen: self._on_external_emotes(items, g),
+                on_error=lambda _m, _tb, g=gen: self._on_external_emotes([], g),
+            )
 
         # histórico
         if channel_id:
@@ -163,6 +175,17 @@ class KickChatAdapter(ChatAdapter):
                 sections = normalize_emote_sections(raw)
             except Exception:  # noqa: BLE001
                 sections = []
+        self._native_sections = sections
+        self._emit_emotes_sections()
+
+    def _on_external_emotes(self, items, gen: int) -> None:
+        if gen != self._gen:
+            return
+        self._external_items = list(items or [])
+        self._emit_emotes_sections()
+
+    def _emit_emotes_sections(self) -> None:
+        sections = list(self._native_sections) + external_sections(self._external_items)
         self.emotesReady.emit(sections)
 
     def _load_history(self, channel_id: int, gen: int, *, initial: bool) -> None:

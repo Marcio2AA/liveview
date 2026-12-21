@@ -15,6 +15,7 @@ from __future__ import annotations
 import html
 import math
 import re
+import time
 import uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
@@ -44,6 +45,7 @@ from .chat_utils import (
     render_notice_html,
     split_message,
 )
+from .emote_providers import ExternalEmote, ExternalEmoteSet
 from .emotes import EmotesPanel
 from .icons import icon
 from .util import ellipsis
@@ -66,6 +68,19 @@ _STATUS_COLORS = {
 # Widget de mensagem
 # ---------------------------------------------------------------------------
 
+class _ViewAnimation:
+    """Estado de animação de um recurso de imagem dentro de uma mensagem."""
+
+    __slots__ = ("real_url", "animation", "res_urls", "start_ms", "frame_idx")
+
+    def __init__(self, real_url: str, animation, res_urls: list[str], start_ms: float) -> None:
+        self.real_url = real_url
+        self.animation = animation
+        self.res_urls = res_urls
+        self.start_ms = start_ms
+        self.frame_idx = -1
+
+
 class MessageView(QTextBrowser):
     """Uma mensagem (ou aviso) com altura ajustada ao conteúdo e imagens assíncronas."""
 
@@ -74,6 +89,8 @@ class MessageView(QTextBrowser):
         self.loader = loader
         self._html = ""
         self._urls: set[str] = set()
+        self._res_by_real: dict[str, set[str]] = {}
+        self._anims: dict[str, _ViewAnimation] = {}
         self._last_width = -1
         self.setReadOnly(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -110,6 +127,11 @@ class MessageView(QTextBrowser):
             if parsed is None:
                 return None
             _, real_url = parsed
+            anim = self._anims.get(real_url)
+            if anim is not None:
+                frames = anim.animation.frames
+                idx = anim.frame_idx if 0 <= anim.frame_idx < len(frames) else 0
+                return frames[idx]
             if self.loader is None:
                 return None
             img = self.loader.get(real_url)
@@ -123,6 +145,45 @@ class MessageView(QTextBrowser):
     def resource_urls(self) -> set[str]:
         return self._urls
 
+    @property
+    def real_urls(self) -> set[str]:
+        return set(self._res_by_real)
+
+    @property
+    def has_animations(self) -> bool:
+        return bool(self._anims)
+
+    def attach_animation(self, real_url: str, animation) -> bool:
+        """Registra a animação de um recurso (mantém o início se já existia)."""
+        res_urls = sorted(self._res_by_real.get(real_url) or ())
+        if not res_urls or animation is None or len(animation.frames) <= 1:
+            return False
+        now = time.monotonic() * 1000.0
+        existing = self._anims.get(real_url)
+        start = existing.start_ms if existing is not None else now
+        self._anims[real_url] = _ViewAnimation(real_url, animation, res_urls, start)
+        return True
+
+    def tick_animations(self, now_ms: float) -> bool:
+        """Avança os quadros; atualiza o documento só quando algum quadro mudou."""
+        if not self._anims:
+            return False
+        changed = False
+        for anim in self._anims.values():
+            idx = anim.animation.frame_index(now_ms - anim.start_ms)
+            if idx == anim.frame_idx:
+                continue
+            anim.frame_idx = idx
+            frame = anim.animation.frames[idx]
+            for res_url in anim.res_urls:
+                self.document().addResource(QTextDocument.ImageResource, QUrl(res_url), frame)
+            changed = True
+        if changed:
+            doc = self.document()
+            doc.markContentsDirty(0, doc.characterCount())
+            self.viewport().update()
+        return changed
+
     def _wrapper(self) -> str:
         return (
             '<div style="font-size: 13px; color: #efeff1; margin: 0px;">'
@@ -132,8 +193,8 @@ class MessageView(QTextBrowser):
     def set_html(self, html_text: str) -> None:
         self._html = html_text or ""
         self._last_width = -1
-        self.setHtml(self._wrapper())
         self._collect_urls()
+        self.setHtml(self._wrapper())
         self._relayout()
 
     def refresh_html(self) -> None:
@@ -151,11 +212,25 @@ class MessageView(QTextBrowser):
     def _collect_urls(self) -> None:
         urls = set(_SRC_RE.findall(self._html))
         self._urls = urls
-        if self.loader is not None:
-            for u in urls:
-                parsed = parse_resource_url(u)
-                if parsed is not None:
-                    self.loader.get(parsed[1])
+        self._res_by_real = {}
+        for u in urls:
+            parsed = parse_resource_url(u)
+            if parsed is None:
+                continue
+            real_url = parsed[1]
+            self._res_by_real.setdefault(real_url, set()).add(u)
+            if self.loader is None:
+                continue
+            self.loader.get(real_url)
+            get_anim = getattr(self.loader, "get_animation", None)
+            if callable(get_anim):
+                anim = get_anim(real_url)
+                if anim is not None:
+                    self.attach_animation(real_url, anim)
+        # remove animações de recursos que não estão mais no HTML
+        for real_url in list(self._anims):
+            if real_url not in self._res_by_real:
+                self._anims.pop(real_url, None)
 
     def _relayout(self) -> None:
         w = max(20, self.viewport().width() or self.width() - 2)
@@ -224,6 +299,8 @@ class ChatPanel(QFrame):
 
         self._msg_views: "OrderedDict[str, MessageView]" = OrderedDict()
         self._msg_ids: set[str] = set()
+        self._msg_data: dict[str, dict] = {}
+        self._external_map = None
         self._pending: dict[str, dict] = {}          # message_ref -> {view, content, server_id, msg}
         self._pending_by_id: dict[str, str] = {}     # server id -> message_ref
         self._url_views: dict[str, set[MessageView]] = {}
@@ -243,9 +320,17 @@ class ChatPanel(QFrame):
         self._send_timer.setSingleShot(True)
         self._send_timer.timeout.connect(self._on_send_timeout)
 
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(50)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
+
         self._build_ui()
         if self.loader is not None:
             self.loader.loaded.connect(self._on_image_loaded)
+            try:
+                self.loader.animationLoaded.connect(self._on_animation_loaded)
+            except Exception:  # noqa: BLE001
+                pass
 
     # -- construção da interface ------------------------------------------
     def _build_ui(self) -> None:
@@ -505,6 +590,7 @@ class ChatPanel(QFrame):
         self._load_seq = 0
         self._hide_emotes()
         self.emote_panel.set_sections([])
+        self._external_map = None
         self.mode_label.setText("")
         self.title_label.setText("Chat ao vivo")
         self._ended = False
@@ -587,6 +673,7 @@ class ChatPanel(QFrame):
             return
         key = str(mid)
         view = self._msg_views.pop(key, None)
+        self._msg_data.pop(key, None)
         if view is not None:
             self._msg_ids.discard(key)
             self._remove_view(view)
@@ -614,10 +701,50 @@ class ChatPanel(QFrame):
     def _on_emotes_ready(self, sections) -> None:
         if self.adapter is None:
             return
+        sections = list(sections or [])
         try:
-            self.emote_panel.set_sections(list(sections or []))
+            self.emote_panel.set_sections(sections)
         except Exception:  # noqa: BLE001
             self.emote_panel.set_sections([])
+        try:
+            from .emotes import external_map_from_sections
+
+            ext_map = external_map_from_sections(sections)
+            self._external_map = ext_map or None
+        except Exception:  # noqa: BLE001
+            self._external_map = None
+        self._apply_external_to_messages()
+
+    def _apply_external_to_messages(self) -> None:
+        """Re-renderiza as mensagens visíveis com os emotes externos recém-carregados."""
+        if self._external_map is None:
+            return
+        for key, view in list(self._msg_views.items()):
+            msg = self._msg_data.get(key)
+            if not isinstance(msg, dict):
+                continue
+            try:
+                self._unregister_view(view)
+                view.set_html(render_message_html(
+                    msg, pending=False, emote_height=28, external_emotes=self._external_map,
+                ))
+                self._register_view(view)
+            except RuntimeError:
+                continue
+        for entry in list(self._pending.values()):
+            view = entry.get("view")
+            msg = entry.get("msg")
+            if view is None or not isinstance(msg, dict) or entry.get("failed"):
+                continue
+            try:
+                self._unregister_view(view)
+                view.set_html(render_message_html(
+                    msg, pending=not entry.get("sent", False), emote_height=28,
+                    external_emotes=self._external_map,
+                ))
+                self._register_view(view)
+            except RuntimeError:
+                continue
 
     def _on_adapter_chat_ended(self, reason: str) -> None:
         if self.adapter is None:
@@ -677,6 +804,7 @@ class ChatPanel(QFrame):
     def _register_view(self, view: MessageView) -> None:
         for u in view.resource_urls:
             self._url_views.setdefault(u, set()).add(view)
+        self._update_anim_timer()
 
     def _unregister_view(self, view: MessageView) -> None:
         for u in list(view.resource_urls):
@@ -685,6 +813,67 @@ class ChatPanel(QFrame):
                 s.discard(view)
                 if not s:
                     self._url_views.pop(u, None)
+        self._update_anim_timer()
+
+    def _active_views(self) -> list[MessageView]:
+        views: list[MessageView] = []
+        seen: set[int] = set()
+        for view in list(self._msg_views.values()) + list(self._notice_views):
+            if id(view) not in seen:
+                seen.add(id(view))
+                views.append(view)
+        for entry in list(self._pending.values()):
+            view = entry.get("view")
+            if view is not None and id(view) not in seen:
+                seen.add(id(view))
+                views.append(view)
+        return views
+
+    def _on_animation_loaded(self, url: str) -> None:
+        if self.loader is None or not url:
+            return
+        anim = None
+        for view in self._active_views():
+            try:
+                if url not in view.real_urls:
+                    continue
+                if anim is None:
+                    anim = self.loader.get_animation(url)
+                    if anim is None:
+                        return
+                view.attach_animation(url, anim)
+            except RuntimeError:
+                continue
+        self._update_anim_timer()
+
+    def _update_anim_timer(self) -> None:
+        has_anim = False
+        for view in self._active_views():
+            try:
+                if view.has_animations:
+                    has_anim = True
+                    break
+            except RuntimeError:
+                continue
+        if has_anim:
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        elif self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def _on_anim_tick(self) -> None:
+        now_ms = time.monotonic() * 1000.0
+        any_anim = False
+        for view in self._active_views():
+            try:
+                if not view.has_animations:
+                    continue
+                any_anim = True
+                view.tick_animations(now_ms)
+            except RuntimeError:
+                continue
+        if not any_anim:
+            self._anim_timer.stop()
 
     # -- mensagens ---------------------------------------------------------
     def _add_message(self, msg: dict, *, force_stick: bool) -> MessageView | None:
@@ -694,10 +883,13 @@ class ChatPanel(QFrame):
             return None
         near = force_stick or self._is_near_bottom()
         view = MessageView(self.loader, self.messages_host)
-        view.set_html(render_message_html(msg, pending=False, emote_height=28))
+        view.set_html(render_message_html(
+            msg, pending=False, emote_height=28, external_emotes=self._external_map,
+        ))
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, view)
         self._msg_views[key] = view
         self._msg_ids.add(key)
+        self._msg_data[key] = msg
         self._register_view(view)
         self._enforce_cap()
         self._after_append(view, near=near, force=force_stick)
@@ -733,6 +925,7 @@ class ChatPanel(QFrame):
             if self._msg_views:
                 key, view = self._msg_views.popitem(last=False)
                 self._msg_ids.discard(key)
+                self._msg_data.pop(key, None)
                 self._remove_view(view)
             elif self._notice_views:
                 view = self._notice_views.popleft()
@@ -758,8 +951,10 @@ class ChatPanel(QFrame):
             self._remove_view(view)
         self._msg_views.clear()
         self._msg_ids.clear()
+        self._msg_data.clear()
         self._notice_views.clear()
         self._url_views.clear()
+        self._anim_timer.stop()
         self._unread = 0
         self._stick_bottom = True
 
@@ -975,7 +1170,7 @@ class ChatPanel(QFrame):
 
     def _failed_html(self, content: str, message: str) -> str:
         if self.platform == "kick":
-            body = render_content_html(content, emote_height=28)
+            body = render_content_html(content, emote_height=28, external=self._external_map)
         else:
             body = html.escape(content)
         return (
@@ -1017,7 +1212,9 @@ class ChatPanel(QFrame):
         msg = self._pending_message(ref, content)
         near = self._is_near_bottom()
         view = MessageView(self.loader, self.messages_host)
-        view.set_html(render_message_html(msg, pending=True, emote_height=28))
+        view.set_html(render_message_html(
+            msg, pending=True, emote_height=28, external_emotes=self._external_map,
+        ))
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, view)
         self._pending[ref] = {"view": view, "content": content, "msg": msg}
         self._register_view(view)
@@ -1034,7 +1231,9 @@ class ChatPanel(QFrame):
         if view is not None:
             try:
                 self._unregister_view(view)
-                view.set_html(render_message_html(msg, pending=False, emote_height=28))
+                view.set_html(render_message_html(
+                    msg, pending=False, emote_height=28, external_emotes=self._external_map,
+                ))
                 self._register_view(view)
             except RuntimeError:
                 pass

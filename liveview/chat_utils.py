@@ -8,6 +8,7 @@ import re
 import unicodedata
 from urllib.parse import quote, unquote
 
+from .emote_providers import ExternalEmote, ExternalEmoteSet
 from .util import ellipsis, format_clock, safe_color
 
 # Regex usada pelo próprio site do Kick para emotes: [emote:ID:NOME]
@@ -98,14 +99,62 @@ def _linkify(escaped_text: str) -> str:
     return "".join(out)
 
 
-def render_content_html(content: str, *, emote_height: int = 32) -> str:
+def _as_external_set(external) -> ExternalEmoteSet | None:
+    """Aceita um ExternalEmoteSet, um dict {código: Emote/url} ou None."""
+    if external is None:
+        return None
+    if isinstance(external, ExternalEmoteSet):
+        return external if bool(external) else None
+    if isinstance(external, dict):
+        if not external:
+            return None
+        items: list[ExternalEmote] = []
+        for code, val in external.items():
+            if isinstance(val, ExternalEmote):
+                items.append(val)
+            elif isinstance(val, str):
+                items.append(ExternalEmote(code=str(code), url=val))
+            else:
+                url = str(getattr(val, "url", "") or "")
+                if url:
+                    items.append(ExternalEmote(
+                        code=str(getattr(val, "name", code) or code),
+                        url=url,
+                        animated=bool(getattr(val, "animated", False)),
+                        provider=str(getattr(val, "provider", "") or getattr(val, "section", "") or ""),
+                    ))
+        ext = ExternalEmoteSet(items)
+        return ext if bool(ext) else None
+    if isinstance(external, (list, tuple, set)):
+        ext = ExternalEmoteSet(external)
+        return ext if bool(ext) else None
+    return None
+
+
+def _text_and_external_html(text: str, external: ExternalEmoteSet | None, emote_height: int) -> str:
+    """Texto escapado + links + emotes externos (7TV/BTTV/FFZ) como imagens."""
+    if not external:
+        return _text_to_html(text)
+    out: list[str] = []
+    for kind, value in external.split_text(text):
+        if kind == "emote":
+            emote: ExternalEmote = value  # type: ignore[assignment]
+            alt = html.escape(emote.code, quote=True)
+            out.append(f'<img src="{image_res_url(emote.url)}" height="{emote_height}" alt="{alt}">')
+        else:
+            out.append(_text_to_html(str(value)))
+    return "".join(out)
+
+
+def render_content_html(content: str, *, emote_height: int = 32, external=None) -> str:
     """Converte o conteúdo de uma mensagem em HTML (emotes como imagens, links clicáveis)."""
     content = content or ""
+    ext = _as_external_set(external)
     parts: list[str] = []
     pos = 0
     for m in EMOTE_TOKEN_RE.finditer(content):
         if m.start() > pos:
-            parts.append(_text_to_html(content[pos:m.start()]))
+            parts.append(_text_and_external_html(content[pos:m.start()], ext, emote_height))
         eid, name = m.group(1), m.group(2)
         alt = html.escape(name or "emote", quote=True)
         parts.append(
@@ -113,7 +162,7 @@ def render_content_html(content: str, *, emote_height: int = 32) -> str:
         )
         pos = m.end()
     if pos < len(content):
-        parts.append(_text_to_html(content[pos:]))
+        parts.append(_text_and_external_html(content[pos:], ext, emote_height))
     return "".join(parts) if parts else ""
 
 
@@ -238,21 +287,22 @@ def image_res_url(url: str) -> str:
     return badge_res_url(url)
 
 
-def body_from_parts(parts, *, emote_height: int = 28) -> str:
+def body_from_parts(parts, *, emote_height: int = 28, external=None) -> str:
     """Monta o HTML do corpo de uma mensagem a partir de partes normalizadas.
 
     Partes aceitas (tuplas):
-      ("text", "texto com link https://…")  -> escapado + links clicáveis
+      ("text", "texto com link https://…")  -> escapado + links clicáveis (+ emotes externos)
       ("img", "https://cdn/…/emote.png", "alt") -> imagem (emote/badge/emoji) via cache assíncrono
       ("chip", "rótulo", "#f59e0b")          -> etiqueta colorida (ex.: valor de Super Chat/bits)
     """
     out: list[str] = []
+    ext = _as_external_set(external)
     for part in parts or []:
         if not isinstance(part, (tuple, list)) or not part:
             continue
         kind = part[0]
         if kind == "text":
-            out.append(_text_to_html(str(part[1] if len(part) > 1 else "")))
+            out.append(_text_and_external_html(str(part[1] if len(part) > 1 else ""), ext, emote_height))
         elif kind == "img":
             url = str(part[1] if len(part) > 1 else "")
             alt = html.escape(str(part[2] if len(part) > 2 else "emote"), quote=True)
@@ -278,7 +328,8 @@ def chips_html(chips) -> str:
     return "".join(out)
 
 
-def render_message_html(msg: dict, *, pending: bool = False, emote_height: int = 28) -> str:
+def render_message_html(msg: dict, *, pending: bool = False, emote_height: int = 28,
+                        external_emotes=None) -> str:
     """Renderiza uma mensagem normalizada de qualquer plataforma.
 
     Campos opcionais para plataformas diferentes do Kick:
@@ -325,12 +376,16 @@ def render_message_html(msg: dict, *, pending: bool = False, emote_height: int =
     if isinstance(highlight, dict) and highlight.get("label"):
         highlight_html = _chip(str(highlight["label"]), str(highlight.get("color") or "#f59e0b")) + " "
     content = str(msg.get("content") or "")
-    if msg.get("body_html") is not None:
+    ext = _as_external_set(external_emotes)
+    parts = msg.get("body_parts")
+    if ext and isinstance(parts, (list, tuple)):
+        body = body_from_parts(parts, emote_height=emote_height, external=ext)
+    elif msg.get("body_html") is not None:
         body = str(msg.get("body_html"))
     elif platform == "kick":
-        body = render_content_html(content, emote_height=emote_height)
+        body = render_content_html(content, emote_height=emote_height, external=ext)
     else:
-        body = _text_to_html(content)
+        body = _text_and_external_html(content, ext, emote_height)
     suffix = ' <span style="color:#7a7a85; font-size:9pt;">(enviando…)</span>' if pending else ""
     meta_html = str(msg.get("meta_html") or "")
     meta_part = f' <span style="color:#7a7a85; font-size:9pt;">{meta_html}</span>' if meta_html else ""

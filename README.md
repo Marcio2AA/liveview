@@ -93,7 +93,7 @@ plataforma nas abas (Twitch roxo, Kick verde, YouTube vermelho).
 | 3. Assistir a todas as lives/vídeos | Player central único com até **4 telas** misturando Kick, Twitch e YouTube; som só da tela selecionada; qualidades acima de 1080p listadas nas 3 plataformas; velocidade; áudio; tela cheia. **Twitch:** bloqueio interno de anúncios por proxy HLS local (lógica do TwitchAdSolutions/vaft): detecta o marcador `stitched`, troca para uma sessão reserva sem anúncio (`autoplay`/`embed`/`popout`) e corta segmentos de anúncio, mantendo a qualidade e sem recarregar o mpv; se o proxy falhar, toca direto. **YouTube:** o yt-dlp recebe todos os cookies (inclusive `__Secure-*`) e tenta clients alternativos (`tv`, `web_safari`, `mweb`) e releitura do perfil do navegador se o YouTube pedir verificação anti-bot. |
 | Chat de todas as lives, selecionável; se a live fechar o chat fecha | Abas de chat por tela; clique na aba ou na tela troca o chat; fim da live (EOF do HLS, evento da Kick, verificação periódica de `is_live`, fim do chat do YouTube) → tela liberada e chat fechado. |
 | 4. Escrever sem limite de texto e ver todo o texto | Compositor ilimitado; divisão automática em partes conforme o limite da plataforma (Kick ≈500 caracteres/2048 bytes; Twitch 500; YouTube 200); exibição completa, sem truncamento; falha devolve o texto ao compositor. |
-| 5. Ver e usar todos os emojis | Kick: emotes oficiais/globais/canal + Unicode com busca; Twitch: emotes nativos como imagem (tag `emotes`, inclusive `emotesv2_*`) + Unicode; YouTube: emojis customizados do chat + Unicode. |
+| 5. Ver e usar todos os emojis | **Kick e Twitch:** emotes nativos de cada plataforma + **externos 7TV, BetterTTV (BTTV) e FrankerFaceZ (FFZ)** globais e do canal, reconhecidos pelo código no texto, com **emotes animados (GIF/WebP)** no chat e seletor com abas e busca; **YouTube:** emojis customizados do chat + Unicode. O seletor também oferece os Unicode nas três plataformas. |
 | YouTube: entrar no canal, ver vídeo, curtir/não curtir | Botão **Canal** e nome do canal (inclusive na barra superior do player) abrem a página do canal; página do vídeo com título, canal, inscritos, visualizações, data, descrição, **Gostar / Não gostei** (estado + contagem sincronizados) e relacionados. |
 | YouTube: Início, Inscrições, Assistir mais tarde | **Início** (recomendações da conta), **Inscrições** (novidades dos canais inscritos), **Assistir mais tarde** (playlist `WL`: listar, salvar pelo botão **Depois** nos cartões/linhas/página do vídeo, remover). |
 | YouTube: qualidade, velocidade e tradução por IA | Qualidades até 4K+; velocidade 0,25×–2×; seletor de **faixa de áudio** com os idiomas do vídeo (original + dublagens automáticas por IA; ex.: `565uU9Y18` → English (original), Japanese, Polish, Portuguese, Russian, Turkish, Vietnamese). |
@@ -298,6 +298,10 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Emotes externos e animados (0.8.2):** provedores 7TV, BetterTTV e FrankerFaceZ (globais e
+  por canal) para Twitch e Kick, reconhecimento por código no texto (inclusive códigos com
+  pontuação como `:tf:`), seletor com abas 7TV/BTTV/FFZ + paginação e animação de GIF/WebP/APNG
+  no chat (decodificação em segundo plano com cache de quadros).
 - **Portabilidade multiplataforma (0.8.1):** o mesmo código roda em **Linux**, **Windows 11** e
   **macOS ARM64** com uma camada de plataforma (`liveview/platform_support.py`):
   - caminhos de configuração/cache por SO (XDG no Linux, `%APPDATA%`/`%LOCALAPPDATA%` no Windows,
@@ -433,7 +437,8 @@ forma de instalação, instalado/substituído e a **nova versão é aberta autom
 - No YouTube a primeira reprodução leva ~10–14 s (yt-dlp extrai os formatos e as URLs só valem após
   `available_at`); trocas de qualidade/áudio refazem a extração. URLs expiram (~6 h) e são ligadas
   ao IP; se falhar, recarregue.
-- O seletor de emotes da Twitch/YouTube oferece emojis Unicode (os emotes nativos da Twitch
-  digitados pelo nome são renderizados como imagem nas mensagens).
+- Emotes externos (7TV/BTTV/FFZ) são carregados das APIs públicas de cada plataforma (globais e
+  do canal, em cache por 6 h). Emotes animados (GIF/WebP/APNG) tocam no chat; o seletor mostra o
+  primeiro quadro de cada um e pagina abas com muitos emotes (use a busca para achar qualquer um).
 - O histórico do chat da Kick carrega as 25 mensagens mais recentes por canal; o painel mantém até
   400 mensagens por chat em memória.
