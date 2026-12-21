@@ -1,10 +1,20 @@
-"""Overlays flutuantes sobre o vídeo nativo (mpv): ícone de escudo do anti-anúncio da Twitch
-e botões de curtir/não gostar do YouTube exibidos ao passar o mouse sobre o vídeo."""
+"""Overlays flutuantes sobre o vídeo nativo (mpv): ícone de escudo do anti-anúncio da Twitch,
+botões de curtir/não gostar do YouTube e o título de cada tela do multiview, exibidos ao
+passar o mouse sobre o vídeo."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -443,6 +453,187 @@ class YouTubeLikeOverlayManager(QObject):
                 self.controller.loginRequested.emit("youtube")
 
         run_async(work, on_done=done, on_error=fail)
+
+    def shutdown(self) -> None:
+        self._timer.stop()
+        try:
+            self.overlay.hide()
+            self.overlay.deleteLater()
+        except RuntimeError:
+            pass
+
+
+class MultiviewTitleOverlay(QWidget):
+    """Título de uma tela do multiview.
+
+    Segue o padrão de players e grades de vídeo (YouTube TV, Apple TV, TV linear):
+    o rótulo fica no canto superior esquerdo, dentro da área segura (~4% da largura),
+    sobre um degradê escuro que vai do topo (preto ~80%) até transparente. Assim o
+    texto continua legível sobre qualquer cena sem cobrir o centro da ação, e o
+    tamanho da fonte acompanha a largura da tela (11–18 px).
+    """
+
+    MIN_FONT_PX = 11
+    MAX_FONT_PX = 18
+    FONT_RATIO = 0.020
+    MIN_HEIGHT = 34
+    MAX_HEIGHT = 48
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+            | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus,
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._title = ""
+
+    def title(self) -> str:
+        return self._title
+
+    def set_title(self, title: str) -> None:
+        title = str(title or "").strip()
+        if title != self._title:
+            self._title = title
+            self.update()
+
+    @classmethod
+    def font_px_for_width(cls, width: int) -> int:
+        return max(cls.MIN_FONT_PX, min(cls.MAX_FONT_PX, int(round(width * cls.FONT_RATIO))))
+
+    @classmethod
+    def height_for_width(cls, width: int) -> int:
+        font_px = cls.font_px_for_width(width)
+        return max(cls.MIN_HEIGHT, min(cls.MAX_HEIGHT, int(round(font_px * 2.5))))
+
+    @staticmethod
+    def side_margin(width: int) -> int:
+        # área segura de título: ~4% da largura, entre 14 e 32 px
+        return max(14, min(32, int(round(width * 0.04))))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._title:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+
+        w, h = self.width(), self.height()
+        # degradê (scrim) no topo: garante contraste WCAG sem caixa ou borda visível
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.0, QColor(0, 0, 0, 205))
+        grad.setColorAt(0.55, QColor(0, 0, 0, 135))
+        grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(self.rect(), grad)
+
+        font_px = self.font_px_for_width(w)
+        font = QFont(self.font())
+        font.setPixelSize(font_px)
+        font.setWeight(QFont.Weight.Bold)
+        p.setFont(font)
+
+        margin = self.side_margin(w)
+        top = max(6, int(round(font_px * 0.55)))
+        text_rect = QRect(margin, top, max(1, w - 2 * margin), int(round(font_px * 1.4)))
+        metrics = QFontMetrics(font)
+        text = metrics.elidedText(self._title, Qt.ElideRight, max(1, text_rect.width()))
+        align = Qt.AlignLeft | Qt.AlignVCenter
+        # sombra curta só para dar nitidez; o contraste principal vem do degradê
+        p.setPen(QColor(0, 0, 0, 170))
+        p.drawText(text_rect.translated(0, 1), align, text)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(text_rect, align, text)
+        p.end()
+
+
+class MultiviewTitleOverlayManager(QObject):
+    """Mostra o título da tela sob o mouse no topo dela quando há mais de uma tela aberta."""
+
+    def __init__(self, controller) -> None:
+        super().__init__(controller)
+        self.controller = controller
+        self.overlay = MultiviewTitleOverlay()
+        self._timer = QTimer(self)
+        self._timer.setInterval(80)
+        self._timer.timeout.connect(self.sync)
+        self._timer.start()
+        mv = controller.mv
+        for sig in (mv.slotClosed, mv.emptyChanged, mv.loadStarted):
+            try:
+                sig.connect(lambda *_a: self.hide())
+            except Exception:  # noqa: BLE001
+                pass
+
+    def hide(self) -> None:
+        try:
+            self.overlay.hide()
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    def _tile_title(slot) -> str:
+        if not slot.occupied:
+            return ""
+        plan = slot.plan
+        req = slot.request
+        title = str(getattr(plan, "title", "") or "").strip() if plan is not None else ""
+        if not title and req is not None:
+            title = str(getattr(req, "title", "") or "").strip()
+        if not title and req is not None:
+            title = str(getattr(req, "channel", "") or getattr(req, "channel_slug", "") or "").strip()
+        return title
+
+    def _hovered_tile(self):
+        """Retorna (título, QRect global da tela) da tela do multiview sob o cursor."""
+        mv = self.controller.mv
+        try:
+            win = mv.window()
+            if not mv.isVisible() or not win.isVisible() or win.isMinimized():
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            if mv.stream_count() <= 1:
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        active = QApplication.activeWindow()
+        if active is not None and active is not self.overlay and active.window() is not win:
+            return None
+        cursor = QCursor.pos()
+        for slot in mv.slots:
+            if not slot.occupied:
+                continue
+            try:
+                if not slot.isVisible():
+                    continue
+                rect = QRect(slot.mapToGlobal(QPoint(0, 0)), slot.size())
+            except Exception:  # noqa: BLE001
+                continue
+            if not rect.contains(cursor):
+                continue
+            title = self._tile_title(slot)
+            if title:
+                return title, rect
+        return None
+
+    def sync(self) -> None:
+        target = self._hovered_tile()
+        if target is None:
+            self.hide()
+            return
+        title, rect = target
+        self.overlay.set_title(title)
+        h = min(MultiviewTitleOverlay.height_for_width(rect.width()), max(1, rect.height()))
+        geom = QRect(rect.left(), rect.top(), max(1, rect.width()), h)
+        if self.overlay.geometry() != geom:
+            self.overlay.setGeometry(geom)
+        if not self.overlay.isVisible():
+            self.overlay.show()
+        self.overlay.raise_()
 
     def shutdown(self) -> None:
         self._timer.stop()

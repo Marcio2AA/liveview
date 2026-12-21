@@ -352,50 +352,36 @@ QSlider::handle:horizontal:disabled {{
     background: #17171a;
 }}
 QPushButton#thumbActionBtn {{
-    background: rgba(14, 14, 16, 225);
-    border: 1px solid rgba(255, 255, 255, 34);
-    border-radius: 16px;
+    background: #0b0b0d;
+    border: 2px solid #ffffff;
+    border-radius: 17px;
     padding: 0px;
 }}
 QPushButton#thumbActionBtn:hover {{
     background: #ff7a1a;
-    border-color: #ff7a1a;
+    border-color: #ffffff;
+}}
+QPushButton#thumbActionBtn:pressed {{
+    background: #e8650a;
+    border-color: #ffffff;
 }}
 QPushButton#thumbActionBtn:checked {{
     background: #3a2614;
-    border-color: #ff7a1a;
+    border-color: #ffb066;
 }}
 QPushButton#thumbPlayBtn {{
-    background: rgba(255, 122, 26, 240);
-    border: none;
+    background: #ff7a1a;
+    border: 2px solid #ffffff;
     border-radius: 19px;
     padding: 0px;
 }}
 QPushButton#thumbPlayBtn:hover {{
     background: #ff963f;
-}}
-QPushButton#subscribeBtn {{
-    background: #efeff1;
-    border: 1px solid #efeff1;
-    border-radius: 16px;
-    color: #0e0e10;
-    font-size: 12px;
-    font-weight: 700;
-    padding: 5px 14px;
-}}
-QPushButton#subscribeBtn:hover {{
-    background: #ffffff;
     border-color: #ffffff;
 }}
-QPushButton#subscribeBtn[subscribed="true"] {{
-    background: #27272a;
-    border: 1px solid #3f3f46;
-    color: #efeff1;
-}}
-QPushButton#subscribeBtn[subscribed="true"]:hover {{
-    background: #3a1c20;
-    border-color: #5b2a30;
-    color: #ffb3b3;
+QPushButton#thumbPlayBtn:pressed {{
+    background: #e8650a;
+    border-color: #ffffff;
 }}
 #followedRow {{
     background: transparent;

@@ -28,6 +28,7 @@ from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, chip_button, pag
 from .icons import icon
 from .platforms.youtube import YouTubeAdapter
 from .rating import RatingControl
+from .subscribe import SubscribeButton
 from .util import ellipsis
 from .widgets import AvatarWidget, ElidedLabel, HorizontalScroll, make_scroll
 from .workers import run_async
@@ -1027,12 +1028,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.vid_subs.setObjectName("mutedSmall")
         ccol.addWidget(self.vid_subs)
         chan_row.addLayout(ccol, 1)
-        self.vid_sub_btn = QPushButton("Inscrever-se")
-        self.vid_sub_btn.setObjectName("subscribeBtn")
-        self.vid_sub_btn.setCheckable(True)
-        self.vid_sub_btn.setCursor(Qt.PointingHandCursor)
-        self.vid_sub_btn.setMinimumWidth(118)
-        self.vid_sub_btn.setFixedHeight(34)
+        self.vid_sub_btn = SubscribeButton()
         self.vid_sub_btn.clicked.connect(self._on_subscribe_clicked)
         chan_row.addWidget(self.vid_sub_btn)
         self.vid_channel_btn = chip_button("Canal", "", tip="Abrir a página deste canal")
@@ -1182,14 +1178,13 @@ class YouTubeWorkspace(PlatformWorkspace):
         if cached is not None:
             subscribed = cached
             info["subscribed"] = subscribed
-        self.vid_sub_btn.blockSignals(True)
-        self.vid_sub_btn.setChecked(subscribed)
-        self.vid_sub_btn.blockSignals(False)
-        self.vid_sub_btn.setEnabled(bool(info) and bool(cid) and cid not in self._sub_busy)
-        self.vid_sub_btn.setText("Inscrito ✓" if subscribed else "Inscrever-se")
-        self.vid_sub_btn.setToolTip(
-            "Você já é inscrito neste canal — clique para cancelar a inscrição."
-            if subscribed else "Inscrever-se neste canal"
+        self.vid_sub_btn.set_state(
+            subscribed,
+            logged=self._logged(),
+            busy=cid in self._sub_busy,
+            loading=not info,
+            enabled=bool(info) and bool(cid),
+            channel=str(info.get("channel") or ""),
         )
 
     def _on_subscribe_clicked(self) -> None:

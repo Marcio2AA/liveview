@@ -216,16 +216,19 @@ class LiveCard(ClickableFrame):
         tg.addWidget(self.thumb, 0, 0)
 
         self.action_bar = QWidget(self.thumb_wrap)
-        self.action_bar.setStyleSheet("background: transparent;")
+        self.action_bar.setObjectName("thumbActionBar")
+        # seletor restrito à barra: um stylesheet sem seletor vazaria para os botões e
+        # apagaria o fundo deles (ficavam transparentes sobre a miniatura)
+        self.action_bar.setStyleSheet("QWidget#thumbActionBar { background: transparent; }")
         ab = QHBoxLayout(self.action_bar)
-        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setContentsMargins(0, 8, 8, 0)
         ab.setSpacing(6)
         self.play_btn = self._action_button(
-            "play", self._play_tip(item), "thumbPlayBtn", 38, 18)
+            "play", self._play_tip(item), "thumbPlayBtn", 38, 18, "#0e0e10")
         self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
         ab.addWidget(self.play_btn)
         self.multi_btn = self._action_button(
-            "plus", "Adicionar em outra tela do multiview (até 4 telas)", "thumbActionBtn", 32, 16)
+            "plus", "Adicionar em outra tela do multiview (até 4 telas)", "thumbActionBtn", 34, 18)
         self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
         ab.addWidget(self.multi_btn)
         self.later_btn: QPushButton | None = None
@@ -233,7 +236,7 @@ class LiveCard(ClickableFrame):
             self.later_btn = self._action_button(
                 "check" if item.get("later") else "watch_later",
                 "Remover de Assistir mais tarde" if item.get("later") else "Salvar em Assistir mais tarde",
-                "thumbActionBtn", 32, 16,
+                "thumbActionBtn", 34, 18,
             )
             self.later_btn.setCheckable(True)
             self.later_btn.setChecked(bool(item.get("later")))
@@ -242,10 +245,11 @@ class LiveCard(ClickableFrame):
         self.channel_btn: QPushButton | None = None
         if show_channel_btn:
             self.channel_btn = self._action_button(
-                "external", "Abrir a página do canal", "thumbActionBtn", 32, 16)
+                "external", "Abrir a página do canal", "thumbActionBtn", 34, 18)
             self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
             ab.addWidget(self.channel_btn)
-        tg.addWidget(self.action_bar, 0, 0, Qt.AlignBottom | Qt.AlignRight)
+        # ações no canto superior direito: não cobrem o selo de duração (canto inferior direito)
+        tg.addWidget(self.action_bar, 0, 0, Qt.AlignTop | Qt.AlignRight)
         self.action_bar.setVisible(False)
         lay.addWidget(self.thumb_wrap)
 
@@ -304,11 +308,12 @@ class LiveCard(ClickableFrame):
         return super().eventFilter(obj, event)
 
     @staticmethod
-    def _action_button(icon_name: str, tip: str, object_name: str, size: int, icon_size: int) -> QPushButton:
+    def _action_button(icon_name: str, tip: str, object_name: str, size: int, icon_size: int,
+                       icon_color: str = "#ffffff") -> QPushButton:
         btn = QPushButton()
         btn.setObjectName(object_name)
         btn.setFixedSize(size, size)
-        btn.setIcon(icon(icon_name, "#ffffff", icon_size))
+        btn.setIcon(icon(icon_name, icon_color, icon_size))
         btn.setIconSize(QSize(icon_size, icon_size))
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip(tip)

@@ -171,5 +171,7 @@ echo "== smoke test do AppDir"
 
 echo "== empacotando AppImage"
 du -sh "$APPDIR"
-ARCH=x86_64 "$CACHE/appimagetool.AppImage" --no-appstream "$APPDIR" "$OUT"
+TMP_OUT="$OUT.tmp.$$"
+ARCH=x86_64 "$CACHE/appimagetool.AppImage" --no-appstream "$APPDIR" "$TMP_OUT"
+mv -f "$TMP_OUT" "$OUT"
 ls -lh "$OUT"

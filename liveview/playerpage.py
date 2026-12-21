@@ -20,6 +20,7 @@ from .chathub import ChatHub
 from .icons import icon
 from .multiview import MultiViewWidget
 from .platforms.base import PlatformAdapter, PlaybackPlan, StreamRequest
+from .subscribe import SubscribeButton
 from .util import format_count
 from .widgets import AvatarWidget, ElidedLabel
 from .workers import run_async
@@ -97,9 +98,14 @@ class PlayerController(QObject):
         self._live_timer.timeout.connect(self._check_lives)
         self._live_timer.start()
 
-        from .overlays import AdBlockBadgeManager, YouTubeLikeOverlayManager
+        from .overlays import (
+            AdBlockBadgeManager,
+            MultiviewTitleOverlayManager,
+            YouTubeLikeOverlayManager,
+        )
         self.adblock_badges = AdBlockBadgeManager(self)
         self.youtube_like_overlay = YouTubeLikeOverlayManager(self)
+        self.multiview_titles = MultiviewTitleOverlayManager(self)
 
     # -- operações ------------------------------------------------------------
     def play(self, request: StreamRequest, *, multiview: bool = False, slot: int | None = None) -> int | None:
@@ -310,6 +316,10 @@ class PlayerController(QObject):
         except Exception:  # noqa: BLE001
             pass
         try:
+            self.multiview_titles.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self.chat_hub.close_all()
         except Exception:  # noqa: BLE001
             pass
@@ -398,11 +408,7 @@ class PlayerPage(QWidget):
         self.viewers_label = QLabel("")
         self.viewers_label.setStyleSheet("color: #adadb8; font-size: 12px;")
         name_row.addWidget(self.viewers_label)
-        self.sub_btn = QPushButton("Inscrever-se")
-        self.sub_btn.setObjectName("subscribeBtn")
-        self.sub_btn.setCursor(Qt.PointingHandCursor)
-        self.sub_btn.setFixedHeight(30)
-        self.sub_btn.setMinimumWidth(104)
+        self.sub_btn = SubscribeButton(compact=True)
         self.sub_btn.setVisible(False)
         self.sub_btn.clicked.connect(self._on_sub_clicked)
         name_row.addWidget(self.sub_btn)
@@ -486,20 +492,17 @@ class PlayerPage(QWidget):
 
     def _apply_sub_btn(self, *, loading: bool = False) -> None:
         yt = self._fy()
-        logged = bool(yt is not None and yt.account)
-        subscribed = bool(self._sub_state)
-        self.sub_btn.blockSignals(True)
-        self.sub_btn.setEnabled(not loading and not self._sub_busy)
-        self.sub_btn.blockSignals(False)
-        self.sub_btn.setText("Inscrito ✓" if subscribed else "Inscrever-se")
-        self.sub_btn.setProperty("subscribed", subscribed)
-        self.sub_btn.setToolTip(
-            ("Cancelar inscrição neste canal" if logged else "Entre na sua conta para se inscrever")
-            if subscribed else ("Inscrever-se neste canal" if logged else "Entre na sua conta para se inscrever")
+        req = self.controller.selected_request()
+        channel = ""
+        if req is not None:
+            channel = req.channel or req.channel_slug or req.title or ""
+        self.sub_btn.set_state(
+            bool(self._sub_state),
+            logged=bool(yt is not None and yt.account),
+            busy=self._sub_busy,
+            loading=loading,
+            channel=channel,
         )
-        self.sub_btn.style().unpolish(self.sub_btn)
-        self.sub_btn.style().polish(self.sub_btn)
-        self.sub_btn.update()
 
     def _refresh_subscribe_button(self, req) -> None:
         yt = self._fy()
