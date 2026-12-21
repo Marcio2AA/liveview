@@ -309,6 +309,9 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Envio no chat do YouTube corrigido (0.8.6):** o aviso “Não foi possível enviar: …” mostrava o código do envio em vez do motivo e podia aparecer mesmo com a mensagem aceita; agora o envio é confirmado pelo eco do chat na hora (o poll acorda assim que você envia, sem esperar os ~10 s do YouTube), uma recusa real do servidor aparece na própria mensagem e o texto volta ao compositor — o envio nunca é cancelado por demora.
+- **Enquetes nas lives do YouTube (0.8.6):** as enquetes criadas pelo canal aparecem num cartão acima do compositor, com pergunta, opções, barra de resultado e percentual; votar é um clique, com estados claros (sem login, registrando, votado, erro com “Tentar de novo”, encerrada como resultado final) e botão para ocultar na live.
+- **Histórico do YouTube (0.8.6):** os vídeos assistidos no LiveView agora entram no histórico da conta (o app envia os sinais de videostats como o player do site) e aparecem na aba Histórico na hora, sem esperar o site.
 - **Multiview com títulos legíveis (0.8.5):** o título de cada tela aparece ao passar o mouse no canto superior esquerdo, dentro da área segura, com degradê escuro no topo para contraste sobre qualquer cena, fonte adaptativa (11–18 px), uma linha com reticências e sem cobrir o centro da ação.
 - **Ações nas miniaturas (0.8.5):** botões de assistir, adicionar ao multiview, Assistir mais tarde e abrir canal no canto superior direito da miniatura, com fundo opaco, borda branca e ícones maiores de alto contraste; o selo de duração deixa de ser coberto.
 - **Botão Inscrever-se redesenhado (0.8.4):** componente único no player e na página do vídeo,
@@ -363,12 +366,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.5-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.6-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.5-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.6-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -380,11 +383,11 @@ sudo pacman -U dist/liveview-0.8.5-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.5-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.6-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.5-x86_64.AppImage
-./dist/LiveView-0.8.5-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.6-x86_64.AppImage
+./dist/LiveView-0.8.6-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -396,12 +399,12 @@ chmod +x dist/LiveView-0.8.5-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.5-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.6-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.5-x64.exe` e `dist/LiveView-0.8.5-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.6-x64.exe` e `dist/LiveView-0.8.6-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -412,7 +415,7 @@ chmod +x dist/LiveView-0.8.5-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.5-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.6-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.
