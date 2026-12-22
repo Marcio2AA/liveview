@@ -122,3 +122,50 @@ def run_selftest(media_path: str, out_path: str = "") -> int:
     except Exception:  # noqa: BLE001
         pass
     return finish(0 if ok else 1)
+
+
+def run_update_selftest(kind: str = "", out_path: str = "") -> int:
+    """Baixa e aplica a atualização mais recente sem abrir a janela.
+
+    Usado nos testes de integração do live update no CI: aponta a API de
+    releases para um servidor local (LIVEVIEW_GITHUB_API), prepara e dispara
+    a troca de versão e retorna o resultado em JSON.
+    """
+    from . import __version__, updater
+
+    result: dict = {"ok": False, "platform": sys.platform, "from_version": __version__}
+
+    def finish(code: int) -> int:
+        if out_path:
+            try:
+                with open(out_path, "w", encoding="utf-8") as fh:
+                    json.dump(result, fh, ensure_ascii=False, indent=2)
+            except OSError:
+                pass
+        try:
+            print("UPDATE_SELFTEST " + json.dumps(result, ensure_ascii=False), flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return code
+
+    try:
+        release = updater.fetch_latest_release()
+        result["latest_version"] = release.version
+        if not updater.is_newer(release.version, __version__):
+            result["error"] = f"sem versão nova (última: {release.version})"
+            return finish(2)
+        token = (kind or "").strip()
+        plan = updater.prepare_update(
+            release,
+            kind=token or None,
+            progress=lambda pct, msg: print(f"UPDATE {pct}% {msg}", flush=True),
+        )
+        result["kind"] = plan.kind
+        result["prepared_version"] = plan.version
+        result["artifact"] = plan.artifact
+        plan.launch()
+        result["ok"] = True
+        return finish(0)
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = str(exc)
+        return finish(1)

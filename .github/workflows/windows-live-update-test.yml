@@ -1,0 +1,199 @@
+name: Teste de live update (Windows)
+
+# Testa o live update de ponta a ponta em um runner Windows real usando os
+# pacotes compilados da última release publicada: instala/extrai a versão atual,
+# aponta o updater para uma API local que anuncia uma versão 99.0.0 sintética e
+# verifica a troca de arquivos, o relançamento e o log da atualização.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-update:
+    name: Live update (instalador + portátil)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Baixar pacotes da última release publicada
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist, mock | Out-Null
+          $tag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName -q .tagName
+          if ($LASTEXITCODE -ne 0 -or -not $tag) { throw 'nenhuma release publicada encontrada' }
+          $ver = $tag.TrimStart('v')
+          Write-Host "Release: $tag (versão $ver)"
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir dist `
+            --pattern 'LiveView-Setup-*-x64.exe' `
+            --pattern 'LiveView-*-windows-x64-portable.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'falha ao baixar os assets da release' }
+          Get-ChildItem dist | Format-Table Name, Length
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Preparar release simulada 99.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          $setup = Get-ChildItem dist -Filter "LiveView-Setup-$ver-x64.exe" | Select-Object -First 1
+          $zip = Get-ChildItem dist -Filter "LiveView-$ver-windows-x64-portable.zip" | Select-Object -First 1
+          if (-not $setup -or -not $zip) { throw 'assets da release não encontrados' }
+
+          Copy-Item $setup.FullName 'mock/LiveView-Setup-99.0.0-x64.exe' -Force
+
+          $stage = Join-Path $env:RUNNER_TEMP 'mock-portable-stage'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip.FullName -DestinationPath $stage -Force
+          $portableDir = Get-ChildItem $stage -Directory | Select-Object -First 1
+          if (-not $portableDir) { throw 'pasta LiveView não encontrada no zip portátil' }
+          Set-Content -Path (Join-Path $portableDir.FullName 'updated-marker.txt') `
+            -Value 'updated-by-live-update-test' -Encoding UTF8
+          Compress-Archive -Path $portableDir.FullName `
+            -DestinationPath 'mock/LiveView-99.0.0-windows-x64-portable.zip' -Force
+
+          $lines = @()
+          Get-ChildItem mock -File | Where-Object { $_.Name -match '^[Ll]ive[Vv]iew-' } | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            $lines += "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path 'mock/SHA256SUMS.txt' -Encoding ascii
+          Get-ChildItem mock -File | Format-Table Name, Length
+
+      - name: Iniciar servidor de releases simulado
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proc = Start-Process -FilePath python `
+            -ArgumentList @('.github/scripts/mock_update_server.py', '--dir', 'mock', '--port', '8765') `
+            -RedirectStandardOutput 'mock-server.log' -RedirectStandardError 'mock-server.err' `
+            -PassThru -WindowStyle Hidden
+          "MOCK_SERVER_PID=$($proc.Id)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              Invoke-RestMethod 'http://127.0.0.1:8765/releases/latest' | Out-Null
+              $ok = $true
+              break
+            } catch {
+              Start-Sleep -Milliseconds 500
+            }
+          }
+          if (-not $ok) {
+            Get-Content mock-server.err -ErrorAction SilentlyContinue
+            throw 'servidor simulado não respondeu'
+          }
+          Get-Content mock-server.log -ErrorAction SilentlyContinue
+
+      - name: Testar live update no instalador
+        shell: pwsh
+        env:
+          LIVEVIEW_GITHUB_API: http://127.0.0.1:8765
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          $installer = Get-ChildItem dist -Filter "LiveView-Setup-$ver-x64.exe" | Select-Object -First 1
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\LiveView'
+          Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $installer.FullName `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' `
+            -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "instalação inicial falhou (código $($p.ExitCode))" }
+          $exe = Join-Path $installDir 'LiveView.exe'
+          if (-not (Test-Path $exe)) { throw 'LiveView.exe não encontrado após a instalação' }
+
+          $probe = Join-Path $env:RUNNER_TEMP 'liveview-installed-probe.json'
+          $out = Join-Path $env:RUNNER_TEMP 'liveview-installed-selftest.json'
+          $logDir = Join-Path $env:LOCALAPPDATA 'LiveView\cache'
+          Remove-Item -Force $probe, $out -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force $logDir -ErrorAction SilentlyContinue
+          $env:LIVEVIEW_STARTUP_PROBE = $probe
+          $arguments = @('--self-test-update', '--self-test-update-out', ('"' + $out + '"'))
+          $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $installDir -PassThru -Wait
+          if (Test-Path $out) { Get-Content $out -Raw | Write-Host }
+          if ($p.ExitCode -ne 0) { throw "self-test-update falhou (código $($p.ExitCode))" }
+
+          $log = Join-Path $logDir 'updates\update.log'
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline) {
+            if ((Test-Path $probe) -and (Test-Path $log) -and ((Get-Content $log -Raw) -match 'Atualização concluída')) {
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $log) { Get-Content $log -Raw | Write-Host }
+          if (-not (Test-Path $log)) { throw 'log de atualização não foi criado' }
+          $logText = Get-Content $log -Raw
+          if ($logText -notmatch 'Instalador finalizado com código 0') { throw 'instalador não retornou código 0' }
+          if ($logText -notmatch 'Atualização concluída') { throw 'log não registrou a conclusão da atualização' }
+          if (-not (Test-Path $probe)) { throw 'o novo executável instalado não foi iniciado' }
+          $probeJson = Get-Content $probe -Raw | ConvertFrom-Json
+          if ($probeJson.version -ne $ver) { throw "versão inesperada no marcador: $($probeJson.version)" }
+          Write-Host "Instalado: nova versão iniciada (v$($probeJson.version), PID $($probeJson.pid))."
+          Get-Process LiveView -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Testar live update no portátil
+        shell: pwsh
+        env:
+          LIVEVIEW_GITHUB_API: http://127.0.0.1:8765
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          $zip = Get-ChildItem dist -Filter "LiveView-$ver-windows-x64-portable.zip" | Select-Object -First 1
+          $base = Join-Path $env:RUNNER_TEMP 'LiveViewPortable'
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          Expand-Archive -Path $zip.FullName -DestinationPath $base -Force
+          $appDir = Join-Path $base 'LiveView'
+          $exe = Join-Path $appDir 'LiveView.exe'
+          if (-not (Test-Path $exe)) { throw 'LiveView.exe não encontrado no zip portátil' }
+
+          $probe = Join-Path $env:RUNNER_TEMP 'liveview-portable-probe.json'
+          $out = Join-Path $env:RUNNER_TEMP 'liveview-portable-selftest.json'
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'liveview-portable-cache'
+          Remove-Item -Force $probe, $out -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force $cacheDir -ErrorAction SilentlyContinue
+          $env:LIVEVIEW_STARTUP_PROBE = $probe
+          $env:LIVEVIEW_CACHE_DIR = $cacheDir
+          # WorkingDirectory dentro da pasta antiga reproduz o duplo clique no LiveView.exe
+          $arguments = @('--self-test-update', '--self-test-update-out', ('"' + $out + '"'))
+          $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $appDir -PassThru -Wait
+          if (Test-Path $out) { Get-Content $out -Raw | Write-Host }
+          if ($p.ExitCode -ne 0) { throw "self-test-update portátil falhou (código $($p.ExitCode))" }
+
+          $log = Join-Path $cacheDir 'updates\update.log'
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline) {
+            if ((Test-Path $probe) -and (Test-Path $log) -and ((Get-Content $log -Raw) -match 'Atualização concluída')) {
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $log) { Get-Content $log -Raw | Write-Host }
+          if (-not (Test-Path $log)) { throw 'log de atualização portátil não foi criado' }
+          if (-not (Test-Path (Join-Path $appDir 'updated-marker.txt'))) {
+            throw 'a pasta portátil não foi substituída pela nova versão'
+          }
+          if (-not (Test-Path $probe)) { throw 'o novo executável portátil não foi iniciado' }
+          $probeJson = Get-Content $probe -Raw | ConvertFrom-Json
+          if ($probeJson.version -ne $ver) { throw "versão inesperada no marcador: $($probeJson.version)" }
+          Write-Host "Portátil: nova versão iniciada (v$($probeJson.version), PID $($probeJson.pid))."
+          Get-Process LiveView -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Encerrar servidor simulado e mostrar logs
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:MOCK_SERVER_PID) {
+            Stop-Process -Id ([int]$env:MOCK_SERVER_PID) -Force -ErrorAction SilentlyContinue
+          }
+          Get-Content mock-server.log -ErrorAction SilentlyContinue
+          Get-Content mock-server.err -ErrorAction SilentlyContinue

@@ -309,6 +309,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Atualização automática corrigida no Windows (0.8.10):** o live update no Windows instalado falhava porque o script PowerShell era gravado em UTF-8 sem BOM (o PowerShell 5.1 corrompia caminhos com acentos), herdava o diretório do app, ignorava erros/código de saída do instalador e iniciava o PowerShell com flags/handles inadequados no executável GUI. Agora o script usa UTF-8 com BOM, muda para um diretório neutro, confere o código de saída do instalador (com `/DIR=` explícito), relança a versão anterior em caso de falha, registra o passo a passo em `%LOCALAPPDATA%\LiveView\cache\updates\update.log`, detecta o instalador por `unins*.exe` e troca a pasta portátil com backup/rollback e cópia entre discos. O macOS também ganhou backup/rollback e log. Testes de integração rodam de verdade no PowerShell no `windows-latest`, e o workflow manual **Teste de live update (Windows)** valida o fluxo completo com os pacotes compilados da última release.
 - **Carregamento mais rápido no YouTube (0.8.9):** vídeos e lives agora usam uma única extração do yt-dlp (antes eram duas) e as URLs já vêm prontas para todas as qualidades e faixas de áudio; trocas de qualidade/áudio usam um cache curto e são quase instantâneas. A primeira reprodução caiu de ~10–14 s para ~5–8 s em vídeos e ~2–4 s em lives.
 - **VODs de lives encerradas no YouTube corrigidos (0.8.8):** o selo “AO VIVO” do avatar de um canal que está transmitindo agora estava marcando como live os VODs de lives encerradas e vídeos normais do mesmo canal; o app abria o chat/replay e fechava o player quando o replay terminava (~20 s) ou no check de live (~45 s). Agora só o selo da própria miniatura (ou o avatar apontando para o mesmo vídeo) classifica um item como live, o pedido é reconciliado com o `is_live` real do yt-dlp e o fim do replay não fecha o player; VODs de lives encerradas abrem como vídeo, com barra de progresso, comentários e histórico.
 - **Voto em enquetes do YouTube corrigido (0.8.7):** o voto passou a usar o `params` que o próprio YouTube manda em cada opção da enquete (com o token da enquete) — o formato montado localmente era recusado com HTTP 400; se a enquete tiver sido recebida antes do login, o app rebusca os dados antes de votar e avisa para tocar de novo.
@@ -370,12 +371,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.9-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.10-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.9-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.10-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -387,11 +388,11 @@ sudo pacman -U dist/liveview-0.8.9-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.9-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.10-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.9-x86_64.AppImage
-./dist/LiveView-0.8.9-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.10-x86_64.AppImage
+./dist/LiveView-0.8.10-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -403,12 +404,12 @@ chmod +x dist/LiveView-0.8.9-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.9-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.10-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.9-x64.exe` e `dist/LiveView-0.8.9-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.10-x64.exe` e `dist/LiveView-0.8.10-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -419,7 +420,7 @@ chmod +x dist/LiveView-0.8.9-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.9-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.10-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.
@@ -436,9 +437,15 @@ O menu de contas (avatar) também tem a opção **Buscar atualização**; quando
 o app informa que o LiveView está na última versão. Ao atualizar, o pacote é baixado conforme a
 forma de instalação, instalado/substituído e a **nova versão é aberta automaticamente**:
 
-- **Windows instalado:** baixa o `LiveView-Setup-…-x64.exe` e executa em modo silencioso após
-  fechar o app; **Windows portátil:** baixa o `.zip` e troca a pasta portátil.
-- **macOS ARM64:** baixa o `.dmg`, copia o novo `LiveView.app` e reabre o app.
+- **Windows instalado:** baixa o `LiveView-Setup-…-x64.exe`, executa em modo silencioso após
+  fechar o app, confere o código de saída do instalador e reabre a nova versão (em falha, relança a
+  anterior); **Windows portátil:** baixa o `.zip`, troca a pasta portátil com backup/rollback
+  (funciona inclusive com a pasta atual aberta e entre discos diferentes).
+- **macOS ARM64:** baixa o `.dmg`, copia o novo `LiveView.app` (com backup/rollback e log) e reabre
+  o app.
+- **Diagnóstico:** no Windows e no macOS cada passo da atualização é registrado em `update.log`
+  dentro da pasta de cache do LiveView (`%LOCALAPPDATA%\LiveView\cache\updates\update.log` no
+  Windows; `~/Library/Caches/LiveView/updates/update.log` no macOS).
 - **Linux AppImage:** baixa o novo AppImage, substitui o arquivo atual e relança.
 - **Linux Arch (pacote do sistema):** baixa o `.pkg.tar.zst` e instala com `pkexec pacman -U`
   (ou `sudo -n`), depois relança.
@@ -451,6 +458,10 @@ forma de instalação, instalado/substituído e a **nova versão é aberta autom
 - `Pacotes e Release`: em tags `v*` compila todas as plataformas em paralelo, roda os autotestes
   libmpv nos pacotes Windows/macOS, gera `SHA256SUMS.txt` e publica a release; em
   `workflow_dispatch` gera os artefatos sem publicar release (útil para testar uma plataforma).
+- `Teste de live update (Windows)` (manual, `workflow_dispatch`): baixa os pacotes da última release,
+  sobe um servidor local que anuncia uma versão `99.0.0` sintética e executa o live update de
+  verdade no instalador e no portátil (incluindo o diretório atual dentro da pasta antiga),
+  verificando troca de arquivos, relançamento e log.
 
 ## Limitações e notas
 

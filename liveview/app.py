@@ -58,6 +58,14 @@ def main(argv: list[str] | None = None) -> int:
         "--self-test-out", default=os.environ.get("LIVEVIEW_SELFTEST_OUT", ""),
         help="Arquivo para gravar o resultado JSON do --self-test",
     )
+    parser.add_argument(
+        "--self-test-update", nargs="?", const="", default=None, metavar="TIPO",
+        help="Baixa e aplica a atualização mais recente sem abrir a janela e sai (usado no CI)",
+    )
+    parser.add_argument(
+        "--self-test-update-out", default=os.environ.get("LIVEVIEW_UPDATE_SELFTEST_OUT", ""),
+        help="Arquivo para gravar o resultado JSON do --self-test-update",
+    )
     args = parser.parse_args(argv)
     if args.version:
         from . import __version__
@@ -68,6 +76,10 @@ def main(argv: list[str] | None = None) -> int:
         from .selftest import run_selftest
 
         return run_selftest(args.self_test, args.self_test_out)
+    if args.self_test_update is not None:
+        from .selftest import run_update_selftest
+
+        return run_update_selftest(args.self_test_update, args.self_test_update_out)
 
     if ps.IS_LINUX and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         print(
@@ -81,6 +93,23 @@ def main(argv: list[str] | None = None) -> int:
         ps.prepend_bundled_tools()
     except Exception:  # noqa: BLE001
         pass
+
+    # Marcador opcional usado nos testes de integração do live update no CI:
+    # quando o novo executável é relançado, grava um JSON com versão/PID/caminho.
+    probe = os.environ.get("LIVEVIEW_STARTUP_PROBE", "").strip()
+    if probe:
+        try:
+            import json
+            from pathlib import Path
+
+            from . import __version__
+
+            Path(probe).write_text(
+                json.dumps({"version": __version__, "pid": os.getpid(), "exe": sys.executable}),
+                encoding="utf-8",
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     # O QtWebEngine (navegador integrado, opcional) é importado só sob demanda,
     # quando o usuário escolhe essa aba na janela de login. O fluxo recomendado

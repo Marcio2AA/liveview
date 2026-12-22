@@ -101,6 +101,11 @@ def is_newer(latest: str, current: str = __version__) -> bool:
     return _version_tuple(latest) > _version_tuple(current)
 
 
+def _github_api_base() -> str:
+    """Base da API de releases (sobrescrevível para testes de integração)."""
+    return (os.environ.get("LIVEVIEW_GITHUB_API") or GITHUB_API).rstrip("/")
+
+
 def fetch_latest_release(timeout: float = 12.0) -> ReleaseInfo:
     """Consulta a release mais recente publicada no GitHub."""
     headers = {
@@ -110,8 +115,9 @@ def fetch_latest_release(timeout: float = 12.0) -> ReleaseInfo:
     token = os.environ.get("LIVEVIEW_GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    url = f"{_github_api_base()}/releases/latest"
     try:
-        resp = requests.get(RELEASES_LATEST_URL, headers=headers, timeout=timeout)
+        resp = requests.get(url, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
         raise UpdateError(f"Não foi possível consultar o GitHub: {exc}") from exc
     if resp.status_code == 404:
@@ -183,8 +189,13 @@ def detect_install_kind() -> str:
     if ps.IS_WINDOWS:
         if ps.is_frozen():
             exe_dir = Path(sys.executable).resolve().parent
-            if (exe_dir / "unins000.exe").is_file() or (exe_dir / "unins001.exe").is_file():
-                return "windows-installed"
+            try:
+                # O Inno Setup numera o desinstalador (unins000.exe, unins001.exe,
+                # unins002.exe...) conforme a quantidade de instalações na pasta.
+                if any(p.is_file() for p in exe_dir.glob("unins*.exe")):
+                    return "windows-installed"
+            except OSError:
+                pass
             return "windows-portable"
         return "source"
     if ps.IS_MACOS:
@@ -333,10 +344,26 @@ def download_file(url: str, dest: Path, *, progress: ProgressFn | None = None,
 # ---------------------------------------------------------------------------
 
 def _detached_kwargs() -> dict:
+    """Parâmetros para iniciar um processo desacoplado do app atual."""
     if ps.IS_WINDOWS:
-        flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
-        return {"creationflags": flags, "close_fds": True}
-    return {"start_new_session": True, "close_fds": True}
+        # DETACHED_PROCESS é incompatível com CREATE_NO_WINDOW e, em apps GUI
+        # (sem console), deixar os handles padrão herdados pode falhar com
+        # WinError 6; usamos CREATE_NO_WINDOW + NEW_GROUP e stdio em DEVNULL.
+        flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        return {
+            "creationflags": flags,
+            "close_fds": True,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+    return {
+        "start_new_session": True,
+        "close_fds": True,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
 
 
 def _ps_quote(value: str) -> str:
@@ -369,6 +396,181 @@ def _current_pid() -> int:
     return int(os.getpid())
 
 
+def _update_log_path(work: Path) -> str:
+    """Arquivo de log das atualizações (fora da pasta temporária removida)."""
+    try:
+        return str(update_cache_dir() / "update.log")
+    except Exception:  # noqa: BLE001
+        return str(work / "update.log")
+
+
+def _write_powershell_script(path: Path, content: str) -> None:
+    # UTF-8 com BOM: o Windows PowerShell 5.1 lê scripts sem BOM na página de
+    # código ANSI e corrompe caminhos com acentos (ex.: usuário "João").
+    path.write_text(content, encoding="utf-8-sig", newline="\r\n")
+
+
+def _windows_script_header(log_path: str) -> list[str]:
+    return [
+        "$ErrorActionPreference = 'Stop'",
+        f"$logPath = {_ps_quote(log_path)}",
+        "try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $logPath) | Out-Null } catch {}",
+        "function Write-Log([string]$Message) {",
+        "  try {",
+        "    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message",
+        "    Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8",
+        "  } catch {}",
+        "}",
+        "function Wait-OldProcess([int]$OldPid, [int]$TimeoutSeconds = 90) {",
+        "  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)",
+        "  while ((Get-Date) -lt $deadline) {",
+        "    if ($null -eq (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { return $true }",
+        "    Start-Sleep -Milliseconds 250",
+        "  }",
+        "  try {",
+        "    Write-Log ('Processo antigo {0} ainda ativo após {1}s; encerrando...' -f $OldPid, $TimeoutSeconds)",
+        "    Stop-Process -Id $OldPid -Force -ErrorAction Stop",
+        "  } catch {}",
+        "  Start-Sleep -Milliseconds 800",
+        "  return ($null -eq (Get-Process -Id $OldPid -ErrorAction SilentlyContinue))",
+        "}",
+    ]
+
+
+def _build_windows_installed_script(pid: int, setup: Path, exe: Path, work: Path,
+                                    log_path: str, version: str) -> str:
+    install_dir = str(exe.parent)
+    lines = _windows_script_header(log_path)
+    lines += [
+        f"$setup = {_ps_quote(str(setup))}",
+        f"$exe = {_ps_quote(str(exe))}",
+        f"$work = {_ps_quote(str(work))}",
+        "try {",
+        "  Set-Location -LiteralPath $env:TEMP",
+        f"  Write-Log {_ps_quote(f'=== Atualização instalada para v{version} (PID {pid}) ===')}",
+        f"  [void](Wait-OldProcess -OldPid {pid})",
+        "  Start-Sleep -Milliseconds 600",
+        "  if (-not (Test-Path -LiteralPath $setup)) { throw \"Instalador não encontrado: $setup\" }",
+        "  Write-Log 'Executando instalador em modo silencioso...'",
+        "  $proc = Start-Process -FilePath $setup "
+        f"-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-',"
+        f"{_ps_quote('/DIR=' + chr(34) + install_dir + chr(34))} "
+        "-PassThru -Wait",
+        "  $code = if ($null -ne $proc) { $proc.ExitCode } else { -1 }",
+        "  Write-Log (\"Instalador finalizado com código $code.\")",
+        "  if ($code -ne 0) { throw \"Instalador retornou código $code.\" }",
+        "  if (-not (Test-Path -LiteralPath $exe)) { throw \"Executável não encontrado após a instalação: $exe\" }",
+        "  Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) | Out-Null",
+        "  Write-Log 'Nova versão iniciada.'",
+        "  Start-Sleep -Milliseconds 500",
+        "  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue",
+        "  Write-Log 'Atualização concluída.'",
+        "} catch {",
+        "  Write-Log ('Falha na atualização: ' + $_.Exception.Message)",
+        "  if (Test-Path -LiteralPath $exe) {",
+        "    try {",
+        "      Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) | Out-Null",
+        "      Write-Log 'Versão anterior relançada.'",
+        "    } catch {",
+        "      Write-Log ('Falha ao relançar a versão anterior: ' + $_.Exception.Message)",
+        "    }",
+        "  }",
+        "  exit 1",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _build_windows_portable_script(pid: int, old_dir: Path, new_dir: Path, work: Path,
+                                   log_path: str, version: str) -> str:
+    lines = _windows_script_header(log_path)
+    lines += [
+        f"$old = {_ps_quote(str(old_dir))}",
+        f"$new = {_ps_quote(str(new_dir))}",
+        f"$work = {_ps_quote(str(work))}",
+        "$exe = Join-Path $old 'LiveView.exe'",
+        "$backup = $old + '.old-' + $PID",
+        "$renamed = $false",
+        "try {",
+        "  Set-Location -LiteralPath $env:TEMP",
+        f"  Write-Log {_ps_quote(f'=== Atualização portátil para v{version} (PID {pid}) ===')}",
+        f"  [void](Wait-OldProcess -OldPid {pid})",
+        "  Start-Sleep -Milliseconds 600",
+        "  if (-not (Test-Path -LiteralPath (Join-Path $new 'LiveView.exe'))) { throw \"Pacote extraído inválido: $new\" }",
+        "  if (Test-Path -LiteralPath $old) {",
+        "    for ($i = 0; $i -lt 60; $i++) {",
+        "      try {",
+        "        Rename-Item -LiteralPath $old -NewName (Split-Path -Leaf $backup) -ErrorAction Stop",
+        "        $renamed = $true",
+        "        break",
+        "      } catch {",
+        "        Start-Sleep -Milliseconds 500",
+        "      }",
+        "    }",
+        "  }",
+        "  if (Test-Path -LiteralPath $old) { throw \"Não foi possível liberar a pasta antiga: $old\" }",
+        "  if ($renamed) { Write-Log \"Pasta antiga movida para $backup\" }",
+        "  try {",
+        "    Move-Item -LiteralPath $new -Destination $old -ErrorAction Stop",
+        "  } catch {",
+        "    Write-Log ('Move-Item falhou (' + $_.Exception.Message + '); copiando a nova pasta...')",
+        "    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }",
+        "    New-Item -ItemType Directory -Force -Path $old | Out-Null",
+        "    Get-ChildItem -LiteralPath $new -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $old -Recurse -Force -ErrorAction Stop }",
+        "    Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue",
+        "  }",
+        "  if (-not (Test-Path -LiteralPath $exe)) { throw \"A nova pasta não contém LiveView.exe: $old\" }",
+        "  if ($renamed) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }",
+        "  Start-Process -FilePath $exe -WorkingDirectory $old | Out-Null",
+        "  Write-Log 'Nova versão iniciada.'",
+        "  Start-Sleep -Milliseconds 500",
+        "  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue",
+        "  Write-Log 'Atualização concluída.'",
+        "} catch {",
+        "  Write-Log ('Falha na atualização: ' + $_.Exception.Message)",
+        "  if (-not (Test-Path -LiteralPath $exe)) {",
+        "    if ($renamed -and (Test-Path -LiteralPath $backup)) {",
+        "      if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }",
+        "      try {",
+        "        Rename-Item -LiteralPath $backup -NewName (Split-Path -Leaf $old) -ErrorAction Stop",
+        "      } catch {",
+        "        try {",
+        "          if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }",
+        "          New-Item -ItemType Directory -Force -Path $old | Out-Null",
+        "          Get-ChildItem -LiteralPath $backup -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $old -Recurse -Force -ErrorAction Stop }",
+        "        } catch {",
+        "          Write-Log ('Rollback falhou: ' + $_.Exception.Message)",
+        "        }",
+        "      }",
+        "    }",
+        "  }",
+        "  if (Test-Path -LiteralPath $exe) {",
+        "    try {",
+        "      Start-Process -FilePath $exe -WorkingDirectory $old | Out-Null",
+        "      Write-Log 'Versão anterior relançada.'",
+        "    } catch {",
+        "      Write-Log ('Falha ao relançar a versão anterior: ' + $_.Exception.Message)",
+        "    }",
+        "  }",
+        "  exit 1",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _powershell_command(script: Path) -> list[str]:
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    return [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-File", str(script)]
+
+
+def _launch_windows_script(script: Path) -> None:
+    try:
+        subprocess.Popen(_powershell_command(script), **_detached_kwargs())
+    except OSError as exc:
+        raise UpdateError(f"Não foi possível iniciar o atualizador do Windows: {exc}") from exc
+
+
 def _prepare_windows_installed(release: ReleaseInfo, url: str, name: str,
                                progress: ProgressFn | None, work: Path) -> PreparedUpdate:
     setup = work / name
@@ -377,23 +579,14 @@ def _prepare_windows_installed(release: ReleaseInfo, url: str, name: str,
     exe = Path(sys.executable).resolve()
     pid = _current_pid()
     script = work / "liveview-update.ps1"
-    script.write_text(
-        "$ErrorActionPreference = 'SilentlyContinue'\n"
-        f"try {{ Wait-Process -Id {pid} -Timeout 90 }} catch {{}}\n"
-        "Start-Sleep -Milliseconds 400\n"
-        f"Start-Process -FilePath {_ps_quote(str(setup))} "
-        "-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-' -Wait\n"
-        f"Start-Process -FilePath {_ps_quote(str(exe))}\n"
-        f"Remove-Item -LiteralPath {_ps_quote(str(work))} -Recurse -Force\n",
-        encoding="utf-8",
+    log_path = _update_log_path(work)
+    _write_powershell_script(
+        script,
+        _build_windows_installed_script(pid, setup, exe, work, log_path, release.version),
     )
 
     def launch() -> None:
-        subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-WindowStyle", "Hidden", "-File", str(script)],
-            **_detached_kwargs(),
-        )
+        _launch_windows_script(script)
 
     _emit(progress, 100, "Atualização pronta. Reiniciando…")
     return PreparedUpdate(release.version, "windows-installed", launch, str(setup))
@@ -431,32 +624,60 @@ def _prepare_windows_portable(release: ReleaseInfo, url: str, name: str,
     old_dir = Path(sys.executable).resolve().parent
     pid = _current_pid()
     script = work / "liveview-update.ps1"
-    script.write_text(
-        "$ErrorActionPreference = 'SilentlyContinue'\n"
-        f"try {{ Wait-Process -Id {pid} -Timeout 90 }} catch {{}}\n"
-        "Start-Sleep -Milliseconds 600\n"
-        f"$old = {_ps_quote(str(old_dir))}\n"
-        f"$new = {_ps_quote(str(new_dir))}\n"
-        "for ($i = 0; $i -lt 30; $i++) {\n"
-        "  if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }\n"
-        "  if (-not (Test-Path -LiteralPath $old)) { break }\n"
-        "  Start-Sleep -Milliseconds 400\n"
-        "}\n"
-        "Move-Item -LiteralPath $new -Destination $old -Force\n"
-        "Start-Process -FilePath (Join-Path $old 'LiveView.exe')\n"
-        f"Remove-Item -LiteralPath {_ps_quote(str(work))} -Recurse -Force\n",
-        encoding="utf-8",
+    log_path = _update_log_path(work)
+    _write_powershell_script(
+        script,
+        _build_windows_portable_script(pid, old_dir, new_dir, work, log_path, release.version),
     )
 
     def launch() -> None:
-        subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-WindowStyle", "Hidden", "-File", str(script)],
-            **_detached_kwargs(),
-        )
+        _launch_windows_script(script)
 
     _emit(progress, 100, "Atualização pronta. Reiniciando…")
     return PreparedUpdate(release.version, "windows-portable", launch, str(archive))
+
+
+def _build_macos_script(pid: int, target: Path, staging: Path, work: Path,
+                        log_path: str, version: str) -> str:
+    backup = target.with_name(f"{target.name}.old-{pid}")
+    return (
+        "#!/bin/sh\n"
+        f"LOG={_sh_quote(log_path)}\n"
+        'mkdir -p "$(dirname "$LOG")" 2>/dev/null || true\n'
+        'log() { echo "$(date \'+%Y-%m-%d %H:%M:%S\') $*" >> "$LOG" 2>/dev/null || true; }\n'
+        f"log {_sh_quote(f'=== Atualização macOS para v{version} (PID {pid}) ===')}\n"
+        f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
+        "sleep 0.4\n"
+        f"TARGET={_sh_quote(str(target))}\n"
+        f"STAGING={_sh_quote(str(staging))}\n"
+        f"BACKUP={_sh_quote(str(backup))}\n"
+        f"WORK={_sh_quote(str(work))}\n"
+        "BACKUP_ATIVO=0\n"
+        'if [ -e "$TARGET" ]; then\n'
+        '  rm -rf "$BACKUP"\n'
+        '  if mv "$TARGET" "$BACKUP" 2>/dev/null; then\n'
+        "    BACKUP_ATIVO=1\n"
+        "  else\n"
+        '    log "Falha ao mover o app antigo; atualizando no lugar"\n'
+        "  fi\n"
+        "fi\n"
+        'if ! ditto "$STAGING" "$TARGET"; then\n'
+        '  log "ditto falhou; restaurando a versão anterior"\n'
+        '  if [ "$BACKUP_ATIVO" = "1" ] && [ -e "$BACKUP" ]; then\n'
+        '    rm -rf "$TARGET"\n'
+        '    mv "$BACKUP" "$TARGET"\n'
+        "  fi\n"
+        '  open "$TARGET" >/dev/null 2>&1 || true\n'
+        "  exit 1\n"
+        "fi\n"
+        'xattr -dr com.apple.quarantine "$TARGET" >/dev/null 2>&1 || true\n'
+        'if [ "$BACKUP_ATIVO" = "1" ]; then rm -rf "$BACKUP"; fi\n'
+        'open "$TARGET" >/dev/null 2>&1 || true\n'
+        'log "Nova versão aberta."\n'
+        "sleep 0.5\n"
+        'rm -rf "$WORK"\n'
+        'log "Atualização concluída."\n'
+    )
 
 
 def _prepare_macos(release: ReleaseInfo, url: str, name: str,
@@ -497,15 +718,9 @@ def _prepare_macos(release: ReleaseInfo, url: str, name: str,
         )
     pid = _current_pid()
     script = work / "liveview-update.sh"
+    log_path = _update_log_path(work)
     script.write_text(
-        "#!/bin/sh\n"
-        f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
-        "sleep 0.4\n"
-        f"rm -rf {_sh_quote(str(target))}\n"
-        f"ditto {_sh_quote(str(staging))} {_sh_quote(str(target))} || true\n"
-        f"xattr -dr com.apple.quarantine {_sh_quote(str(target))} >/dev/null 2>&1 || true\n"
-        f"open {_sh_quote(str(target))}\n"
-        f"rm -rf {_sh_quote(str(work))}\n",
+        _build_macos_script(pid, target, staging, work, log_path, release.version),
         encoding="utf-8",
     )
     try:
