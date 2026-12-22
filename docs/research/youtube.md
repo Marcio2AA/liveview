@@ -520,7 +520,15 @@ Observado numa live com enquete (`PQYryideCls`, 2026-12-21). A enquete chega pel
 - O `liveChatPollId` (ex.: `ChwKGkNNZl9fZXZBNVpnREZaMlJMUWtkUTVveUx3`) é um base64 de `{field 1: "CMf__evA5ZgDFZ2RLQkdQ5oyLw"}`; não mudar entre abertura/atualização.
 - `frameworkUpdates.entityBatchUpdate.mutations[].payload.liveChatPollStateEntity` repete o estado: `metadataText.runs` ("@autor • há 41 min. • 5 votos"), `pollChoiceStates[{key: índice, value: {voteRatio, votePercentage.runs}}]`. Não traz o id da enquete: aplicar só à enquete aberta.
 - Emoji das opções: o run do emoji vem como `{"emoji": {"emojiId": "1f534", "shortcuts": [":red_circle:"], "image": {"thumbnails": [...]}}}`; o símbolo visível está em `shortcuts[0]` (ex.: "🔴").
-- **Voto:** `POST /youtubei/v1/live_chat/send_live_chat_vote` (nome tirado do bundle `live_chat_base` do YT: `sendLiveChatVoteEndpoint`), corpo `{"context": ctx, "params": "<base64(encodeURIComponent(base64(protobuf)))>"}`. Protobuf inferido: `{field 1 (bytes): {field 1 (string): liveChatPollId, field 2 (varint): índice da escolha}}`. **NOT VERIFIED com login** (anônimo: 404 no endpoint errado / 401 no certo): se o voto real for recusado, conferir a ordem dos campos (o Chrome envia `params` gerado pelo próprio player; checar a chamada real no DevTools logado). Depois de votar, o `selected: true` só aparece quando o poll seguinte carrega o estado: reler `next` → `get_live_chat`.
+- **Voto (VERIFIED ao vivo com conta logada, leitura; sem enviar voto):** com login, cada `choices[]` traz `selectServiceEndpoint` **no lugar de** `signinEndpoint`:
+  ```jsonc
+  "selectServiceEndpoint": {
+    "clickTrackingParams": "…",
+    "commandMetadata": {"webCommandMetadata": {"sendPost": true, "apiUrl": "/youtubei/v1/live_chat/send_live_chat_vote"}},
+    "sendLiveChatVoteEndpoint": {"params": "<params gerado pelo YouTube>"}
+  }
+  ```
+  e **não** traz `voteRatio`/`votePercentage` (os percentuais chegam em `frameworkUpdates.liveChatPollStateEntity`). O request é `POST /youtubei/v1/live_chat/send_live_chat_vote` com `{"context": ctx, "params": <o params da opção>}` + cookies/SAPISIDHASH. O `params` é `base64(urlencode(base64(protobuf)))` com: `field 1 = {field 5: {field 1: channel_id, field 2: video_id}}`, `field 2 = base64decode(liveChatPollId)`, `field 4 = {field 1: varint índice}` (índice 0 = mensagem vazia), `field 5 = {field 1: channel_id}`, `field 6 = 1`, `field 7 = 4`, `field 8 = 0`, `field 9 = token opaco da enquete` (27 bytes aleatórios, só vem do servidor). **Usar sempre o `params` que veio na opção**: um params montado localmente (sem o field 9 e com outra estrutura) é recusado com **HTTP 400** — foi o bug da 0.8.6. O `updateLiveChatPollAction` não repete o `selectServiceEndpoint`: guardar o params da abertura junto da opção. Depois de votar, reler `next` → `get_live_chat` para o estado com `selected: true`.
 - Existe ainda `pollRenderer` dentro de `/next` (painel "Enquetes" da página de vídeo): mesma forma, `choices[]` com `voteRatio`/`votePercentage` e `header.pollHeaderRenderer.pollQuestion`, `liveChatPollId` no topo.
 
 ### 1.12 Registro no histórico (beacon de videostats) — VERIFIED (anônimo; o registro na conta depende de cookies)

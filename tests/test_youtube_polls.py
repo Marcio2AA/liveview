@@ -24,8 +24,23 @@ _APP = QApplication.instance() or QApplication([])
 POLL_ID = "ChwKGkNNZl9fZXZBNVpnREZaMlJMUWtkUTVveUx3"
 
 
-def _open_action(total_text="0 votos", choices=None, selected=None):
-    """Ação showLiveChatActionPanelAction no formato real do YouTube (2026-12)."""
+def _vote_endpoint(idx: int) -> dict:
+    """selectServiceEndpoint como o YouTube manda para conta logada (params gerado no servidor)."""
+    return {
+        "clickTrackingParams": "CHAQiK0H",
+        "commandMetadata": {"webCommandMetadata": {"sendPost": True,
+                                                   "apiUrl": "/youtubei/v1/live_chat/send_live_chat_vote"}},
+        "sendLiveChatVoteEndpoint": {"params": f"SERVER-PARAMS-{idx}"},
+    }
+
+
+def _open_action(total_text="0 votos", choices=None, selected=None, vote_endpoints=True):
+    """Ação showLiveChatActionPanelAction no formato real do YouTube (2026-12).
+
+    Com ``vote_endpoints=True`` imita a conta logada (cada opção traz
+    ``selectServiceEndpoint.sendLiveChatVoteEndpoint.params``); sem, imita o anônimo
+    (só ``signinEndpoint``, sem params de voto).
+    """
     choices = choices or [
         ("Cristiano Ronaldo ", {"emoji": {"emojiId": "1f534", "shortcuts": [":red_circle:"],
                                          "image": {"thumbnails": [{"url": "https://fonts.gstatic.com/red.png"}]}}}),
@@ -38,8 +53,11 @@ def _open_action(total_text="0 votos", choices=None, selected=None):
         ch = {
             "text": {"runs": [{"text": txt}, emoji]},
             "selected": i in sel,
-            "signinEndpoint": {},
         }
+        if vote_endpoints:
+            ch["selectServiceEndpoint"] = _vote_endpoint(i)
+        else:
+            ch["signinEndpoint"] = {}
         if total_text:
             ch["voteRatio"] = 0.25 if i == 0 else 0.75
             ch["votePercentage"] = {"simpleText": f"{int(ch['voteRatio'] * 100)}%"}
@@ -165,37 +183,134 @@ class PollParsingTests(unittest.TestCase):
         self.assertIsNone(poll_from_action(bad))
 
 
-class VoteParamsTests(unittest.TestCase):
-    def test_vote_params_roundtrip(self) -> None:
-        enc = YouTubeClient._vote_params(POLL_ID, 1)
-        inner = base64.b64decode(urllib.parse.unquote(base64.b64decode(enc).decode()))
-
-        def read_varint(buf, i):
-            shift = 0
+def _proto_fields(buf: bytes) -> list[tuple[int, int, object]]:
+    """Leitor mínimo de protobuf (só o necessário para conferir os campos)."""
+    out: list[tuple[int, int, object]] = []
+    i = 0
+    while i < len(buf):
+        key = 0
+        shift = 0
+        while True:
+            b = buf[i]
+            i += 1
+            key |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        fn, wt = key >> 3, key & 7
+        if wt == 0:
             val = 0
+            shift = 0
             while True:
                 b = buf[i]
                 i += 1
                 val |= (b & 0x7F) << shift
-                if not b & 0x80:
-                    return val, i
                 shift += 7
+                if not b & 0x80:
+                    break
+            out.append((fn, wt, val))
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while True:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                shift += 7
+                if not b & 0x80:
+                    break
+            out.append((fn, wt, buf[i:i + ln]))
+            i += ln
+        else:
+            raise ValueError(f"wire type {wt} não suportado")
+    return out
 
-        # mensagem externa: field 1 (bytes) -> {field 1 (bytes) = poll id, field 2 (varint) = índice}
-        tag, i = read_varint(inner, 0)
-        self.assertEqual(tag, (1 << 3) | 2)
-        ln, i = read_varint(inner, i)
-        body = inner[i:i + ln]
-        tag, j = read_varint(body, 0)
-        self.assertEqual(tag, (1 << 3) | 2)
-        ln2, j = read_varint(body, j)
-        self.assertEqual(body[j:j + ln2].decode(), POLL_ID)
-        tag, j = read_varint(body, j + ln2)
-        self.assertEqual(tag, (2 << 3) | 0)
-        idx, _ = read_varint(body, j)
-        self.assertEqual(idx, 1)
-        # determinístico e diferente por índice
-        self.assertNotEqual(enc, YouTubeClient._vote_params(POLL_ID, 0))
+
+class VoteParamsTests(unittest.TestCase):
+    def test_choice_keeps_server_vote_params(self) -> None:
+        """Conta logada: cada opção traz selectServiceEndpoint…params, que precisa sobreviver ao merge."""
+        _, model = poll_from_action(_open_action(vote_endpoints=True))
+        self.assertEqual([c["vote_params"] for c in model["choices"]], ["SERVER-PARAMS-0", "SERVER-PARAMS-1"])
+        # atualização de votos real não repete o endpoint: o params original é preservado
+        kind, upd = poll_from_action(_update_action(percent=(30, 70), total_text="10 votos", selected=[1]))
+        self.assertEqual(kind, "update")
+        self.assertEqual(upd["choices"][0].get("vote_params"), "")
+        merged = merge_poll(model, upd)
+        self.assertEqual([c["vote_params"] for c in merged["choices"]], ["SERVER-PARAMS-0", "SERVER-PARAMS-1"])
+        self.assertEqual([c["percent"] for c in merged["choices"]], [30, 70])
+
+    def test_anonymous_poll_has_no_vote_params(self) -> None:
+        _, model = poll_from_action(_open_action(vote_endpoints=False))
+        self.assertEqual([c["vote_params"] for c in model["choices"]], ["", ""])
+
+    def test_fallback_vote_params_structure(self) -> None:
+        """Fallback sem params do servidor segue a estrutura real (sem o token opaco do campo 9)."""
+        enc = YouTubeClient._vote_params(POLL_ID, 1, channel_id="UCcanal", video_id="vid12345678")
+        raw = base64.b64decode(urllib.parse.unquote(base64.b64decode(enc).decode()))
+        fields = _proto_fields(raw)
+        top = {fn: val for fn, _wt, val in fields}
+        self.assertEqual(sorted(top.keys()), [1, 2, 4, 5, 6, 7, 8])
+        # field 1 = {field 5: {field 1: channel_id, field 2: video_id}}
+        f1 = _proto_fields(top[1])
+        self.assertEqual(f1[0][0], 5)
+        ids = {fn: val for fn, _wt, val in _proto_fields(f1[0][2])}
+        self.assertEqual(ids[1].decode(), "UCcanal")
+        self.assertEqual(ids[2].decode(), "vid12345678")
+        # field 2 = bytes de base64decode(liveChatPollId)
+        self.assertEqual(top[2], base64.b64decode(POLL_ID + "=" * (-len(POLL_ID) % 4)))
+        # field 4 = {field 1: índice} (índice 0 = mensagem vazia)
+        self.assertEqual(top[4], b"\x08\x01")
+        self.assertEqual(_proto_fields(top[5])[0][2].decode(), "UCcanal")
+        self.assertEqual((top[6], top[7], top[8]), (1, 4, 0))
+        enc0 = YouTubeClient._vote_params(POLL_ID, 0, channel_id="UCcanal", video_id="vid12345678")
+        top0 = {fn: val for fn, _wt, val in _proto_fields(base64.b64decode(urllib.parse.unquote(base64.b64decode(enc0).decode())))}
+        self.assertEqual(top0[4], b"")
+        # com token (campo 9) o params muda
+        enc_tok = YouTubeClient._vote_params(POLL_ID, 1, channel_id="UCcanal", video_id="vid12345678", token="TOKEN")
+        top_tok = {fn: val for fn, _wt, val in _proto_fields(base64.b64decode(urllib.parse.unquote(base64.b64decode(enc_tok).decode())))}
+        self.assertEqual(top_tok[9], b"TOKEN")
+
+
+class SendVoteTests(unittest.TestCase):
+    def _client(self):
+        c = YouTubeClient()
+        c.cookies = {"LOGIN_INFO": "x", "SAPISID": "y"}
+        return c
+
+    def test_send_vote_uses_server_params(self) -> None:
+        c = self._client()
+        seen = {}
+
+        def fake_innertube(ep, body, **kw):
+            seen.update(ep=ep, body=body, kw=kw)
+            return {"actions": []}
+
+        c.innertube = fake_innertube
+        c.send_live_chat_vote(POLL_ID, 1, "SERVER-PARAMS-1")
+        self.assertEqual(seen["ep"], "live_chat/send_live_chat_vote")
+        self.assertEqual(seen["body"], {"params": "SERVER-PARAMS-1"})   # não usa o fallback local
+        self.assertTrue(seen["kw"].get("auth"))
+
+    def test_send_vote_falls_back_when_no_params(self) -> None:
+        c = self._client()
+        seen = {}
+        c.innertube = lambda ep, body, **kw: seen.update(body=body) or {}
+        c.send_live_chat_vote(POLL_ID, 1)
+        self.assertEqual(seen["body"]["params"], YouTubeClient._vote_params(POLL_ID, 1))
+
+    def test_send_vote_http_400_is_friendly(self) -> None:
+        from liveview.platforms.youtube import YouTubeAPIError
+        c = self._client()
+
+        def boom(ep, body, **kw):
+            raise YouTubeAPIError("O YouTube recusou a requisição (HTTP 400).", status=400)
+
+        c.innertube = boom
+        with self.assertRaises(YouTubeAPIError) as ctx:
+            c.send_live_chat_vote(POLL_ID, 1, "SERVER-PARAMS-1")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("encerrada", str(ctx.exception))
+        self.assertFalse(ctx.exception.auth_error)   # 400 não derruba a sessão
 
 
 class SendValidationTests(unittest.TestCase):
@@ -283,7 +398,7 @@ class AdapterStateTests(unittest.TestCase):
         a._apply_ui_ops(ops, [])
         # voto otimista
         calls = []
-        a.client.send_live_chat_vote = lambda pid, idx: calls.append((pid, idx)) or {}
+        a.client.send_live_chat_vote = lambda pid, idx, params="": calls.append((pid, idx, params)) or {}
         import liveview.platforms.youtube as ytmod
         orig_ra = ytmod.run_async
 
@@ -301,7 +416,7 @@ class AdapterStateTests(unittest.TestCase):
             a.vote(POLL_ID, 1)
         finally:
             ytmod.run_async = orig_ra
-        self.assertEqual(calls, [(POLL_ID, 1)])
+        self.assertEqual(calls, [(POLL_ID, 1, "SERVER-PARAMS-1")])   # usa o params do servidor
         self.assertEqual(fin[-1][2], True)   # voto confirmado pelo cliente
         # o estado otimista ("registrando…") foi emitido antes da confirmação
         pending_states = [m for m in got if m.get("vote_pending")]
@@ -313,6 +428,23 @@ class AdapterStateTests(unittest.TestCase):
         a.vote(POLL_ID, 0)
         self.assertEqual(fin[-1][2], False)
         self.assertIn("Entre na sua conta", fin[-1][3])
+
+    def test_vote_without_server_params_reloads_and_asks_again(self) -> None:
+        """Enquete recebida sem params (ex.: antes do login): não manda voto que daria 400."""
+        a = self._adapter()
+        got, fin = [], []
+        a.pollUpdated.connect(lambda m: got.append(m))
+        a.voteFinished.connect(lambda pid, idx, ok, err: fin.append((pid, idx, ok, err)))
+        ops = []
+        a._process_actions(3, [_open_action(vote_endpoints=False)], ops)
+        a._apply_ui_ops(ops, [])
+        called = []
+        a.client.send_live_chat_vote = lambda pid, idx, params="": called.append((pid, idx))
+        a.vote(POLL_ID, 1)
+        self.assertEqual(called, [])                 # não chamou a API
+        self.assertFalse(fin[-1][2])
+        self.assertIn("atualizada", fin[-1][3])
+        self.assertTrue(a._poll_reload.is_set())     # pede recarga da enquete
 
     def test_framework_poll_states_apply_percentages(self) -> None:
         a = self._adapter()

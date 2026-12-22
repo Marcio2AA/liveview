@@ -1651,8 +1651,23 @@ class YouTubeClient:
 
     # -- enquetes do chat ao vivo -------------------------------------------------------------
     @staticmethod
-    def _vote_params(poll_id: str, choice_index: int) -> str:
-        """Proto ``LiveChatVoteParams`` (ver docs/research/youtube.md §1.11) em base64(urlencoded base64)."""
+    def _vote_params(poll_id: str, choice_index: int, *, channel_id: str = "", video_id: str = "",
+                     token: str = "") -> str:
+        """Protobuf ``LiveChatVoteParams`` em base64(urlencoded base64) — *fallback*.
+
+        Estrutura observada no ``selectServiceEndpoint.sendLiveChatVoteEndpoint.params`` que o
+        YouTube manda em cada opção (conta logada, 2026-12-21)::
+
+            field 1: {field 5: {field 1: channel_id, field 2: video_id}}
+            field 2: base64decode(liveChatPollId)      (bytes crus do id da enquete)
+            field 4: {field 1: choice_index}           (índice 0 = mensagem vazia)
+            field 5: {field 1: channel_id}
+            field 6: 1    field 7: 4    field 8: 0
+            field 9: token opaco da enquete (só vem do servidor)
+
+        O voto real usa o ``params`` do servidor (``choice["vote_params"]``); este fallback só
+        serve quando ele não está disponível — e pode ser recusado (HTTP 400) sem o campo 9.
+        """
         def varint(n: int) -> bytes:
             out = b""
             while True:
@@ -1668,27 +1683,49 @@ class YouTubeClient:
         def field_var(num: int, val: int) -> bytes:
             return varint((num << 3) | 0) + varint(val)
 
-        pid = (poll_id or "").encode("utf-8")
-        inner = field_str(1, pid) + field_var(2, int(choice_index))
-        msg = field_str(1, inner)
+        try:
+            raw_poll = base64.b64decode((poll_id or "") + "=" * (-len(poll_id or "") % 4))
+        except Exception:  # noqa: BLE001
+            raw_poll = (poll_id or "").encode("utf-8")
+        ids = field_str(1, (channel_id or "").encode("utf-8")) + field_str(2, (video_id or "").encode("utf-8"))
+        idx = int(choice_index)
+        choice_msg = field_var(1, idx) if idx else b""
+        msg = (
+            field_str(1, field_str(5, ids))
+            + field_str(2, raw_poll)
+            + field_str(4, choice_msg)
+            + field_str(5, field_str(1, (channel_id or "").encode("utf-8")))
+            + field_var(6, 1) + field_var(7, 4) + field_var(8, 0)
+        )
+        if token:
+            msg += field_str(9, str(token).encode("utf-8"))
         b64 = base64.b64encode(msg).decode("ascii")
         return base64.b64encode(urllib.parse.quote(b64, safe="").encode("ascii")).decode("ascii")
 
-    def send_live_chat_vote(self, poll_id: str, choice_index: int) -> dict:
+    def send_live_chat_vote(self, poll_id: str, choice_index: int, params: str = "") -> dict:
         """Vota numa enquete do chat ao vivo (``live_chat/send_live_chat_vote``).
 
-        O histórico de votação devolve o estado real; aqui só confirmamos que o YouTube aceitou.
+        ``params`` é o valor que veio em ``choice["vote_params"]`` (endpoint
+        ``selectServiceEndpoint.sendLiveChatVoteEndpoint.params`` da enquete logada). Sem ele,
+        tenta o fallback construído localmente. O estado real (voto marcado e percentuais) chega
+        pelos polls seguintes do chat.
         """
         if not self.logged_in:
             raise YouTubeAPIError("Entre na sua conta YouTube para votar nas enquetes.", status=401, auth_error=True)
         if not poll_id:
             raise YouTubeAPIError("Enquete inválida (sem identificação).")
-        body = {"params": self._vote_params(poll_id, choice_index)}
+        param = str(params or "").strip() or self._vote_params(poll_id, choice_index)
+        body = {"params": param}
         try:
             data = self.innertube("live_chat/send_live_chat_vote", body, auth=True, referer=ORIGIN + "/")
         except YouTubeAPIError as exc:
             if exc.status == 401:
                 raise YouTubeAPIError("Entre na sua conta YouTube para votar nas enquetes.", status=401, auth_error=True) from exc
+            if exc.status == 400:
+                raise YouTubeAPIError(
+                    "O YouTube recusou o voto: a enquete pode ter sido encerrada ou o voto não está mais disponível. Tente de novo.",
+                    status=400,
+                ) from exc
             raise
         err = self._live_chat_error_of(data)
         if err:
@@ -2257,13 +2294,22 @@ class YouTubeChatAdapter(ChatAdapter):
         choice_index = int(choice_index)
         if any(int(c.get("index") or 0) == choice_index and c.get("selected") for c in poll.get("choices") or []):
             return
+        choice = next((c for c in (poll.get("choices") or []) if int(c.get("index") or 0) == choice_index), None)
+        params = str((choice or {}).get("vote_params") or "")
+        if not params:
+            # enquete recebida antes do login (sem o endpoint de voto): recarrega para obter o
+            # params do servidor e pede para tocar de novo — evita um voto que o YouTube recusaria
+            self._poll_reload.set()
+            self.voteFinished.emit(poll_id, choice_index, False,
+                                   "A enquete foi atualizada — toque na opção novamente para votar.")
+            return
         self._poll_vote_pending = poll_id
         self._poll_vote_local[poll_id] = choice_index
         self._emit_poll(self._publish_poll(poll, open_event=False), "update")
         gen = self._gen
 
         def work():
-            return self.client.send_live_chat_vote(poll_id, choice_index)
+            return self.client.send_live_chat_vote(poll_id, choice_index, params)
 
         def done(_res) -> None:
             if gen != self._gen:
@@ -2289,6 +2335,8 @@ class YouTubeChatAdapter(ChatAdapter):
                 for ch in self._polls[poll_id].get("choices") or []:
                     ch["selected"] = bool(ch.get("server_selected"))
                 self._emit_poll(self._publish_poll(self._polls[poll_id], open_event=False), "update")
+            # recarrega a enquete do servidor: atualiza percentuais e, se preciso, os params de voto
+            self._poll_reload.set()
             self.voteFinished.emit(poll_id, choice_index, False, message or "Não foi possível registrar o voto.")
 
         run_async(work, on_done=done, on_error=fail)

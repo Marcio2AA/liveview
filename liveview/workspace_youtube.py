@@ -8,6 +8,7 @@ navegador (conta Google escolhida pelo usuário no login).
 from __future__ import annotations
 
 import re
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -57,6 +58,14 @@ def _yt_item(yt: dict, *, kind: str | None = None) -> dict:
     }
 
 
+# A aba Inscrições é um retrato do feed FEsubscriptions: depois de alguns segundos ele já pode
+# estar desatualizado (uma live terminou, o canal entrou ao vivo de novo, saiu vídeo novo…).
+# Por isso a lista é recarregada em segundo plano quando fica "velha" e sempre que uma live
+# do app começa ou termina (sem apagar o que já está na tela — stale-while-revalidate).
+SUBS_TTL_S = 60.0
+SUBS_AUTO_TICK_MS = 20_000
+
+
 class YouTubeWorkspace(PlatformWorkspace):
     subscriptionChanged = Signal(str, bool)   # channel_id, inscrito
 
@@ -74,6 +83,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._subs_gen = 0
         self._subs_loaded = False
         self._subs_loading = False
+        self._subs_loaded_at = 0.0            # monotonic da última carga Bem-sucedida
         self._history_gen = 0
         self._history_loaded = False
         self._history_loading = False
@@ -106,6 +116,11 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._history_refresh_timer = QTimer(self)
         self._history_refresh_timer.setSingleShot(True)
         self._history_refresh_timer.timeout.connect(self._refresh_history_after_play)
+        # recarga automática das Inscrições enquanto a aba está aberta
+        self._subs_timer = QTimer(self)
+        self._subs_timer.setInterval(SUBS_AUTO_TICK_MS)
+        self._subs_timer.timeout.connect(self._subs_auto_tick)
+        self.pageChanged.connect(self._on_page_changed_subs)
 
     # ======================================================================
     def nav_items(self) -> list[tuple[str, str, str]]:
@@ -397,6 +412,33 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.subs_refresh.clicked.connect(lambda: self._load_subs(force=True))
         return page
 
+    def _subs_is_stale(self) -> bool:
+        """True se a lista de Inscrições precisa ser rebuscada (nunca carregou ou passou do TTL)."""
+        if not self._subs_loaded:
+            return True
+        return (time.monotonic() - float(self._subs_loaded_at or 0.0)) >= SUBS_TTL_S
+
+    def _invalidate_subs(self) -> None:
+        """Marca as Inscrições como desatualizadas (ex.: uma live começou/terminou no app)."""
+        self._subs_loaded_at = 0.0
+        if self._current_page == "subscriptions" and self._logged() and not self._subs_loading:
+            self._load_subs(force=True)
+
+    def _on_page_changed_subs(self, key: str) -> None:
+        if key == "subscriptions":
+            if self._logged():
+                self._subs_timer.start()
+        else:
+            self._subs_timer.stop()
+
+    def _subs_auto_tick(self) -> None:
+        """Enquanto a aba Inscrições está aberta, rebusca o feed quando ele fica velho."""
+        if self._current_page != "subscriptions" or not self._logged():
+            return
+        if self._subs_loading or not self._subs_is_stale():
+            return
+        self._load_subs(force=True)
+
     def _load_subs(self, *, force: bool = False) -> None:
         if not self._logged():
             self.subs_stack.setCurrentIndex(1)
@@ -422,6 +464,7 @@ class YouTubeWorkspace(PlatformWorkspace):
             return
         self._subs_loading = False
         self._subs_loaded = True
+        self._subs_loaded_at = time.monotonic()
         norm = [_yt_item(it) for it in (items or []) if it.get("video_id")]
         for it in norm:
             it["later"] = self.yt.is_in_watch_later(it["id"])
@@ -444,8 +487,12 @@ class YouTubeWorkspace(PlatformWorkspace):
         if not self._logged():
             self.subs_stack.setCurrentIndex(1)
             self.subs_refresh.setEnabled(False)
+            self._subs_timer.stop()
             return
-        self._load_subs(force=False)
+        # ao entrar na aba, rebusca se a lista já estiver velha (mantém a grade atual na tela
+        # enquanto a nova chega, sem piscar "Carregando…")
+        self._load_subs(force=self._subs_is_stale())
+        self._subs_timer.start()
 
     # ---- Histórico ------------------------------------------------------------
     def _build_history_page(self) -> QWidget:
@@ -1416,6 +1463,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._home_loading = False
         self._subs_loaded = False
         self._subs_loading = False
+        self._subs_loaded_at = 0.0
         self._history_loaded = False
         self._history_loading = False
         self._history_dirty = True
@@ -1467,6 +1515,12 @@ class YouTubeWorkspace(PlatformWorkspace):
             self._load_video(request.id, force=True)
         self._history_dirty = True
         self._history_record_start(request)
+        try:
+            if getattr(request, "kind", "") == "live" or getattr(plan, "is_live", False) or getattr(request, "live", False):
+                # uma live começou/continou no app: o feed de Inscrições pode ter mudado
+                self._invalidate_subs()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- histórico: registrar o que foi assistido no app --------------------------------
     def _history_record_start(self, request) -> None:
@@ -1544,6 +1598,11 @@ class YouTubeWorkspace(PlatformWorkspace):
     def on_playback_closed(self, request, watched: float) -> None:
         """A tela do vídeo foi fechada: encerra a sessão no histórico (watchtime final)."""
         if request is None or getattr(request, "platform", "") != "youtube":
+            return
+        if getattr(request, "kind", "") == "live" or getattr(request, "live", False):
+            # a live saiu do player (encerrou ou o usuário fechou): a lista de Inscrições pode
+            # estar mostrando essa live antiga — atualiza se a aba estiver aberta
+            self._invalidate_subs()
             return
         vid = str(getattr(request, "id", "") or "")
         session = self._history_sessions.pop(vid, None)

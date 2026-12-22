@@ -21,8 +21,10 @@ POLL_ID = "ChwKGkNNZl9fZXZBNVpnREZaMlJMUWtkUTVveUx3"
 def _open_poll_action(question="Quem ganha?"):
     return {"showLiveChatActionPanelAction": {"panelToShow": {"liveChatActionPanelRenderer": {"contents": {"pollRenderer": {
         "choices": [
-            {"text": {"runs": [{"text": "A"}]}, "selected": False, "voteRatio": 0.0, "votePercentage": {"simpleText": "0%"}, "signinEndpoint": {}},
-            {"text": {"runs": [{"text": "B"}]}, "selected": False, "voteRatio": 0.0, "votePercentage": {"simpleText": "0%"}, "signinEndpoint": {}},
+            {"text": {"runs": [{"text": "A"}]}, "selected": False, "voteRatio": 0.0, "votePercentage": {"simpleText": "0%"},
+             "selectServiceEndpoint": {"sendLiveChatVoteEndpoint": {"params": "SERVER-A"}}},
+            {"text": {"runs": [{"text": "B"}]}, "selected": False, "voteRatio": 0.0, "votePercentage": {"simpleText": "0%"},
+             "selectServiceEndpoint": {"sendLiveChatVoteEndpoint": {"params": "SERVER-B"}}},
         ],
         "liveChatPollId": POLL_ID,
         "header": {"pollHeaderRenderer": {"pollQuestion": {"runs": [{"text": question}]},
@@ -234,16 +236,16 @@ class ChatSendFlowTests(unittest.TestCase):
         try:
             self.assertEqual(panel._poll["question"], "Quem ganha?")
             votes = []
-            a.client.send_live_chat_vote = lambda pid, idx: votes.append((pid, idx)) or {}   # API falsa (offline)
+            a.client.send_live_chat_vote = lambda pid, idx, params="": votes.append((pid, idx, params)) or {}   # API falsa
             panel.poll_card._choice_btns[1].click()
             self.assertEqual(panel._vote_pending, POLL_ID)
             self.assertTrue(panel.poll_card._choice_btns[1].isChecked())
             self._pump(0.5)   # cliente falso confirma na hora
-            self.assertEqual(votes, [(POLL_ID, 1)])
+            self.assertEqual(votes, [(POLL_ID, 1, "SERVER-B")])
             self.assertEqual(panel._vote_pending, "")
             self.assertTrue(panel.poll_card._choice_btns[1].isChecked())  # voto confirmado: fica marcado
             # falha de um voto reverte a escolha otimista e mostra o erro com "Tentar de novo"
-            def boom(pid, idx):
+            def boom(pid, idx, params=""):
                 raise RuntimeError("O YouTube limitou os votos agora.")
             a.client.send_live_chat_vote = boom
             # parte de um estado limpo no adaptador (o voto anterior já terminou)

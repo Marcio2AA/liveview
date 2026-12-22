@@ -112,6 +112,31 @@ def _count_votes(text: str) -> int:
         return 0
 
 
+def _vote_endpoint_params(endpoint) -> str:
+    """Extrai o ``params`` do comando de voto de um ``select/deselectServiceEndpoint``.
+
+    Com a conta logada, cada opção da enquete traz::
+
+        "selectServiceEndpoint": {
+            "commandMetadata": {"webCommandMetadata": {"sendPost": true, "apiUrl": ".../send_live_chat_vote"}},
+            "sendLiveChatVoteEndpoint": {"params": "<params gerado pelo YouTube>"}
+        }
+
+    Esse ``params`` carrega um token opaco da enquete (campo 9 do protobuf) que não aparece em
+    nenhum outro lugar da resposta: é o único formato aceito por ``live_chat/send_live_chat_vote``
+    (um params montado localmente é recusado com HTTP 400).
+    """
+    if not isinstance(endpoint, dict):
+        return ""
+    for key, val in endpoint.items():
+        if isinstance(val, dict) and "voteendpoint" in str(key).lower():
+            p = val.get("params")
+            if isinstance(p, str) and p:
+                return p
+    p = endpoint.get("params")
+    return p if isinstance(p, str) and p.strip() else ""
+
+
 def _percent_text(choice: dict) -> str:
     vp = choice.get("votePercentage")
     if isinstance(vp, dict):
@@ -199,6 +224,9 @@ def parse_poll_renderer(renderer: dict, *, now: str = "") -> dict | None:
             "has_vote_data": bool(pct_txt or ratio is not None),
             "ratio": ratio_f,
             "percent": pct,
+            # params prontos para votar (só vêm com a conta logada; ver _vote_endpoint_params)
+            "vote_params": _vote_endpoint_params(ch.get("selectServiceEndpoint")),
+            "deselect_params": _vote_endpoint_params(ch.get("deselectServiceEndpoint")),
         })
     if len(choices) < 2:
         return None
@@ -274,6 +302,11 @@ def merge_poll(current: dict | None, incoming: dict) -> dict:
             base = dict(old_choices.get(ch.get("index"), {}))
             if not ch.get("text") and base.get("text"):
                 ch = dict(ch, text=base.get("text"), html=base.get("html"))
+            # atualizações de votos não repetem o endpoint de voto: preserva o params original
+            for key in ("vote_params", "deselect_params"):
+                if not ch.get(key) and base.get(key):
+                    ch = dict(ch)
+                    ch[key] = base[key]
             base.update(ch)
             new_choices.append(base)
         if new_choices:
