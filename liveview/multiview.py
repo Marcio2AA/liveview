@@ -779,7 +779,13 @@ class MultiViewWidget(QWidget):
                 s.audio_id = audio_id
         if plan.title and not request.title:
             request.title = plan.title
-        if request.kind == "live":
+        # No YouTube o yt-dlp é quem confirma se o vídeo é uma live agora. A lista pode estar
+        # velha (live que acabou de terminar, ou que começou depois do feed): reconcilia o
+        # pedido com o plano real antes de abrir chat, registrar histórico ou checar a live.
+        if request.platform == "youtube" and request.kind in ("live", "video"):
+            request.kind = "live" if plan.is_live else "video"
+            request.live = bool(plan.is_live)
+        elif request.kind == "live":
             request.live = bool(plan.is_live)
         s.apply_plan(plan, initial=initial, start_pos=start_pos)
         self._apply_audio_routing()

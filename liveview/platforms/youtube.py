@@ -220,14 +220,27 @@ def parse_lockup(lv: dict) -> dict | None:
             continue
         if re.match(r"^\d+:\d{2}(:\d{2})?$", txt):
             dur_text = txt
-    if not live:
-        live = "liveBadgeText" in json.dumps(md.get("image") or {})
     # link do watch
     on_tap = _find_first(lv, "watchEndpoint")
     if not vid and isinstance(on_tap, dict):
         vid = str(on_tap.get("videoId") or "")
     if not vid:
         return None
+    # O avatar do canal ganha um selo "AO VIVO" quando o canal está transmitindo agora.
+    # Isso não significa que este item seja a live: VODs de lives encerradas e vídeos
+    # normais do mesmo canal também carregam esse selo. Só usa o avatar como fallback
+    # quando o alvo dele é exatamente este vídeo; com duração na miniatura, nunca é live.
+    if not live and not dur_text:
+        avatar = ((md.get("image") or {}).get("decoratedAvatarViewModel") or {})
+        avatar = avatar if isinstance(avatar, dict) else {}
+        live_data = avatar.get("liveData") if isinstance(avatar.get("liveData"), dict) else {}
+        if live_data.get("liveBadgeText"):
+            cmd = (((((avatar.get("rendererContext") or {}).get("commandContext") or {}).get("onTap") or {})
+                    .get("innertubeCommand")) or {})
+            we = cmd.get("watchEndpoint") if isinstance(cmd, dict) else None
+            target = str((we or {}).get("videoId") or "") if isinstance(we, dict) else ""
+            if target and target == vid:
+                live = True
     return {
         "video_id": vid, "title": title or "Sem título", "channel": channel,
         "channel_id": channel_id, "channel_ref": channel_ref, "thumbnail": thumb,
@@ -2144,6 +2157,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._authors: dict[str, str] = {}
         self._token = ""
         self._live_ended = False
+        self._replay = False
         # eco da mensagem enviada: clientMessageId -> {"content", "ref", "done"}
         self._sent_pending: dict[str, dict] = {}
         self._recent_sent: dict[str, tuple[str, float]] = {}  # texto -> (id, timestamp)
@@ -2166,6 +2180,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._channel_id = str(channel.get("channel_id") or "")
         self._authors = {}
         self._live_ended = False
+        self._replay = False
         self._polls = {}
         self._poll_vote_local = {}
         self._poll_vote_pending = ""
@@ -2440,6 +2455,7 @@ class YouTubeChatAdapter(ChatAdapter):
             return
         token = str(info["chat_continuation"])
         replay = bool(info.get("chat_replay"))
+        self._replay = replay
         endpoint = "live_chat/get_live_chat_replay" if replay else "live_chat/get_live_chat"
         referer = f"{ORIGIN}/watch?v={video_id}"
         connected_once = False
@@ -2763,6 +2779,12 @@ class YouTubeChatAdapter(ChatAdapter):
         if gen != self._gen or self._live_ended:
             return
         self._live_ended = True
+        if self._replay:
+            # Fim do replay de uma transmissão já encerrada: o chat acaba, mas o vídeo
+            # (VOD) que está no player não terminou e não pode ser fechado por isso.
+            self.statusChanged.emit("offline", "fim do replay")
+            self.noticeReceived.emit("Fim do replay do chat desta transmissão.", "muted")
+            return
         self.statusChanged.emit("offline", "encerrado")
         self.chatEnded.emit(reason)
 

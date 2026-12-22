@@ -235,7 +235,15 @@ class PlayerController(QObject):
             self.toastRequested.emit(message)
 
     def _on_chat_ended(self, idx: int, reason: str) -> None:
-        self.mv.end_live_slot(idx, reason or "A live terminou.")
+        slot = self.mv.slots[idx] if 0 <= idx < len(self.mv.slots) else None
+        # Só uma live de verdade pode ser encerrada pelo fim do chat. Se o chat de uma
+        # transmissão encerrada (replay) ou de um vídeo terminar, o player continua.
+        if (slot is not None and slot.occupied and slot.plan is not None and slot.plan.is_live
+                and slot.request is not None and slot.request.kind == "live"):
+            self.mv.end_live_slot(idx, reason or "A live terminou.")
+            return
+        self.chat_hub.close_chat(idx)
+        self._sync_chat_visibility()
 
     def _on_empty_changed(self, empty: bool) -> None:
         self.page.refresh_top()
