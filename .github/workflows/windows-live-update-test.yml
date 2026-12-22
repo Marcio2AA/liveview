@@ -102,7 +102,8 @@ jobs:
             Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
             $p = Start-Process -FilePath $installer.FullName `
               -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' `
-              -PassThru -Wait
+              -PassThru
+            if (-not $p.WaitForExit(300000)) { throw 'instalação inicial excedeu o tempo limite' }
             if ($p.ExitCode -ne 0) { throw "instalação inicial falhou (código $($p.ExitCode))" }
             $exe = Join-Path $installDir 'LiveView.exe'
             if (-not (Test-Path $exe)) { throw 'LiveView.exe não encontrado após a instalação' }
@@ -114,7 +115,10 @@ jobs:
             Remove-Item -Recurse -Force $logDir -ErrorAction SilentlyContinue
             $env:LIVEVIEW_STARTUP_PROBE = $probe
             $arguments = @('--self-test-update', '--self-test-update-out', ('"' + $out + '"'))
-            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $installDir -PassThru -Wait
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $installDir -PassThru
+            # WaitForExit() espera só o self-test: o atualizador e o LiveView
+            # relançado são processos-filho desacoplados que continuam rodando.
+            if (-not $p.WaitForExit(180000)) { throw 'self-test-update excedeu o tempo limite' }
             if (Test-Path $out) { Get-Content $out -Raw | Write-Host }
             if ($p.ExitCode -ne 0) { throw "self-test-update falhou (código $($p.ExitCode))" }
 
@@ -187,7 +191,8 @@ jobs:
             $env:LIVEVIEW_CACHE_DIR = $cacheDir
             # WorkingDirectory dentro da pasta antiga reproduz o duplo clique no LiveView.exe
             $arguments = @('--self-test-update', '--self-test-update-out', ('"' + $out + '"'))
-            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $appDir -PassThru -Wait
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $appDir -PassThru
+            if (-not $p.WaitForExit(180000)) { throw 'self-test-update portátil excedeu o tempo limite' }
             if (Test-Path $out) { Get-Content $out -Raw | Write-Host }
             if ($p.ExitCode -ne 0) { throw "self-test-update portátil falhou (código $($p.ExitCode))" }
 
