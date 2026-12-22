@@ -42,8 +42,11 @@ class AsyncCover(CoverLabel):
         self._connected = False
 
     def set_source(self, url: str | None, loader, initial: str = "") -> None:
-        self._url = (url or "").strip()
+        new_url = (url or "").strip()
         self.set_initial(initial)
+        if new_url == self._url and loader is self._loader and (self._connected or loader is None):
+            return  # mesma origem: não limpa nem re-agenda a imagem já carregada
+        self._url = new_url
         if loader is not None and not self._connected:
             loader.loaded.connect(self._on_loaded)
             self._connected = True
@@ -217,9 +220,6 @@ class LiveCard(ClickableFrame):
 
         self.action_bar = QWidget(self.thumb_wrap)
         self.action_bar.setObjectName("thumbActionBar")
-        # seletor restrito à barra: um stylesheet sem seletor vazaria para os botões e
-        # apagaria o fundo deles (ficavam transparentes sobre a miniatura)
-        self.action_bar.setStyleSheet("QWidget#thumbActionBar { background: transparent; }")
         ab = QHBoxLayout(self.action_bar)
         ab.setContentsMargins(0, 8, 8, 0)
         ab.setSpacing(6)
@@ -265,7 +265,7 @@ class LiveCard(ClickableFrame):
         title = QLabel(item.get("title") or "Sem título")
         title.setWordWrap(True)
         title.setTextFormat(Qt.PlainText)
-        title.setStyleSheet("color: #efeff1; font-size: 12px; font-weight: 700; background: transparent;")
+        title.setObjectName("cardTitle")
         title.setFixedHeight(34)
         title.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         col.addWidget(title)
@@ -273,12 +273,12 @@ class LiveCard(ClickableFrame):
         ch_line = QHBoxLayout()
         ch_line.setSpacing(4)
         ch_name = ElidedLabel(item.get("channel") or item.get("channel_slug") or "")
-        ch_name.setStyleSheet("color: #adadb8; font-size: 11px; font-weight: 600; background: transparent;")
+        ch_name.setObjectName("cardChannel")
         ch_line.addWidget(ch_name, 1)
         if item.get("verified"):
             check = QLabel()
             check.setPixmap(icon("check", "#ff7a1a", 11).pixmap(11, 11))
-            check.setStyleSheet("background: transparent;")
+            check.setObjectName("cardVerified")
             ch_line.addWidget(check, 0)
         col.addLayout(ch_line)
 
@@ -289,7 +289,7 @@ class LiveCard(ClickableFrame):
             meta_parts.append(str(item["published"]))
         if meta_parts:
             meta = ElidedLabel(" · ".join(meta_parts))
-            meta.setStyleSheet("color: #7a7a85; font-size: 11px; background: transparent;")
+            meta.setObjectName("cardMeta")
             col.addWidget(meta)
         row.addLayout(col, 1)
         lay.addLayout(row)
@@ -302,8 +302,7 @@ class LiveCard(ClickableFrame):
         self.clicked.connect(lambda: self.playRequested.emit(self.item))
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if event.type() in (QEvent.Enter, QEvent.Leave, QEvent.HoverEnter, QEvent.HoverLeave,
-                            QEvent.MouseMove):
+        if event.type() in (QEvent.Enter, QEvent.Leave, QEvent.HoverEnter, QEvent.HoverLeave):
             QTimer.singleShot(0, self._sync_hover)
         return super().eventFilter(obj, event)
 
@@ -552,12 +551,19 @@ class ChannelRow(ClickableFrame):
 # ---------------------------------------------------------------------------
 
 class CardGrid(QWidget):
-    """Grade responsiva de `LiveCard` dentro de uma área de rolagem."""
+    """Grade responsiva de `LiveCard` dentro de uma área de rolagem.
+
+    Os cartões são criados sob demanda para a área visível (+ uma linha de folga),
+    mantendo o custo de abrir uma lista grande proporcional à tela e não ao total.
+    """
 
     playRequested = Signal(dict)
     multiRequested = Signal(dict)
     channelRequested = Signal(dict)
     laterToggled = Signal(dict)
+
+    CARD_H = 254
+    ROW_H = 280
 
     def __init__(self, loader, parent: QWidget | None = None, *, show_channel_btn: bool = True,
                  show_later: bool = False, later_mode: bool = False, min_col_width: int = 250,
@@ -570,11 +576,16 @@ class CardGrid(QWidget):
         self.min_col_width = min_col_width
         self.max_cols = max_cols
         self._cards: list[LiveCard] = []
+        self._built: dict[int, LiveCard] = {}
         self._items: list[dict] = []
         self._cols = 0
         self._empty_text = "Nada encontrado."
         self._empty_label: QLabel | None = None
         self._suppress_later = False
+        self._relayout_timer = QTimer(self)
+        self._relayout_timer.setSingleShot(True)
+        self._relayout_timer.setInterval(0)
+        self._relayout_timer.timeout.connect(self._relayout)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -592,20 +603,72 @@ class CardGrid(QWidget):
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.scroll.setWidget(self.host)
         lay.addWidget(self.scroll, 1)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._sync_visible)
+
+    @staticmethod
+    def _item_key(item: dict):
+        return (item.get("platform"), item.get("id"), item.get("channel_slug"), item.get("title"))
+
+    @staticmethod
+    def _item_signature(item: dict):
+        return (
+            item.get("kind"), item.get("thumbnail"), item.get("channel"), item.get("channel_slug"),
+            item.get("avatar"), item.get("title"), bool(item.get("live")), item.get("viewers"),
+            item.get("duration"), item.get("duration_text"), item.get("category"),
+            item.get("published"), bool(item.get("verified")),
+        )
 
     def set_items(self, items: list[dict], *, empty_text: str = "Nada encontrado.") -> None:
-        self._items = list(items or [])
+        new_items = list(items or [])
         self._empty_text = empty_text
-        self._rebuild()
+        kept: dict[int, LiveCard] = {}
+        for idx, card in list(self._built.items()):
+            if idx >= len(new_items):
+                self._discard_card(card)
+                continue
+            new_item = new_items[idx]
+            if (self._item_key(card.item) == self._item_key(new_item)
+                    and self._item_signature(card.item) == self._item_signature(new_item)):
+                card.item = new_item
+                kept[idx] = card
+            else:
+                self._discard_card(card)
+        self._built = kept
+        self._items = new_items
+        if self._empty_label is not None:
+            self.grid.removeWidget(self._empty_label)
+            self._empty_label.setParent(None)
+            self._empty_label.deleteLater()
+            self._empty_label = None
+        if not self._items:
+            for card in list(self._built.values()):
+                self._discard_card(card)
+            self._built = {}
+            self._cards = []
+            self._cols = 0
+            self.host.setMinimumHeight(0)
+            self._empty_label = QLabel(self._empty_text)
+            self._empty_label.setObjectName("muted")
+            self._empty_label.setWordWrap(True)
+            self._empty_label.setStyleSheet("padding: 28px 8px;")
+            self.grid.addWidget(self._empty_label, 0, 0)
+            return
+        self._cols = 0
+        self._relayout(force=True)
+        self._sync_visible(force=True)
 
     def items(self) -> list[dict]:
         return list(self._items)
 
+    def _discard_card(self, card: LiveCard) -> None:
+        self.grid.removeWidget(card)
+        card.setParent(None)
+        card.deleteLater()
+
     def _clear(self) -> None:
-        for card in self._cards:
-            self.grid.removeWidget(card)
-            card.setParent(None)
-            card.deleteLater()
+        for card in list(self._built.values()):
+            self._discard_card(card)
+        self._built = {}
         self._cards = []
         if self._empty_label is not None:
             self.grid.removeWidget(self._empty_label)
@@ -615,6 +678,7 @@ class CardGrid(QWidget):
 
     def _rebuild(self) -> None:
         self._clear()
+        self.host.setMinimumHeight(0)
         if not self._items:
             self._cols = 0
             self._empty_label = QLabel(self._empty_text)
@@ -623,26 +687,35 @@ class CardGrid(QWidget):
             self._empty_label.setStyleSheet("padding: 28px 8px;")
             self.grid.addWidget(self._empty_label, 0, 0)
             return
-        for item in self._items:
-            card = LiveCard(item, self.loader, show_channel_btn=self.show_channel_btn, show_later=self.show_later)
-            card.playRequested.connect(self.playRequested.emit)
-            card.multiRequested.connect(self.multiRequested.emit)
-            card.channelRequested.connect(self.channelRequested.emit)
-            card.laterToggled.connect(self._on_later_clicked)
-            self._cards.append(card)
+        self._cols = 0
         self._relayout(force=True)
+        self._sync_visible(force=True)
+
+    def _new_card(self, item: dict) -> LiveCard:
+        card = LiveCard(item, self.loader, show_channel_btn=self.show_channel_btn,
+                        show_later=self.show_later)
+        card.playRequested.connect(self.playRequested.emit)
+        card.multiRequested.connect(self.multiRequested.emit)
+        card.channelRequested.connect(self.channelRequested.emit)
+        card.laterToggled.connect(self._on_later_clicked)
+        return card
 
     def _on_later_clicked(self, item: dict) -> None:
         # atualiza o estado visual do cartão imediatamente (o workspace confirma/recarrega)
         item["later"] = not bool(item.get("later"))
         for card in self._cards:
             if card.item is item or card.item.get("id") == item.get("id"):
+                card.item["later"] = item["later"]
                 card.set_later(bool(card.item.get("later")))
         self.laterToggled.emit(item)
 
     def set_later_for(self, video_id: str, later: bool) -> None:
+        vid = str(video_id or "")
+        for item in self._items:
+            if str(item.get("id") or "") == vid:
+                item["later"] = bool(later)
         for card in self._cards:
-            if str(card.item.get("id") or "") == str(video_id):
+            if str(card.item.get("id") or "") == vid:
                 card.item["later"] = bool(later)
                 card.set_later(bool(later))
 
@@ -651,31 +724,73 @@ class CardGrid(QWidget):
         return max(1, min(self.max_cols, w // self.min_col_width))
 
     def _relayout(self, force: bool = False) -> None:
-        if not self._cards:
+        if not self._items:
             return
         cols = self._cols_for_width()
         if not force and cols == self._cols:
+            self._sync_visible()  # altura do viewport pode ter mudado sem mudar o nº de colunas
             return
         self._cols = cols
         for c in range(self.max_cols + 1):
             self.grid.setColumnStretch(c, 0)
-        for card in self._cards:
+        for card in self._built.values():
             self.grid.removeWidget(card)
-        for i, card in enumerate(self._cards):
-            r, c = divmod(i, cols)
+        for idx, card in self._built.items():
+            r, c = divmod(idx, cols)
             self.grid.addWidget(card, r, c, Qt.AlignTop)
         for c in range(cols):
             self.grid.setColumnStretch(c, 1)
-        self.grid.setRowStretch((len(self._cards) + cols - 1) // cols + 1, 1)
+        rows = (len(self._items) + cols - 1) // cols
+        self.host.setMinimumHeight(rows * self.ROW_H + 12)
+        self._sync_visible(force=True)
+
+    def _visible_height(self) -> int:
+        try:
+            h = self.scroll.viewport().height()
+        except RuntimeError:
+            h = 0
+        return h if h > 40 else 720
+
+    def _sync_visible(self, *_args, force: bool = False) -> None:
+        if not self._items:
+            return
+        cols = self._cols or self._cols_for_width()
+        if cols != self._cols:
+            self._cols = cols
+        n = len(self._items)
+        top = max(0, self.scroll.verticalScrollBar().value())
+        h = self._visible_height()
+        first_row = max(0, top // self.ROW_H - 1)
+        last_row = (top + h) // self.ROW_H + 1
+        first = min(n - 1, first_row * cols)
+        last = min(n - 1, (last_row + 1) * cols - 1)
+        wanted = set(range(first, last + 1))
+        if not force and wanted == set(self._built):
+            return
+        for idx in list(self._built):
+            if idx not in wanted:
+                card = self._built.pop(idx)
+                self._discard_card(card)
+        for idx in sorted(wanted):
+            if idx in self._built:
+                continue
+            item = self._items[idx]
+            card = self._new_card(item)
+            self._built[idx] = card
+            r, c = divmod(idx, max(1, cols))
+            self.grid.addWidget(card, r, c, Qt.AlignTop)
+        self._cards = [self._built[i] for i in sorted(self._built)]
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        if self._cards:
-            from PySide6.QtCore import QTimer
+        if self._items:
+            if not self._relayout_timer.isActive():
+                self._relayout_timer.start()
 
-            QTimer.singleShot(0, self._relayout)
-
-
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._items:
+            self._sync_visible(force=True)
 # ---------------------------------------------------------------------------
 # Shorts (cartões verticais 9:16 + prateleira horizontal)
 # ---------------------------------------------------------------------------
@@ -849,27 +964,55 @@ class ShortsShelf(QWidget):
         self.setVisible(False)
         self._update_arrows()
 
+    @staticmethod
+    def _short_signature(item: dict) -> tuple:
+        return (
+            item.get("id"), item.get("platform"), item.get("thumbnail"),
+            item.get("title"), item.get("category"), item.get("views_text"),
+        )
+
+    def _discard_short(self, card: ShortCard) -> None:
+        self.scroll.lay.removeWidget(card)
+        card.setParent(None)
+        card.deleteLater()
+
     def set_items(self, items: list[dict], loader=None) -> None:
-        for card in self._cards:
-            self.scroll.lay.removeWidget(card)
-            card.setParent(None)
-            card.deleteLater()
-        self._cards = []
+        items = [it for it in (items or []) if isinstance(it, dict)]
+        loader_changed = loader is not None and loader is not self.loader
         if loader is not None:
             self.loader = loader
-        items = [it for it in (items or []) if isinstance(it, dict)]
+        if loader_changed:
+            for card in self._cards:
+                self._discard_short(card)
+            self._cards = []
         if not items:
+            for card in self._cards:
+                self._discard_short(card)
+            self._cards = []
             self.setVisible(False)
             self._update_arrows()
             return
-        for it in items:
+        # reaproveita o prefixo inalterado (atualização de curtidas/histórico não recria capas)
+        keep = 0
+        old = self._cards
+        while (keep < len(old) and keep < len(items)
+               and self._short_signature(old[keep].item) == self._short_signature(items[keep])):
+            old[keep].item = items[keep]
+            keep += 1
+        for card in old[keep:]:
+            self._discard_short(card)
+        cards = old[:keep]
+        for it in items[keep:]:
             card = ShortCard(it, self.loader, self.scroll.host)
             card.playRequested.connect(self.playRequested.emit)
             self.scroll.lay.insertWidget(self.scroll.lay.count() - 1, card)
-            self._cards.append(card)
+            cards.append(card)
+        changed = len(cards) != len(old) or keep != len(items)
+        self._cards = cards
         self.count_label.setText(f"{len(items)}")
         self.setVisible(True)
-        QTimer.singleShot(0, self._update_arrows)
+        if changed or not self.isVisible():
+            QTimer.singleShot(0, self._update_arrows)
 
     def _scroll(self, dx: int) -> None:
         self.scroll.scroll_by(dx)

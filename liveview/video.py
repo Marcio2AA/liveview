@@ -231,13 +231,13 @@ class X11VideoSurface(_ClickMixin, QFrame):
         # moveEvent neste widget filho, só eventos na janela de topo.
         self._hooked_top = None
         self._hooked_handle = None
-        # Mantém o timer sempre ativo: mesmo quando o gerenciador de janelas
-        # minimiza/maximiza sem entregar showEvent ao widget filho, o timer
-        # reposiciona a janela nativa do mpv alguns instantes depois.
+        # Watchdog lento só enquanto a superfície está visível; a sincronização
+        # normal é disparada por eventos da janela de topo (mover/redimensionar,
+        # mudar de monitor, minimizar/restaurar). O fallback cobre WMs que não
+        # entregam showEvent ao widget filho ao restaurar.
         self._x_timer = QTimer(self)
-        self._x_timer.setInterval(150)
+        self._x_timer.setInterval(700)
         self._x_timer.timeout.connect(self.sync_native_children)
-        self._x_timer.start()
 
     def set_player(self, player) -> None:
         self._player = player
@@ -290,7 +290,21 @@ class X11VideoSurface(_ClickMixin, QFrame):
         if obj is self._hooked_top and event.type() in (
             QEvent.Type.ScreenChangeInternal,
             QEvent.Type.WindowStateChange,
+            QEvent.Type.Move,
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.Hide,
         ):
+            try:
+                win = self._hooked_top
+                visible = bool(win is not None and win.isVisible() and not win.isMinimized())
+            except Exception:  # noqa: BLE001
+                visible = False
+            if visible:
+                if self.isVisible() and not self._x_timer.isActive():
+                    self._x_timer.start()
+            elif self._x_timer.isActive():
+                self._x_timer.stop()
             self._schedule_sync()
         return super().eventFilter(obj, event)
 
@@ -319,13 +333,21 @@ class X11VideoSurface(_ClickMixin, QFrame):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._x_timer.start()
         self._install_screen_hook()
+        try:
+            win = self.window()
+            visible = bool(win is not None and win.isVisible() and not win.isMinimized())
+        except Exception:  # noqa: BLE001
+            visible = True
+        if visible and not self._x_timer.isActive():
+            self._x_timer.start()
         self._schedule_sync()
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        # não para o timer: ao restaurar de minimizado alguns WMs não reenviam showEvent
         super().hideEvent(event)
+        # restauros por mudança de estado da janela de topo religam o timer em eventFilter
+        if self._x_timer.isActive():
+            self._x_timer.stop()
 
 
 # ---------------------------------------------------------------------------

@@ -311,6 +311,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Abertura e uso mais leves (0.8.12):** imagens (capas, avatares, emotes e badges) agora usam uma sessão HTTP com pool de conexões, pool dedicado de downloads, cache em disco com limite de 160 MB, deduplicação de pedidos e miniaturas já reduzidas para o tamanho de exibição; grades de cartões são montadas só para a área visível (reaproveitando cartões ao atualizar), capas evitam reescalar a cada repaint, o chat agrupa rajadas de mensagens e limita o histórico quando fica em segundo plano, e timers de overlays, tooltip de título, X11/mpv e validação de sessões só rodam quando necessários (com fallback lento apenas para o mpv externo no Linux).
 - **Login do YouTube sem expirar (0.8.11):** os cookies de sessão do YouTube agora são atualizados durante o uso quando o Google os rotaciona (`Set-Cookie` de `__Secure-*PSIDTS`, `SIDCC` etc.) e salvos no `auth.json`; a abertura relê primeiro os cookies mais recentes do perfil do navegador (escolhendo por nome a cópia mais nova entre `.youtube.com` e `.google.com`) e só cai para o snapshot salvo se necessário. Em 401/403 ou `logged_in=0`, o app tenta renovar a sessão pelo navegador e repete a chamada uma vez; um 403 de permissão de uma ação não desloga mais a conta, e o logout só acontece se a renovação realmente falhar (erro de rede mantém a sessão).
 - **Atualização automática corrigida no Windows (0.8.10):** o live update no Windows instalado falhava porque o script PowerShell era gravado em UTF-8 sem BOM (o PowerShell 5.1 corrompia caminhos com acentos), herdava o diretório do app, ignorava erros/código de saída do instalador e iniciava o PowerShell com flags/handles inadequados no executável GUI. Agora o script usa UTF-8 com BOM, muda para um diretório neutro, confere o código de saída do instalador (com `/DIR=` explícito), relança a versão anterior em caso de falha, registra o passo a passo em `%LOCALAPPDATA%\LiveView\cache\updates\update.log`, detecta o instalador por `unins*.exe` e troca a pasta portátil com backup/rollback e cópia entre discos. O macOS também ganhou backup/rollback e log. Testes de integração rodam de verdade no PowerShell no `windows-latest`, e o workflow manual **Teste de live update (Windows)** valida o fluxo completo com os pacotes compilados da última release.
 - **Carregamento mais rápido no YouTube (0.8.9):** vídeos e lives agora usam uma única extração do yt-dlp (antes eram duas) e as URLs já vêm prontas para todas as qualidades e faixas de áudio; trocas de qualidade/áudio usam um cache curto e são quase instantâneas. A primeira reprodução caiu de ~10–14 s para ~5–8 s em vídeos e ~2–4 s em lives.
@@ -374,12 +375,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.11-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.12-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.11-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.12-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -391,11 +392,11 @@ sudo pacman -U dist/liveview-0.8.11-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.11-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.12-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.11-x86_64.AppImage
-./dist/LiveView-0.8.11-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.12-x86_64.AppImage
+./dist/LiveView-0.8.12-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -407,12 +408,12 @@ chmod +x dist/LiveView-0.8.11-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.11-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.12-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.11-x64.exe` e `dist/LiveView-0.8.11-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.12-x64.exe` e `dist/LiveView-0.8.12-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -423,7 +424,7 @@ chmod +x dist/LiveView-0.8.11-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.11-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.12-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.

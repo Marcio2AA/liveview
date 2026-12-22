@@ -39,8 +39,10 @@ class _Task(QRunnable):
 
 def run_async(fn: Callable, on_done: Callable | None = None,
               on_error: Callable[[str, str], None] | None = None,
-              pool: QThreadPool | None = None) -> None:
-    """Roda `fn()` em uma thread do QThreadPool e chama on_done(resultado) / on_error(msg, tb) na UI."""
+              pool: QThreadPool | None = None, priority: int = 0) -> None:
+    """Roda `fn()` em uma thread do QThreadPool e chama on_done(resultado) / on_error(msg, tb) na UI.
+
+    `priority` segue QThreadPool.start (maior valor = executado antes)."""
     signals = _TaskSignals()
     task = _Task(fn, signals)
     _keepalive.add(signals)
@@ -71,4 +73,8 @@ def run_async(fn: Callable, on_done: Callable | None = None,
     else:
         signals.failed.connect(lambda _m, _tb: cleanup())
 
-    (pool or QThreadPool.globalInstance()).start(task)
+    target = pool or QThreadPool.globalInstance()
+    if priority:
+        target.start(task, int(priority))
+    else:
+        target.start(task)

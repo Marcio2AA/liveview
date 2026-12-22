@@ -63,6 +63,8 @@ class MainWindow(QMainWindow):
         self._in_player = False
         self._login_open = False
         self._auth_recovering: set[str] = set()
+        self._validating_sessions: set[str] = set()
+        self._validated_sessions: set[str] = set()
         self._sidebar_visible = True
         self._cinema = False
         self._window_state_before_cinema = None
@@ -343,6 +345,7 @@ class MainWindow(QMainWindow):
             ws.show_page(cur)
         self._show_browse()
         self._load_followed(platform, force=False)
+        self._validate_platform_session(platform)
         self._update_now_playing()
         if save:
             settings = config.load_settings()
@@ -585,8 +588,12 @@ class MainWindow(QMainWindow):
         st["error"] = ""
         gen = self._followed_gen.get(pid, 0) + 1
         self._followed_gen[pid] = gen
-        if pid == self._platform and not st["items"]:
-            self.sidebar.set_followed([], state="loading", message="Carregando…")
+        if pid == self._platform:
+            if st["items"]:
+                # stale-while-revalidate: mostra o cache atual enquanto atualiza em segundo plano
+                self._render_followed(pid)
+            else:
+                self.sidebar.set_followed([], state="loading", message="Carregando…")
 
         def work():
             if pid == "kick":
@@ -1078,27 +1085,45 @@ class MainWindow(QMainWindow):
 
         run_async(lambda a=adapter: a.recover_session(), on_done=done, on_error=fail)
 
+    def _validate_platform_session(self, pid: str) -> None:
+        adapter = self.adapters.get(pid)
+        if adapter is None or adapter.account is None:
+            return
+        if pid in self._validating_sessions or pid in self._validated_sessions:
+            return
+        self._validating_sessions.add(pid)
+
+        def done(account, p=pid) -> None:
+            self._validating_sessions.discard(p)
+            self._validated_sessions.add(p)
+            ad = self.adapters.get(p)
+            if ad is None:
+                return
+            if isinstance(account, dict) and account:
+                changed = account != ad.account
+                ad.account = account
+                if changed or p == self._platform:
+                    self._apply_account(p)
+            else:
+                ad.logout()
+                self._apply_account(p)
+                self.show_toast(f"Sua sessão do {ad.name} expirou. Entre na sua conta novamente.")
+
+        def fail(_msg, _tb, p=pid) -> None:
+            self._validating_sessions.discard(p)
+
+        run_async(lambda a=adapter: a.validate_session(), on_done=done, on_error=fail)
+
     def _validate_saved_sessions(self) -> None:
-        for pid, adapter in self.adapters.items():
-            if adapter.account is None:
-                continue
-
-            def done(account, p=pid) -> None:
-                ad = self.adapters.get(p)
-                if ad is None:
-                    return
-                if isinstance(account, dict) and account:
-                    ad.account = account
-                    self._apply_account(p)
-                else:
-                    ad.logout()
-                    self._apply_account(p)
-                    self.show_toast(f"Sua sessão do {ad.name} expirou. Entre na sua conta novamente.")
-
-            def fail(_msg, _tb, p=pid) -> None:
-                pass
-
-            run_async(lambda a=adapter: a.validate_session(), on_done=done, on_error=fail)
+        active = self._platform
+        self._validate_platform_session(active)
+        others = [pid for pid in self.adapters if pid != active]
+        for i, pid in enumerate(others):
+            # valida as demais contas em segundo plano, espaçadas, sem competir com a abertura
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda p=pid, t=timer: (t.deleteLater(), self._validate_platform_session(p)))
+            timer.start(1400 + 700 * i)
 
     # ---------------------------------------------------------------- deep link
     def open_deep_link(self, value: str) -> None:
@@ -1245,6 +1270,10 @@ class MainWindow(QMainWindow):
                 ws.shutdown()
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            self.loader.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def closeEvent(self, event) -> None:  # noqa: N802
         try:

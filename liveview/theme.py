@@ -351,6 +351,87 @@ QSlider::handle:horizontal:disabled {{
 #card:hover {{
     background: #17171a;
 }}
+QTextBrowser#messageView {{
+    background: transparent;
+    border: none;
+    padding: 0px;
+    margin: 0px;
+    color: {TEXT};
+}}
+QWidget#thumbActionBar {{
+    background: transparent;
+}}
+QLabel#cardTitle {{
+    color: {TEXT};
+    font-size: 12px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#cardChannel {{
+    color: {TEXT_DIM};
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#cardMeta {{
+    color: {MUTED_DIM};
+    font-size: 11px;
+    background: transparent;
+}}
+QLabel#cardVerified {{
+    background: transparent;
+}}
+QLabel#followedName {{
+    font-weight: 600;
+    font-size: 13px;
+    background: transparent;
+    color: {TEXT};
+}}
+QLabel#followedNameOff {{
+    font-weight: 600;
+    font-size: 13px;
+    background: transparent;
+    color: {MUTED_DIM};
+}}
+QLabel#followedSub {{
+    color: {TEXT_DIM};
+    font-size: 11px;
+    background: transparent;
+}}
+QLabel#followedLiveDot {{
+    color: {LIVE};
+    font-size: 10px;
+    background: transparent;
+}}
+QLabel#followedViewers {{
+    color: {TEXT_DIM};
+    font-size: 12px;
+    background: transparent;
+}}
+QPushButton#followedChannelBtn {{
+    background: #26262c;
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 2px 7px;
+    color: {TEXT_DIM};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#followedChannelBtn[platform="twitch"]:hover {{
+    background: {TWITCH};
+    border-color: {TWITCH};
+    color: #ffffff;
+}}
+QPushButton#followedChannelBtn[platform="kick"]:hover {{
+    background: {KICK};
+    border-color: {KICK};
+    color: #ffffff;
+}}
+QPushButton#followedChannelBtn[platform="youtube"]:hover {{
+    background: {YOUTUBE};
+    border-color: {YOUTUBE};
+    color: #ffffff;
+}}
 QPushButton#thumbActionBtn {{
     background: #0b0b0d;
     border: 2px solid #ffffff;
@@ -752,6 +833,18 @@ QPushButton#sideAddBtn {{
 }}
 QPushButton#sideAddBtn:hover {{
     background: {ACCENT};
+}}
+QPushButton#sideAddBtn[platform="twitch"]:hover {{
+    background: {TWITCH};
+    color: #ffffff;
+}}
+QPushButton#sideAddBtn[platform="kick"]:hover {{
+    background: {KICK};
+    color: #0e0e10;
+}}
+QPushButton#sideAddBtn[platform="youtube"]:hover {{
+    background: {YOUTUBE};
+    color: #ffffff;
 }}
 QPushButton#nowPlayingBtn {{
     background: #26262c;

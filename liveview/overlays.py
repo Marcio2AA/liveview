@@ -4,7 +4,7 @@ passar o mouse sobre o vídeo."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -105,23 +105,140 @@ class AdBlockBadge(QWidget):
         p.end()
 
 
-class AdBlockBadgeManager(QObject):
+class _OverlayWatchMixin:
+    """Atualiza overlays por eventos (mouse/janela) com watchdog lento só no X11/estado externo."""
+
+    _watch_interval_ms = 250
+    _watch_active_only = True
+
+    def _init_watch(self, interval_ms: int = 250, *, active_only: bool = True) -> None:
+        self._watch_interval_ms = int(interval_ms)
+        self._watch_active_only = bool(active_only)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self._watch_interval_ms)
+        self._timer.timeout.connect(self.sync)
+        self._throttle = QTimer(self)
+        self._throttle.setSingleShot(True)
+        self._throttle.setInterval(12)
+        self._throttle.timeout.connect(self.sync)
+        self._watch_app = QApplication.instance()
+        if self._watch_app is not None:
+            try:
+                self._watch_app.installEventFilter(self)
+            except Exception:  # noqa: BLE001
+                pass
+        self._sync_watchdog()
+
+    def _stop_watch(self) -> None:
+        for t in (getattr(self, "_timer", None), getattr(self, "_throttle", None)):
+            if t is not None:
+                try:
+                    t.stop()
+                except RuntimeError:
+                    pass
+        app = getattr(self, "_watch_app", None)
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:  # noqa: BLE001
+                pass
+            self._watch_app = None
+
+    def _watchdog_condition(self) -> bool:
+        mv = self.controller.mv
+        try:
+            win = mv.window()
+            if not mv.isVisible() or not win.isVisible() or win.isMinimized():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        if self._watch_active_only:
+            app = QApplication.instance()
+            if app is not None:
+                try:
+                    if app.applicationState() == Qt.ApplicationState.ApplicationInactive:
+                        return False
+                except Exception:  # noqa: BLE001
+                    pass
+                aw = app.activeWindow()
+                if aw is not None and aw.window() is not win:
+                    return False
+            try:
+                from .video import use_libmpv_backend
+
+                if use_libmpv_backend():
+                    return False  # eventos de mouse chegam direto ao Qt
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    def _sync_watchdog(self) -> None:
+        timer = getattr(self, "_timer", None)
+        if timer is None:
+            return
+        try:
+            need = self._watchdog_condition()
+        except Exception:  # noqa: BLE001
+            need = False
+        if need:
+            if not timer.isActive():
+                timer.start()
+        elif timer.isActive():
+            timer.stop()
+
+    def _schedule_watch_sync(self) -> None:
+        th = getattr(self, "_throttle", None)
+        if th is not None and not th.isActive():
+            th.start()
+
+    def _on_watch_deactivate(self) -> None:
+        pass
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        t = event.type()
+        if t in (QEvent.MouseMove, QEvent.HoverMove, QEvent.Enter, QEvent.Leave, QEvent.Wheel,
+                 QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+            self._schedule_watch_sync()
+        elif t in (QEvent.ApplicationActivate, QEvent.ApplicationDeactivate,
+                   QEvent.WindowActivate, QEvent.WindowDeactivate):
+            if t in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate):
+                self._on_watch_deactivate()
+            self._sync_watchdog()
+            self._schedule_watch_sync()
+        elif t in (QEvent.WindowStateChange, QEvent.ScreenChangeInternal):
+            self._sync_watchdog()
+            self._schedule_watch_sync()
+        elif t in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide):
+            if isinstance(obj, QWidget) and obj is obj.window():
+                self._sync_watchdog()
+                self._schedule_watch_sync()
+        return False
+
+
+class AdBlockBadgeManager(_OverlayWatchMixin, QObject):
     """Mantém um AdBlockBadge sobre cada tela da Twitch que está com anúncio sendo bloqueado."""
 
     def __init__(self, controller) -> None:
-        super().__init__(controller)
+        QObject.__init__(self, controller)
         self.controller = controller
         self._badges: dict[int, AdBlockBadge] = {}
-        self._timer = QTimer(self)
-        self._timer.setInterval(250)
-        self._timer.timeout.connect(self.sync)
-        self._timer.start()
+        self._init_watch(400, active_only=False)
         mv = controller.mv
         for sig in (mv.slotClosed, mv.streamStarted, mv.streamReloaded, mv.selectionChanged, mv.emptyChanged):
             try:
-                sig.connect(lambda *_a: QTimer.singleShot(0, self.sync))
+                sig.connect(lambda *_a: self.sync())
             except Exception:  # noqa: BLE001
                 pass
+
+    def _watchdog_condition(self) -> bool:
+        mv = self.controller.mv
+        try:
+            win = mv.window()
+            if not mv.isVisible() or not win.isVisible() or win.isMinimized():
+                return False
+            return mv.stream_count() > 0
+        except Exception:  # noqa: BLE001
+            return False
 
     def sync(self) -> None:
         mv = self.controller.mv
@@ -174,7 +291,7 @@ class AdBlockBadgeManager(QObject):
                 badge.deleteLater()
 
     def shutdown(self) -> None:
-        self._timer.stop()
+        self._stop_watch()
         for badge in self._badges.values():
             badge.stop_spin()
             badge.hide()
@@ -212,11 +329,11 @@ class YouTubeLikeOverlay(QWidget):
         self.adjustSize()
 
 
-class YouTubeLikeOverlayManager(QObject):
+class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
     """Mostra o overlay de curtir/não gostar enquanto o mouse está sobre um vídeo/live do YouTube."""
 
     def __init__(self, controller) -> None:
-        super().__init__(controller)
+        QObject.__init__(self, controller)
         self.controller = controller
         self.overlay = YouTubeLikeOverlay()
         self.overlay.likeRequested.connect(self._on_like)
@@ -226,10 +343,7 @@ class YouTubeLikeOverlayManager(QObject):
         self._busy: set[str] = set()
         self._rating_seq: dict[str, int] = {}
         self._current_vid = ""
-        self._timer = QTimer(self)
-        self._timer.setInterval(80)
-        self._timer.timeout.connect(self.sync)
-        self._timer.start()
+        self._init_watch(220, active_only=True)
         mv = controller.mv
         for sig in (mv.slotClosed, mv.emptyChanged, mv.loadStarted):
             try:
@@ -454,10 +568,13 @@ class YouTubeLikeOverlayManager(QObject):
 
         run_async(work, on_done=done, on_error=fail)
 
+    def _on_watch_deactivate(self) -> None:
+        self._hide_current()
+
     def shutdown(self) -> None:
-        self._timer.stop()
+        self._stop_watch()
+        self._hide_current()
         try:
-            self.overlay.hide()
             self.overlay.deleteLater()
         except RuntimeError:
             pass
@@ -549,17 +666,14 @@ class MultiviewTitleOverlay(QWidget):
         p.end()
 
 
-class MultiviewTitleOverlayManager(QObject):
+class MultiviewTitleOverlayManager(_OverlayWatchMixin, QObject):
     """Mostra o título da tela sob o mouse no topo dela quando há mais de uma tela aberta."""
 
     def __init__(self, controller) -> None:
-        super().__init__(controller)
+        QObject.__init__(self, controller)
         self.controller = controller
         self.overlay = MultiviewTitleOverlay()
-        self._timer = QTimer(self)
-        self._timer.setInterval(80)
-        self._timer.timeout.connect(self.sync)
-        self._timer.start()
+        self._init_watch(220, active_only=True)
         mv = controller.mv
         for sig in (mv.slotClosed, mv.emptyChanged, mv.loadStarted):
             try:
@@ -635,8 +749,11 @@ class MultiviewTitleOverlayManager(QObject):
             self.overlay.show()
         self.overlay.raise_()
 
+    def _on_watch_deactivate(self) -> None:
+        self.hide()
+
     def shutdown(self) -> None:
-        self._timer.stop()
+        self._stop_watch()
         try:
             self.overlay.hide()
             self.overlay.deleteLater()

@@ -20,9 +20,10 @@ import uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QTextDocument
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QImage, QPalette, QTextDocument
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -53,6 +54,7 @@ from .polls import poll_key
 from .util import ellipsis
 
 MAX_MESSAGES = 400
+HIDDEN_MAX_MESSAGES = 80   # chat em segundo plano: guarda só o suficiente para retomar
 SEND_GAP_MS = 650      # intervalo entre partes de uma mensagem longa
 SEND_TIMEOUT_MS = 60000
 SLOW_SEND_MS = 3000    # após isso, mostra "enviando…" (o envio segue; o eco confirma)
@@ -104,10 +106,16 @@ class MessageView(QTextBrowser):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setMinimumHeight(1)
-        self.setStyleSheet(
-            "QTextBrowser { background: transparent; border: none; padding: 0px; margin: 0px; color: #efeff1; }"
-        )
-        self.viewport().setStyleSheet("background: transparent;")
+        self.setObjectName("messageView")
+        try:
+            pal = self.palette()
+            pal.setColor(QPalette.Base, Qt.transparent)
+            pal.setColor(QPalette.Window, Qt.transparent)
+            self.setPalette(pal)
+        except Exception:  # noqa: BLE001
+            pass
+        self.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         try:
             self.document().setDocumentMargin(0)
@@ -199,6 +207,20 @@ class MessageView(QTextBrowser):
         self._collect_urls()
         self.setHtml(self._wrapper())
         self._relayout()
+
+    def update_image_resource(self, real_url: str, image: QImage) -> bool:
+        """Atualiza no documento só os recursos da imagem que chegou (sem reparsear o HTML)."""
+        res_urls = self._res_by_real.get(real_url)
+        if not res_urls or image is None or image.isNull():
+            return False
+        doc = self.document()
+        for res_url in res_urls:
+            doc.addResource(QTextDocument.ImageResource, QUrl(res_url), image)
+        self._last_width = -1
+        doc.markContentsDirty(0, doc.characterCount())
+        self._relayout()
+        self.viewport().update()
+        return True
 
     def refresh_html(self) -> None:
         """Re-renderiza o mesmo HTML para carregar imagens que chegaram do cache/rede."""
@@ -318,6 +340,11 @@ class ChatPanel(QFrame):
         self._sending = False
         self._inflight_ref = ""
         self._gen = 0
+        self._ever_shown = False
+        self._in_batch = False
+        self._pending_scroll = False
+        self._incoming_queue: deque[dict] = deque()
+        self._watched_win = None
 
         self._send_timer = QTimer(self)
         self._send_timer.setSingleShot(True)
@@ -340,11 +367,27 @@ class ChatPanel(QFrame):
         self._anim_timer.setInterval(50)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(16)
+        self._flush_timer.timeout.connect(self._flush_incoming)
+
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(0)
+        self._scroll_timer.timeout.connect(self._on_coalesced_scroll)
+
         self._build_ui()
         if self.loader is not None:
             self.loader.loaded.connect(self._on_image_loaded)
             try:
                 self.loader.animationLoaded.connect(self._on_animation_loaded)
+            except Exception:  # noqa: BLE001
+                pass
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.applicationStateChanged.connect(self._on_app_state_changed)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -597,6 +640,9 @@ class ChatPanel(QFrame):
     def close(self) -> None:
         self._gen += 1
         self._send_timer.stop()
+        self._flush_timer.stop()
+        self._scroll_timer.stop()
+        self._incoming_queue.clear()
         adapter = self.adapter
         self.adapter = None
         if adapter is not None:
@@ -682,23 +728,61 @@ class ChatPanel(QFrame):
             return
         was_stick = self._stick_bottom
         initial = not self._has_history
-        for raw in messages:
-            if isinstance(raw, dict):
-                self._add_message(raw, force_stick=False)
-        if initial:
-            self._has_history = True
-            if not messages:
-                empty_txt = "Nenhuma mensagem recente neste chat."
-                if self.adapter is not None:
-                    empty_txt = getattr(self.adapter, "empty_history_text", empty_txt) or empty_txt
-                self._add_notice(empty_txt, tone="muted")
-            self._stick_bottom = True
-            self.scroll_to_bottom(force=True)
-        elif was_stick:
+        history = messages[-MAX_MESSAGES:]
+        prev_batch = self._in_batch
+        self._in_batch = True
+        self._pending_scroll = False
+        try:
+            for raw in history:
+                if isinstance(raw, dict):
+                    self._add_message(raw, force_stick=False)
+            if initial:
+                self._has_history = True
+                if not history:
+                    empty_txt = "Nenhuma mensagem recente neste chat."
+                    if self.adapter is not None:
+                        empty_txt = getattr(self.adapter, "empty_history_text", empty_txt) or empty_txt
+                    self._add_notice(empty_txt, tone="muted")
+        finally:
+            self._in_batch = prev_batch
+        self._enforce_cap()
+        if initial or was_stick:
             self._stick_bottom = True
             self.scroll_to_bottom(force=True)
 
     def _on_adapter_message(self, msg: dict) -> None:
+        if self.adapter is None or not isinstance(msg, dict):
+            return
+        # Em chat visível, junta rajadas de mensagens num único lote de UI.
+        if self._ever_shown and self.isVisible() and not self._in_batch:
+            self._incoming_queue.append(msg)
+            if not self._flush_timer.isActive():
+                self._flush_timer.start()
+            return
+        self._process_adapter_message(msg)
+
+    def _flush_incoming(self) -> None:
+        if self._in_batch or not self._incoming_queue:
+            return
+        batch = list(self._incoming_queue)
+        self._incoming_queue.clear()
+        if self.adapter is None:
+            return
+        self._in_batch = True
+        self._pending_scroll = False
+        try:
+            for msg in batch:
+                if isinstance(msg, dict):
+                    self._process_adapter_message(msg)
+        finally:
+            self._in_batch = False
+        self._enforce_cap()
+        if self._pending_scroll:
+            self._pending_scroll = False
+            if not self._scroll_timer.isActive():
+                self._scroll_timer.start()
+
+    def _process_adapter_message(self, msg: dict) -> None:
         if self.adapter is None or not isinstance(msg, dict):
             return
         if msg.get("type") in ("notice", "system"):
@@ -942,31 +1026,40 @@ class ChatPanel(QFrame):
         views = self._url_views.get(url)
         if not views:
             return
+        live_views = set(self._msg_views.values()) | set(self._notice_views)
+        live_views.update(e.get("view") for e in self._pending.values() if e.get("view") is not None)
         for view in list(views):
             try:
-                if view in self._msg_views.values() or view in self._notice_views or any(
-                    entry.get("view") is view for entry in self._pending.values()
-                ):
-                    view.refresh_html()
-                else:
+                if view not in live_views:
                     views.discard(view)
+                    continue
+                if not view.update_image_resource(url, image):
+                    view.refresh_html()
             except RuntimeError:
                 views.discard(view)
         if not views:
             self._url_views.pop(url, None)
 
+    @staticmethod
+    def _resource_keys(view: MessageView) -> list[str]:
+        keys: list[str] = []
+        for raw in view.resource_urls:
+            parsed = parse_resource_url(raw)
+            keys.append(parsed[1] if parsed is not None else raw)
+        return keys
+
     def _register_view(self, view: MessageView) -> None:
-        for u in view.resource_urls:
-            self._url_views.setdefault(u, set()).add(view)
+        for key in self._resource_keys(view):
+            self._url_views.setdefault(key, set()).add(view)
         self._update_anim_timer()
 
     def _unregister_view(self, view: MessageView) -> None:
-        for u in list(view.resource_urls):
-            s = self._url_views.get(u)
+        for key in self._resource_keys(view):
+            s = self._url_views.get(key)
             if s is not None:
                 s.discard(view)
                 if not s:
-                    self._url_views.pop(u, None)
+                    self._url_views.pop(key, None)
         self._update_anim_timer()
 
     def _active_views(self) -> list[MessageView]:
@@ -1000,25 +1093,65 @@ class ChatPanel(QFrame):
                 continue
         self._update_anim_timer()
 
-    def _update_anim_timer(self) -> None:
-        has_anim = False
-        for view in self._active_views():
+    def _animations_allowed(self) -> bool:
+        if not self._ever_shown:
+            return True  # instância ainda não exibida (testes/construção)
+        try:
+            if not self.isVisible():
+                return False
+            win = self.window()
+            if win is not None and (not win.isVisible() or win.isMinimized()):
+                return False
+        except RuntimeError:
+            return False
+        app = QApplication.instance()
+        if app is not None:
             try:
-                if view.has_animations:
-                    has_anim = True
-                    break
+                if app.applicationState() == Qt.ApplicationState.ApplicationInactive:
+                    return False
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    def _animated_views(self) -> list[MessageView]:
+        views = self._active_views()
+        if not self._ever_shown:
+            return views
+        out: list[MessageView] = []
+        for view in views:
+            try:
+                if view.isVisible():
+                    out.append(view)
             except RuntimeError:
                 continue
+        return out
+
+    def _update_anim_timer(self) -> None:
+        has_anim = False
+        if self._animations_allowed():
+            for view in self._animated_views():
+                try:
+                    if view.has_animations:
+                        has_anim = True
+                        break
+                except RuntimeError:
+                    continue
         if has_anim:
             if not self._anim_timer.isActive():
                 self._anim_timer.start()
         elif self._anim_timer.isActive():
             self._anim_timer.stop()
 
+    def _on_app_state_changed(self, *_args) -> None:
+        self._update_anim_timer()
+
     def _on_anim_tick(self) -> None:
+        if not self._animations_allowed():
+            self._anim_timer.stop()
+            return
         now_ms = time.monotonic() * 1000.0
         any_anim = False
-        for view in self._active_views():
+        for view in self._animated_views():
             try:
                 if not view.has_animations:
                     continue
@@ -1028,6 +1161,34 @@ class ChatPanel(QFrame):
                 continue
         if not any_anim:
             self._anim_timer.stop()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._ever_shown = True
+        win = self.window()
+        if win is not None and win is not self._watched_win:
+            if self._watched_win is not None:
+                try:
+                    self._watched_win.removeEventFilter(self)
+                except RuntimeError:
+                    pass
+            self._watched_win = win
+            win.installEventFilter(self)
+        self._update_anim_timer()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._update_anim_timer()
+        if self._ever_shown:
+            self._enforce_cap()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self._watched_win and event.type() in (
+            QEvent.WindowStateChange, QEvent.ActivationChange, QEvent.Hide, QEvent.Show,
+            QEvent.ApplicationDeactivate, QEvent.ApplicationActivate,
+        ):
+            self._update_anim_timer()
+        return super().eventFilter(obj, event)
 
     # -- mensagens ---------------------------------------------------------
     def _add_message(self, msg: dict, *, force_stick: bool) -> MessageView | None:
@@ -1045,7 +1206,8 @@ class ChatPanel(QFrame):
         self._msg_ids.add(key)
         self._msg_data[key] = msg
         self._register_view(view)
-        self._enforce_cap()
+        if not self._in_batch:
+            self._enforce_cap()
         self._after_append(view, near=near, force=force_stick)
         return view
 
@@ -1057,16 +1219,34 @@ class ChatPanel(QFrame):
         view.set_html(render_notice_html(text, color=color))
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, view)
         self._notice_views.append(view)
-        self._enforce_cap()
+        if not self._in_batch:
+            self._enforce_cap()
         self._after_append(view, near=near, force=False)
         return view
+
+    def _message_limit(self) -> int:
+        if self._ever_shown and not self.isVisible():
+            return HIDDEN_MAX_MESSAGES
+        return MAX_MESSAGES
+
+    def _schedule_bottom_scroll(self) -> None:
+        if self._in_batch:
+            self._pending_scroll = True
+            return
+        if not self._scroll_timer.isActive():
+            self._scroll_timer.start()
+
+    def _on_coalesced_scroll(self) -> None:
+        self._pending_scroll = False
+        if self._stick_bottom:
+            self.scroll_to_bottom(force=True)
 
     def _after_append(self, view: MessageView, *, near: bool, force: bool) -> None:
         if force:
             self._stick_bottom = True
         if self._stick_bottom or near:
             self._stick_bottom = True
-            self.scroll_to_bottom(force=True)
+            self._schedule_bottom_scroll()
         else:
             self._unread += 1
             self.unread_btn.setText(
@@ -1075,7 +1255,8 @@ class ChatPanel(QFrame):
             self.unread_wrap.setVisible(True)
 
     def _enforce_cap(self) -> None:
-        while len(self._msg_views) + len(self._notice_views) > MAX_MESSAGES:
+        limit = self._message_limit()
+        while len(self._msg_views) + len(self._notice_views) > limit:
             if self._msg_views:
                 key, view = self._msg_views.popitem(last=False)
                 self._msg_ids.discard(key)
@@ -1109,6 +1290,10 @@ class ChatPanel(QFrame):
         self._notice_views.clear()
         self._url_views.clear()
         self._anim_timer.stop()
+        self._scroll_timer.stop()
+        self._flush_timer.stop()
+        self._incoming_queue.clear()
+        self._pending_scroll = False
         self._unread = 0
         self._stick_bottom = True
 

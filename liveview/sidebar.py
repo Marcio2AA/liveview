@@ -110,56 +110,44 @@ class SideChannelRow(ClickableFrame):
         col = QVBoxLayout()
         col.setSpacing(0)
         name = ElidedLabel(str(entry.get("channel") or entry.get("channel_slug") or ""))
-        name.setStyleSheet(
-            f"font-weight: 600; font-size: 13px; background: transparent; color: {'#efeff1' if self.live else '#7a7a85'};"
-        )
+        name.setObjectName("followedName" if self.live else "followedNameOff")
         col.addWidget(name)
         sub_text = str(entry.get("sub") or "")
         if sub_text:
             sub = ElidedLabel(sub_text)
-            sub.setStyleSheet("color: #adadb8; font-size: 11px; background: transparent;")
+            sub.setObjectName("followedSub")
             col.addWidget(sub)
         lay.addLayout(col, 1)
 
         # lado direito: espectadores (normal) ou ações (com o mouse em cima, ao vivo)
         self.viewers_box = QWidget()
-        self.viewers_box.setStyleSheet("background: transparent;")
         vb = QHBoxLayout(self.viewers_box)
         vb.setContentsMargins(0, 0, 0, 0)
         vb.setSpacing(4)
         dot = QLabel("●")
-        dot.setStyleSheet("color: #eb0400; font-size: 10px; background: transparent;")
+        dot.setObjectName("followedLiveDot")
         vb.addWidget(dot)
         viewers = entry.get("viewers")
         vtxt = format_count(viewers) if isinstance(viewers, (int, float)) and viewers else "ao vivo"
         vl = QLabel(vtxt)
-        vl.setStyleSheet("color: #adadb8; font-size: 12px; background: transparent;")
+        vl.setObjectName("followedViewers")
         vb.addWidget(vl)
         lay.addWidget(self.viewers_box)
 
         self.hover_box = QWidget()
-        self.hover_box.setStyleSheet("background: transparent;")
         hb = QHBoxLayout(self.hover_box)
         hb.setContentsMargins(0, 0, 0, 0)
         hb.setSpacing(4)
-        color = PLATFORM_COLORS.get(self.platform, "#9146ff")
         self.channel_btn = QPushButton("Canal ›")
+        self.channel_btn.setObjectName("followedChannelBtn")
+        self.channel_btn.setProperty("platform", self.platform)
         self.channel_btn.setCursor(Qt.PointingHandCursor)
-        self.channel_btn.setStyleSheet(
-            "QPushButton { background: #26262c; border: 1px solid #2f2f35; border-radius: 5px; padding: 2px 7px;"
-            " color: #adadb8; font-size: 11px; font-weight: 600; }"
-            f" QPushButton:hover {{ background: {color}; border-color: {color}; color: #ffffff; }}"
-        )
         self.channel_btn.setToolTip("Ver a página do canal (vídeos, VODs, ao vivo)")
         self.channel_btn.clicked.connect(lambda: self.channelClicked.emit(self.entry))
         hb.addWidget(self.channel_btn)
         self.add_btn = QPushButton("+")
         self.add_btn.setObjectName("sideAddBtn")
-        self.add_btn.setStyleSheet(
-            "QPushButton#sideAddBtn { background: #26262c; border: none; border-radius: 5px;"
-            f" color: #efeff1; font-size: 15px; font-weight: 700; padding: 0px; }}"
-            f" QPushButton#sideAddBtn:hover {{ background: {color}; color: {PLATFORM_FG.get(self.platform, '#ffffff')}; }}"
-        )
+        self.add_btn.setProperty("platform", self.platform)
         self.add_btn.setFixedSize(24, 24)
         self.add_btn.setCursor(Qt.PointingHandCursor)
         self.add_btn.setToolTip("Abrir junto no player (multiview, até 4 telas)")
@@ -220,8 +208,11 @@ class Sidebar(QFrame):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setFixedWidth(260)
         self._platform = "kick"
+        self._loader = None
         self._accounts: dict[str, dict | None] = {"twitch": None, "kick": None, "youtube": None}
         self._followed_rows: list[SideChannelRow] = []
+        self._followed_sig = None
+        self._followed_can_add = True
         self._nav_buttons: dict[str, QPushButton] = {}
         self._nav_keys: list[str] = []
 
@@ -506,14 +497,41 @@ class Sidebar(QFrame):
             btn.blockSignals(False)
 
     # ------------------------------------------------------------------ seguidos
+    @staticmethod
+    def _followed_signature(entries: list[dict]) -> list[tuple]:
+        out: list[tuple] = []
+        for e in entries or []:
+            item = e.get("item") or {}
+            out.append((
+                e.get("platform"), e.get("channel"), e.get("channel_slug"), e.get("avatar"),
+                bool(e.get("live")), e.get("viewers"), e.get("sub"),
+                item.get("id"), item.get("live"), item.get("title"),
+            ))
+        return out
+
     def set_followed(self, entries: list[dict], *, state: str = "ok", message: str = "", can_add: bool = True) -> None:
         """entries: [{platform, item, channel, channel_slug, avatar, live, viewers, sub, active}]"""
-        self._clear_followed()
         if state != "ok" or not entries:
+            self._clear_followed()
+            self._followed_sig = None
             self.scroll.setVisible(True)
             self.empty_label.setText(message or "Nada por aqui.")
             self.empty_label.setVisible(bool(message))
             return
+        sig = self._followed_signature(entries)
+        if sig == self._followed_sig and len(self._followed_rows) == len(entries):
+            for row, entry in zip(self._followed_rows, entries):
+                row.entry = entry
+                row.item = entry.get("item") or {}
+                row.set_active(bool(entry.get("active")))
+                row.set_can_add(can_add)
+            self._followed_can_add = bool(can_add)
+            self.scroll.setVisible(True)
+            self.empty_label.setVisible(False)
+            return
+        self._clear_followed()
+        self._followed_sig = sig
+        self._followed_can_add = bool(can_add)
         self.scroll.setVisible(True)
         self.empty_label.setVisible(False)
         for entry in entries:

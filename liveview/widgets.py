@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QCursor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
@@ -16,6 +16,8 @@ class CoverLabel(QWidget):
     def __init__(self, parent: QWidget | None = None, radius: int = 10, placeholder: str = "") -> None:
         super().__init__(parent)
         self._image: QImage | None = None
+        self._pixmap: QPixmap | None = None
+        self._pixmap_key = None
         self._radius = radius
         self._round = False
         self._placeholder = placeholder
@@ -33,9 +35,40 @@ class CoverLabel(QWidget):
             self.update()
 
     def set_image(self, image: QImage | None) -> None:
-        self._image = image if (image is not None and not image.isNull()) else None
-        self._initial = self._initial
+        image = image if (image is not None and not image.isNull()) else None
+        if image is self._image or (image is not None and self._image is not None
+                                    and image.cacheKey() == self._image.cacheKey()):
+            self.update()
+            return
+        self._image = image
+        self._pixmap = None
+        self._pixmap_key = None
         self.update()
+
+    def _cover_pixmap(self, w: int, h: int) -> QPixmap | None:
+        """Miniatura já recortada/escalada para o tamanho atual (evita reescalar a cada paint)."""
+        img = self._image
+        if img is None or w <= 0 or h <= 0:
+            return None
+        iw, ih = img.width(), img.height()
+        if iw <= 0 or ih <= 0:
+            return None
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+        key = (img.cacheKey(), w, h, round(dpr * 100))
+        if self._pixmap is not None and self._pixmap_key == key:
+            return self._pixmap
+        tw, th = max(1, int(round(w * dpr))), max(1, int(round(h * dpr)))
+        scale = max(tw / iw, th / ih)
+        sw, sh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
+        scaled = img.scaled(sw, sh, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        if scaled.width() > tw or scaled.height() > th:
+            scaled = scaled.copy(max(0, (scaled.width() - tw) // 2),
+                                 max(0, (scaled.height() - th) // 2), tw, th)
+        pix = QPixmap.fromImage(scaled)
+        pix.setDevicePixelRatio(dpr)
+        self._pixmap = pix
+        self._pixmap_key = key
+        return pix
 
     def has_image(self) -> bool:
         return self._image is not None
@@ -53,13 +86,9 @@ class CoverLabel(QWidget):
         path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
         painter.setClipPath(path)
         if self._image is not None:
-            img = self._image
-            iw, ih = img.width(), img.height()
-            if iw > 0 and ih > 0:
-                scale = max(w / iw, h / ih)
-                sw, sh = w / scale, h / scale
-                sx, sy = (iw - sw) / 2.0, (ih - sh) / 2.0
-                painter.drawImage(QRectF(0, 0, w, h), img, QRectF(sx, sy, sw, sh))
+            pix = self._cover_pixmap(w, h)
+            if pix is not None:
+                painter.drawPixmap(0, 0, pix)
         else:
             grad = QLinearGradient(0, 0, w, h)
             grad.setColorAt(0.0, QColor("#1b2230"))
@@ -89,8 +118,11 @@ class AvatarWidget(CoverLabel):
         self.setFixedSize(size, size)
 
     def set_avatar(self, url: str | None, name: str | None, loader) -> None:
-        self._url = url or ""
+        new_url = url or ""
         self.set_initial(name or "?")
+        if new_url == self._url and loader is self._loader and (self._connected or loader is None):
+            return
+        self._url = new_url
         if loader is not None and not self._connected:
             loader.loaded.connect(self._on_loaded)
             self._connected = True
@@ -274,11 +306,18 @@ class HoverTitleTooltip(QObject):
         self._delay.setSingleShot(True)
         self._delay.setInterval(self.DELAY_MS)
         self._delay.timeout.connect(self._show_pending)
+        self._event_timer = QTimer(self)
+        self._event_timer.setSingleShot(True)
+        self._event_timer.setInterval(0)
+        self._event_timer.timeout.connect(self._poll_tick)
+        # Fallback lento só no Linux/X11 (onde o mpv externo consome o mouse);
+        # nos demais backends e com o app ativo os eventos disparam a checagem.
         self._poll = QTimer(self)
-        self._poll.setInterval(90)
+        self._poll.setInterval(300)
         self._poll.timeout.connect(self._poll_tick)
-        self._poll.start()
-        app.installEventFilter(self)
+        if app is not None:
+            app.installEventFilter(self)
+        self._sync_watchdog()
 
     @staticmethod
     def _find_target(widget):
@@ -348,6 +387,28 @@ class HoverTitleTooltip(QObject):
         self._hide_popup()
         self._target = None
 
+    def _sync_watchdog(self) -> None:
+        try:
+            from .video import use_libmpv_backend
+
+            needs_poll = not use_libmpv_backend()
+        except Exception:  # noqa: BLE001
+            needs_poll = True
+        active = False
+        try:
+            active = self._app is not None and self._app.activeWindow() is not None
+        except Exception:  # noqa: BLE001
+            active = False
+        if needs_poll and active:
+            if not self._poll.isActive():
+                self._poll.start()
+        elif self._poll.isActive():
+            self._poll.stop()
+
+    def _schedule_tick(self) -> None:
+        if not self._event_timer.isActive():
+            self._event_timer.start()
+
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         t = event.type()
         if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress,
@@ -357,6 +418,16 @@ class HoverTitleTooltip(QObject):
             self._hide_popup()
             if t in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate, QEvent.KeyPress):
                 self._target = None
+            if t in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate):
+                if self._poll.isActive():
+                    self._poll.stop()
+            elif t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.Wheel):
+                self._schedule_tick()
+        elif t in (QEvent.MouseMove, QEvent.HoverMove, QEvent.Enter, QEvent.Leave):
+            self._schedule_tick()
+        elif t in (QEvent.ApplicationActivate, QEvent.WindowActivate):
+            self._sync_watchdog()
+            self._schedule_tick()
         return False
 
 
