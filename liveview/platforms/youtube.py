@@ -488,6 +488,11 @@ class YouTubeClient:
         self.cookies: dict[str, str] = {}
         self.authuser = "0"
         self.page_id = ""
+        # Renovação de cookies: o adaptador registra callbacks para persistir cookies
+        # rotacionados pelo YouTube (Set-Cookie) e para tentar reler o navegador em 401/403.
+        self.on_cookies_changed = None
+        self.on_auth_refresh = None
+        self._auth_lock = threading.RLock()
 
     # -- bootstrap (chave, versão do client, visitor, STS) -------------------------
     def _boot_file(self) -> Path:
@@ -551,41 +556,149 @@ class YouTubeClient:
         for k, v in (cookies or {}).items():
             if isinstance(k, str) and isinstance(v, str) and k in COOKIE_NAMES and v:
                 clean[k] = v
-        self.cookies = clean
-        self.authuser = str(authuser or "0")
-        self.page_id = str(page_id or "")
+        with self._auth_lock:
+            self.cookies = clean
+            self.authuser = str(authuser or "0")
+            self.page_id = str(page_id or "")
+        # Não deixa cookies de uma conta anterior no jar do requests (o header Cookie explícito
+        # é quem autentica, mas o GET de bootstrap usa o jar).
+        try:
+            for c in list(self.session.cookies):
+                dom = str(getattr(c, "domain", "") or "")
+                if "youtube.com" in dom or "google.com" in dom:
+                    self.session.cookies.clear(dom, getattr(c, "path", "/"), str(c.name))
+        except Exception:  # noqa: BLE001
+            pass
 
     def clear_auth(self) -> None:
-        self.cookies = {}
-        self.authuser = "0"
-        self.page_id = ""
+        with self._auth_lock:
+            self.cookies = {}
+            self.authuser = "0"
+            self.page_id = ""
 
     @property
     def logged_in(self) -> bool:
-        return bool(self.cookies.get("LOGIN_INFO") and (self.cookies.get("SAPISID") or self.cookies.get("__Secure-3PAPISID") or self.cookies.get("__Secure-1PAPISID")))
+        with self._auth_lock:
+            return bool(self.cookies.get("LOGIN_INFO") and (self.cookies.get("SAPISID") or self.cookies.get("__Secure-3PAPISID") or self.cookies.get("__Secure-1PAPISID")))
 
-    def _cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self.cookies.items() if k in COOKIE_NAMES)
+    def _cookie_header(self, cookies: dict[str, str] | None = None) -> str:
+        src = self.cookies if cookies is None else cookies
+        return "; ".join(f"{k}={v}" for k, v in src.items() if k in COOKIE_NAMES)
 
     def _auth_headers(self, authuser: str | None = None, page_id: str | None = None) -> dict:
+        with self._auth_lock:
+            cookies = dict(self.cookies)
+            user = str(authuser if authuser is not None else self.authuser)
+            pid = self.page_id if page_id is None else page_id
         ts = str(int(time.time()))
         parts: list[str] = []
         for prefix, name in (("SAPISIDHASH", "SAPISID"), ("SAPISID1PHASH", "__Secure-1PAPISID"), ("SAPISID3PHASH", "__Secure-3PAPISID")):
-            val = self.cookies.get(name)
+            val = cookies.get(name)
             if not val and name == "SAPISID":
-                val = self.cookies.get("__Secure-3PAPISID") or self.cookies.get("__Secure-1PAPISID")
+                val = cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID")
             if val:
                 h = hashlib.sha1(f"{ts} {val} {ORIGIN}".encode("utf-8")).hexdigest()
                 parts.append(f"{prefix} {ts}_{h}")
         headers = {
             "Authorization": " ".join(parts), "X-Origin": ORIGIN, "Origin": ORIGIN,
-            "X-Goog-AuthUser": str(authuser if authuser is not None else self.authuser),
-            "Cookie": self._cookie_header(), "X-Youtube-Bootstrap-Logged-In": "true",
+            "X-Goog-AuthUser": user,
+            "Cookie": self._cookie_header(cookies), "X-Youtube-Bootstrap-Logged-In": "true",
         }
-        pid = self.page_id if page_id is None else page_id
         if pid:
             headers["X-Goog-PageId"] = pid
         return headers
+
+    def _merge_response_cookies(self, response) -> bool:
+        """Aplica cookies rotacionados pelo YouTube (Set-Cookie) ao jar em memória."""
+        try:
+            jar = list(response.cookies)
+        except Exception:  # noqa: BLE001
+            return False
+        if not jar:
+            return False
+        now = time.time()
+        changed = False
+        with self._auth_lock:
+            for c in jar:
+                name = str(getattr(c, "name", "") or "")
+                if name not in COOKIE_NAMES:
+                    continue
+                val = str(getattr(c, "value", "") or "")
+                expired = False
+                try:
+                    is_exp = getattr(c, "is_expired", None)
+                    if callable(is_exp):
+                        expired = bool(is_exp(now))
+                    else:
+                        exp = getattr(c, "expires", None)
+                        expired = bool(exp and float(exp) <= now)
+                except Exception:  # noqa: BLE001
+                    exp = getattr(c, "expires", None)
+                    try:
+                        expired = bool(exp and float(exp) <= now)
+                    except (TypeError, ValueError):
+                        expired = False
+                if not val or expired:
+                    if self.cookies.pop(name, None) is not None:
+                        changed = True
+                elif self.cookies.get(name) != val:
+                    self.cookies[name] = val
+                    changed = True
+            snapshot = dict(self.cookies)
+        if changed and callable(self.on_cookies_changed):
+            try:
+                self.on_cookies_changed(snapshot)
+            except Exception:  # noqa: BLE001
+                pass
+        return changed
+
+    @staticmethod
+    def _data_logged_out(data: dict) -> bool:
+        if not isinstance(data, dict):
+            return False
+        ctx = data.get("responseContext")
+        if not isinstance(ctx, dict):
+            return False
+        for track in ctx.get("serviceTrackingParams") or []:
+            if not isinstance(track, dict):
+                continue
+            for p in track.get("params") or []:
+                if (isinstance(p, dict) and p.get("key") == "logged_in"
+                        and str(p.get("value")) == "0"):
+                    return True
+        return False
+
+    @staticmethod
+    def _response_looks_unauthenticated(response) -> bool:
+        if getattr(response, "status_code", None) == 401:
+            return True
+        try:
+            low = str(getattr(response, "text", "") or "").lower()
+        except Exception:  # noqa: BLE001
+            low = ""
+        return any(m in low for m in (
+            "unauthenticated", "login_required", "must be signed in", "not signed in",
+            '"logged_in":0', '"logged_in": 0',
+        ))
+
+    @staticmethod
+    def _response_is_permission_denied(response) -> bool:
+        try:
+            low = str(getattr(response, "text", "") or "").lower()
+        except Exception:  # noqa: BLE001
+            low = ""
+        return any(m in low for m in (
+            "permission_denied", "the caller does not have permission", "does not have permission",
+        ))
+
+    def _try_refresh_auth(self) -> bool:
+        cb = self.on_auth_refresh
+        if not callable(cb):
+            return False
+        try:
+            return bool(cb())
+        except Exception:  # noqa: BLE001
+            return False
 
     def _context_for(self, page_id: str) -> dict:
         ctx = json.loads(json.dumps(self.boot()["ctx"]))
@@ -600,44 +713,70 @@ class YouTubeClient:
                  closed_poll_ok: bool = False) -> dict:
         boot = self.boot()
         pid = self.page_id if page_id is None else page_id
-        headers = {
-            "Content-Type": "application/json", "Accept": "application/json",
-            "X-YouTube-Client-Name": "1", "X-YouTube-Client-Version": boot["cv"],
-            "X-Goog-Visitor-Id": boot.get("visitor") or "", "Origin": ORIGIN,
-            "Referer": referer or (ORIGIN + "/"), "X-Goog-Api-Format-Version": "1",
-        }
-        if auth and self.cookies:
-            headers.update(self._auth_headers(authuser, page_id))
-            if referer:
-                headers["Referer"] = referer
         url = f"{ORIGIN}/youtubei/v1/{endpoint}?key={boot['key']}&prettyPrint=false"
-        # `onBehalfOfUser` (canal de marca) só faz sentido em chamadas autenticadas; em chamadas
-        # anônimas o YouTube recusaria o contexto pedindo credenciais.
-        ctx_pid = pid if (auth and self.cookies) else ""
-        try:
-            r = self.session.post(url, headers=headers, json={"context": self._context_for(ctx_pid), **body}, timeout=timeout)
-        except requests.RequestException as exc:
-            raise YouTubeAPIError(f"Falha de rede ao falar com o YouTube: {exc}") from exc
-        if r.status_code in (401, 403):
-            if closed_poll_ok and not auth:
-                return {"_http_status": r.status_code}
-            raise YouTubeAPIError("Sessão do YouTube expirada ou sem permissão. Entre na sua conta novamente.", status=r.status_code, auth_error=True)
-        if r.status_code >= 400:
-            if closed_poll_ok:
-                return {"_http_status": r.status_code}
-            raise YouTubeAPIError(f"O YouTube recusou a requisição (HTTP {r.status_code}).", status=r.status_code)
-        try:
-            data = r.json()
-        except ValueError as exc:
-            if closed_poll_ok:
-                return {"_http_status": r.status_code, "_empty": True}
-            raise YouTubeAPIError("Resposta inválida do YouTube.") from exc
-        return data if isinstance(data, dict) else {}
+        refreshed = False
+        while True:
+            with self._auth_lock:
+                has_cookies = bool(self.cookies)
+            headers = {
+                "Content-Type": "application/json", "Accept": "application/json",
+                "X-YouTube-Client-Name": "1", "X-YouTube-Client-Version": boot["cv"],
+                "X-Goog-Visitor-Id": boot.get("visitor") or "", "Origin": ORIGIN,
+                "Referer": referer or (ORIGIN + "/"), "X-Goog-Api-Format-Version": "1",
+            }
+            if auth and has_cookies:
+                headers.update(self._auth_headers(authuser, page_id))
+                if referer:
+                    headers["Referer"] = referer
+            # `onBehalfOfUser` (canal de marca) só faz sentido em chamadas autenticadas; em chamadas
+            # anônimas o YouTube recusaria o contexto pedindo credenciais.
+            ctx_pid = pid if (auth and has_cookies) else ""
+            try:
+                r = self.session.post(url, headers=headers, json={"context": self._context_for(ctx_pid), **body}, timeout=timeout)
+            except requests.RequestException as exc:
+                raise YouTubeAPIError(f"Falha de rede ao falar com o YouTube: {exc}") from exc
+            if auth and has_cookies:
+                self._merge_response_cookies(r)
+            if r.status_code in (401, 403):
+                if closed_poll_ok and not auth:
+                    return {"_http_status": r.status_code}
+                auth_failure = self._response_looks_unauthenticated(r)
+                permission_denied = r.status_code == 403 and self._response_is_permission_denied(r)
+                if (auth and has_cookies and not refreshed and not permission_denied
+                        and (auth_failure or r.status_code == 403)):
+                    refreshed = True
+                    if self._try_refresh_auth():
+                        continue
+                if auth_failure:
+                    raise YouTubeAPIError(
+                        "Sessão do YouTube expirada ou sem permissão. Entre na sua conta novamente.",
+                        status=r.status_code, auth_error=True,
+                    )
+                raise YouTubeAPIError(
+                    f"O YouTube não permitiu esta ação (HTTP {r.status_code}).",
+                    status=r.status_code, auth_error=False,
+                )
+            if r.status_code >= 400:
+                if closed_poll_ok:
+                    return {"_http_status": r.status_code}
+                raise YouTubeAPIError(f"O YouTube recusou a requisição (HTTP {r.status_code}).", status=r.status_code)
+            try:
+                data = r.json()
+            except ValueError as exc:
+                if closed_poll_ok:
+                    return {"_http_status": r.status_code, "_empty": True}
+                raise YouTubeAPIError("Resposta inválida do YouTube.") from exc
+            data = data if isinstance(data, dict) else {}
+            # Sessão expirada também pode vir em HTTP 200 com logged_in=0 no responseContext.
+            if (auth and has_cookies and not refreshed and self._data_logged_out(data)
+                    and self._try_refresh_auth()):
+                refreshed = True
+                continue
+            return data
 
     @staticmethod
     def _assert_logged_in(data: dict) -> None:
-        s = json.dumps(data)
-        if re.search(r'"key":\s*"logged_in",\s*"value":\s*"0"', s):
+        if YouTubeClient._data_logged_out(data):
             raise YouTubeAPIError("Sua sessão do YouTube expirou. Entre na sua conta novamente.", status=401, auth_error=True)
 
     # -- leituras públicas -----------------------------------------------------------
@@ -1479,7 +1618,6 @@ class YouTubeClient:
         if cookies is not None:
             tmp = YouTubeClient()
             tmp._boot = self._boot if self._boot is not None else self.boot()
-            tmp.session = self.session
             tmp.set_auth(cookies, "0", "")
             return tmp._list_channels_active()
         return self._list_channels_active()
@@ -1932,17 +2070,25 @@ def _analyze_formats(info: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def _cookies_from_hits(hits: list) -> dict[str, str]:
-    """Agrupa cookies de um perfil: nomes do YouTube (host .youtube.com) têm prioridade."""
-    cookies: dict[str, str] = {}
-    # 1) google.com (base: SAPISID, SID, LSID, ACCOUNT_CHOOSER...)
-    for h in sorted(hits, key=lambda x: x.last_used):
-        if h.name in COOKIE_NAMES and ("google.com" in h.host and "youtube" not in h.host):
-            cookies[h.name] = h.value
-    # 2) youtube.com sobrescreve / adiciona (LOGIN_INFO, PREF, VISITOR_INFO1_LIVE...)
-    for h in sorted(hits, key=lambda x: x.last_used):
-        if h.name in COOKIE_NAMES and "youtube.com" in h.host:
-            cookies[h.name] = h.value
-    return cookies
+    """Escolhe, por nome, a cópia mais recente do cookie entre os hosts do perfil.
+
+    Cookies como ``__Secure-*PSIDTS`` e ``SIDCC`` rotacionam em ``.google.com`` e
+    ``.youtube.com``; usar sempre o host do YouTube podia escolher uma cópia antiga.
+    Em empate, prefere ``.youtube.com`` (é o host que o InnerTube recebe).
+    """
+    best: dict[str, tuple[tuple, object]] = {}
+    for h in hits:
+        if h.name not in COOKIE_NAMES:
+            continue
+        key = (
+            int(getattr(h, "last_used", 0) or 0),
+            1 if "youtube.com" in (getattr(h, "host", "") or "") else 0,
+            len(getattr(h, "path", "") or ""),
+        )
+        cur = best.get(h.name)
+        if cur is None or key >= cur[0]:
+            best[h.name] = (key, h)
+    return {name: h.value for name, (_key, h) in best.items()}
 
 
 class YouTubeLoginSpec(LoginSpec):
@@ -3247,6 +3393,10 @@ class YouTubeAdapter(PlatformAdapter):
         self._subscribed_cache: dict[str, bool] = {}
         self._play_cache: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
         self._play_cache_lock = threading.RLock()
+        self._persist_lock = threading.RLock()
+        self._refresh_lock = threading.RLock()
+        self.client.on_cookies_changed = self._on_client_cookies_changed
+        self.client.on_auth_refresh = self._refresh_after_auth_error
         self.load_saved_account()
 
     # ---- login / conta ----------------------------------------------------
@@ -3272,50 +3422,80 @@ class YouTubeAdapter(PlatformAdapter):
         return self.account
 
     def _persist(self, creds: dict | None = None) -> None:
+        with self._persist_lock:
+            if not self.account:
+                return
+            cookies = (creds or {}).get("cookies") if isinstance(creds, dict) else None
+            if not cookies:
+                cookies = self.client.cookies
+            try:
+                with self.client._auth_lock:
+                    cookies = dict(cookies)
+                    authuser = self.client.authuser
+                    page_id = self.client.page_id
+                config.save_auth("youtube", {
+                    "cookies": cookies, "authuser": authuser, "page_id": page_id,
+                    "username": self.account.get("username") or "", "name": self.account.get("name") or "",
+                    "handle": self.account.get("handle") or "", "avatar": self.account.get("avatar") or "",
+                    "email": self.account.get("email") or "", "channel_id": self.account.get("channel_id") or "",
+                    "page_id": page_id or self.account.get("page_id") or "",
+                    "browser": (creds or {}).get("browser") or self.account.get("browser") or "",
+                    "profile": (creds or {}).get("profile") or self.account.get("profile") or "",
+                })
+            except OSError:
+                pass
+
+    def _on_client_cookies_changed(self, _cookies: dict) -> None:
         if not self.account:
             return
-        cookies = (creds or {}).get("cookies") if isinstance(creds, dict) else None
-        if not cookies:
-            cookies = self.client.cookies
-        try:
-            config.save_auth("youtube", {
-                "cookies": dict(cookies), "authuser": self.client.authuser, "page_id": self.client.page_id,
-                "username": self.account.get("username") or "", "name": self.account.get("name") or "",
-                "handle": self.account.get("handle") or "", "avatar": self.account.get("avatar") or "",
-                "email": self.account.get("email") or "", "channel_id": self.account.get("channel_id") or "",
-                "page_id": self.client.page_id or self.account.get("page_id") or "",
-                "browser": (creds or {}).get("browser") or self.account.get("browser") or "",
-                "profile": (creds or {}).get("profile") or self.account.get("profile") or "",
-            })
-        except OSError:
-            pass
+        self._persist()
 
-    def validate_session(self) -> dict | None:
-        """Valida a sessão salva; se os cookies expiraram, tenta reler do navegador (mesma conta)."""
-        if not self.client.logged_in:
-            return None
-        info = None
-        try:
-            info = self.client.account_menu(self.client.authuser, page_id=self.client.page_id)
-        except YouTubeAPIError:
-            info = None
-        if info:
-            acc = dict(self.account or {})
-            acc.update({"name": info.get("name") or acc.get("name"), "avatar": info.get("avatar") or acc.get("avatar"),
-                        "handle": info.get("handle") or acc.get("handle") or ""})
-            if info.get("handle"):
-                acc["username"] = info["handle"]
-                acc["slug"] = info["handle"]
-            self.account = acc
-            self._persist()
-            return self.account
-        # cookies expiraram/rotacionaram: relê os cookies frescos do mesmo perfil/conta
+    def _apply_account_info(self, info: dict) -> None:
         acc = dict(self.account or {})
-        browser_name = str(acc.get("browser") or "")
-        profile = str(acc.get("profile") or "")
-        wanted_handle = (acc.get("handle") or acc.get("name") or "").lower()
-        wanted_page = str(acc.get("page_id") or self.client.page_id or "")
-        wanted_email = str(acc.get("email") or "").lower()
+        acc.update({"name": info.get("name") or acc.get("name"), "avatar": info.get("avatar") or acc.get("avatar"),
+                    "handle": info.get("handle") or acc.get("handle") or ""})
+        if info.get("handle"):
+            acc["username"] = info["handle"]
+            acc["slug"] = info["handle"]
+        if info.get("email"):
+            acc["email"] = info["email"]
+        self.account = acc
+
+    @staticmethod
+    def _same_account(account: dict, info: dict) -> bool:
+        if not isinstance(info, dict) or not info:
+            return False
+        def norm(v) -> str:
+            return str(v or "").strip().lstrip("@").lower()
+        saved = {norm(account.get("handle")), norm(account.get("username")), norm(account.get("name"))}
+        saved.discard("")
+        got = {norm(info.get("handle")), norm(info.get("name"))}
+        got.discard("")
+        if not saved or not got or saved.isdisjoint(got):
+            return False
+        se = norm(account.get("email"))
+        ge = norm(info.get("email"))
+        return not (se and ge and se != ge)
+
+    def _probe_account(self, cookies: dict, authuser: str, page_id: str) -> dict | None:
+        """Valida um jar de cookies sem mexer na sessão ativa (cliente temporário)."""
+        if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID"))):
+            return None
+        tmp = YouTubeClient()
+        try:
+            tmp._boot = self.client._boot if self.client._boot is not None else self.client.boot()
+        except Exception:  # noqa: BLE001
+            tmp._boot = None
+        tmp.set_auth(cookies, authuser, page_id)
+        try:
+            return tmp.account_menu(authuser, timeout=(5, 8), page_id=page_id)
+        except YouTubeAPIError as exc:
+            if exc.status is None:
+                raise
+            return None
+
+    @staticmethod
+    def _browser_cookie_groups() -> list[tuple[tuple[str, str], list]]:
         try:
             hits = browsers.find_cookie_hits(("youtube.com", "google.com"), set(COOKIE_NAMES) | {"LOGIN_INFO"})
         except Exception:  # noqa: BLE001
@@ -3323,30 +3503,96 @@ class YouTubeAdapter(PlatformAdapter):
         groups: dict[tuple[str, str], list] = {}
         for h in hits:
             groups.setdefault((h.browser, h.profile), []).append(h)
-        ordered = sorted(groups.items(), key=lambda kv: (0 if kv[0] == (browser_name, profile) else 1, -max((x.last_used for x in kv[1]), default=0)))
-        for (b, p), group in ordered[:4]:
-            cookies = _cookies_from_hits(group)
-            if not cookies.get("LOGIN_INFO"):
-                continue
-            for ch in self.client.list_channels(cookies):
-                ident = str(ch.get("handle") or ch.get("name") or "").lower()
-                if not ident or ident != wanted_handle:
+        return sorted(groups.items(), key=lambda kv: -max((x.last_used for x in kv[1]), default=0))
+
+    def _refresh_from_browser(self, *, probe_current: bool = True,
+                              include_all_profiles: bool = True) -> bool:
+        """Relê cookies do navegador, valida a mesma conta e atualiza cliente + auth.json."""
+        if not self.account:
+            return False
+        with self._refresh_lock:
+            acc = dict(self.account or {})
+            authuser = str(acc.get("authuser") or self.client.authuser or "0")
+            page_id = str(acc.get("page_id") or self.client.page_id or "")
+            browser_name = str(acc.get("browser") or "")
+            profile = str(acc.get("profile") or "")
+            if probe_current:
+                info = self._probe_account(dict(self.client.cookies), authuser, page_id)
+                if info and self._same_account(acc, info):
+                    self._apply_account_info(info)
+                    self._persist()
+                    return True
+            groups = self._browser_cookie_groups()
+            if not include_all_profiles:
+                if browser_name:
+                    groups = [kv for kv in groups if kv[0] == (browser_name, profile)]
+                else:
+                    groups = groups[:1]
+            else:
+                groups = sorted(
+                    groups,
+                    key=lambda kv: (0 if kv[0] == (browser_name, profile) else 1,
+                                    -max((x.last_used for x in kv[1]), default=0)),
+                )
+            for (b, p), group in groups[:6]:
+                fresh = _cookies_from_hits(group)
+                if not fresh.get("LOGIN_INFO"):
                     continue
-                # se havia um canal de marca salvo, prefere o mesmo page_id (ou o canal pessoal)
-                same_page = str(ch.get("page_id") or "") == wanted_page
-                if wanted_page and not same_page and ch.get("page_id"):
+                with self.client._auth_lock:
+                    merged = dict(self.client.cookies)
+                merged.update(fresh)
+                with self.client._auth_lock:
+                    same = merged == self.client.cookies
+                if same:
                     continue
-                creds = {"cookies": cookies, "authuser": str(ch["authuser"]), "page_id": str(ch.get("page_id") or ""), "browser": b, "profile": p}
-                self.client.set_auth(cookies, str(ch["authuser"]), str(ch.get("page_id") or ""))
+                info = self._probe_account(merged, authuser, page_id)
+                if not info or not self._same_account(acc, info):
+                    continue
+                self.client.set_auth(merged, authuser, page_id)
                 self._clear_play_cache()
-                acc.update({"handle": ch.get("handle") or acc.get("handle") or "",
-                            "username": ch.get("handle") or acc.get("username") or "Conta",
-                            "name": ch.get("name") or acc.get("name") or "", "avatar": ch.get("avatar") or acc.get("avatar") or "",
-                            "email": ch.get("email") or acc.get("email") or "", "authuser": str(ch["authuser"]),
-                            "page_id": str(ch.get("page_id") or ""), "browser": b, "profile": p})
-                self.account = acc
-                self._persist(creds)
-                return self.account
+                next_acc = dict(acc)
+                next_acc.update({"authuser": authuser, "page_id": page_id, "browser": b, "profile": p})
+                self.account = next_acc
+                self._apply_account_info(info)
+                self._persist({"cookies": merged, "browser": b, "profile": p})
+                return True
+            return False
+
+    def _refresh_after_auth_error(self) -> bool:
+        """Callback usado pelo cliente ao receber 401/403/logged_in=0."""
+        try:
+            return self._refresh_from_browser(probe_current=True, include_all_profiles=True)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def recover_session(self) -> bool:
+        """Tenta renovar a sessão atual pelo navegador sem deslogar em erro de rede."""
+        try:
+            return self._refresh_from_browser(probe_current=True, include_all_profiles=True)
+        except YouTubeAPIError as exc:
+            if exc.status is None:
+                raise
+            return False
+
+    def validate_session(self) -> dict | None:
+        """Valida a sessão salva; tenta primeiro os cookies frescos do navegador."""
+        if not self.client.logged_in:
+            return None
+        acc = dict(self.account or {})
+        authuser = str(acc.get("authuser") or self.client.authuser or "0")
+        page_id = str(acc.get("page_id") or self.client.page_id or "")
+        # 1) cookies frescos do mesmo perfil do navegador (podem ter rotacionado desde o último uso)
+        if self._refresh_from_browser(probe_current=False, include_all_profiles=False):
+            return self.account
+        # 2) snapshot salvo ainda válido (ex.: app rotacionou cookies e o navegador não foi usado)
+        info = self._probe_account(dict(self.client.cookies), authuser, page_id)
+        if info and self._same_account(acc, info):
+            self._apply_account_info(info)
+            self._persist()
+            return self.account
+        # 3) mesma conta em outro perfil do navegador
+        if self._refresh_from_browser(probe_current=False, include_all_profiles=True):
+            return self.account
         return None
 
     def apply_login(self, credentials: dict, account: dict) -> None:
@@ -3615,42 +3861,14 @@ class YouTubeAdapter(PlatformAdapter):
         return info
 
     def _refresh_playback_cookies(self) -> bool:
-        """Tenta reler os cookies do mesmo perfil do navegador quando o yt-dlp reclama de login/bot."""
-        acc = dict(self.account or {})
-        browser_name = str(acc.get("browser") or "")
-        profile = str(acc.get("profile") or "")
+        """Renova os cookies pelo navegador quando o yt-dlp reclama de login/bot."""
         try:
-            hits = browsers.find_cookie_hits(("youtube.com", "google.com"), set(COOKIE_NAMES) | {"LOGIN_INFO"})
+            ok = self._refresh_from_browser(probe_current=False, include_all_profiles=True)
         except Exception:  # noqa: BLE001
             return False
-        groups: dict[tuple[str, str], list] = {}
-        for h in hits:
-            groups.setdefault((h.browser, h.profile), []).append(h)
-        if not groups:
-            return False
-        chosen = None
-        if browser_name and profile:
-            chosen = groups.get((browser_name, profile))
-        if chosen is None and profile:
-            for (b, p), g in groups.items():
-                if p == profile:
-                    chosen = g
-                    break
-        if chosen is None:
-            key = max(groups.keys(), key=lambda k: max((x.last_used for x in groups[k]), default=0))
-            chosen = groups[key]
-        cookies = _cookies_from_hits(chosen)
-        if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID"))):
-            return False
-        if cookies == self.client.cookies:
-            return False
-        try:
-            self.client.set_auth(cookies, self.client.authuser, self.client.page_id)
+        if ok:
             self._clear_play_cache()
-            self._persist({"cookies": cookies})
-            return True
-        except Exception:  # noqa: BLE001
-            return False
+        return ok
 
     def resolve(self, request: StreamRequest, *, variant_id: str | None = None,
                 audio_id: str | None = None) -> PlaybackPlan:

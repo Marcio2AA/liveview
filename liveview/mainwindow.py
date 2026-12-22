@@ -62,6 +62,7 @@ class MainWindow(QMainWindow):
         self._platform = "kick"
         self._in_player = False
         self._login_open = False
+        self._auth_recovering: set[str] = set()
         self._sidebar_visible = True
         self._cinema = False
         self._window_state_before_cinema = None
@@ -1048,9 +1049,34 @@ class MainWindow(QMainWindow):
         adapter = self.adapters.get(platform)
         if adapter is None or not adapter.account:
             return
-        adapter.logout()
-        self._apply_account(platform)
-        self.show_toast(f"Sua sessão do {adapter.name} expirou. Entre na sua conta novamente.")
+        if platform in self._auth_recovering:
+            return
+        recover = getattr(adapter, "recover_session", None)
+        if not callable(recover):
+            adapter.logout()
+            self._apply_account(platform)
+            self.show_toast(f"Sua sessão do {adapter.name} expirou. Entre na sua conta novamente.")
+            return
+        self._auth_recovering.add(platform)
+        acc_before = adapter.account
+
+        def done(ok) -> None:
+            self._auth_recovering.discard(platform)
+            if ok and adapter.account:
+                self._apply_account(platform)
+                return
+            if adapter.account is not acc_before:
+                return
+            adapter.logout()
+            self._apply_account(platform)
+            self.show_toast(f"Sua sessão do {adapter.name} expirou. Entre na sua conta novamente.")
+
+        def fail(_msg: str, _tb: str) -> None:
+            self._auth_recovering.discard(platform)
+            if adapter.account is acc_before:
+                self.show_toast(f"Não foi possível renovar agora a sessão do {adapter.name}. Tentando de novo na próxima ação.")
+
+        run_async(lambda a=adapter: a.recover_session(), on_done=done, on_error=fail)
 
     def _validate_saved_sessions(self) -> None:
         for pid, adapter in self.adapters.items():

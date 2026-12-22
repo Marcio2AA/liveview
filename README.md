@@ -153,7 +153,9 @@ Equivalente sem o script: `.venv/bin/python -m liveview [canal]`.
   cookies `__Secure-*`, necessários para lives autenticadas); a conta/canal escolhidos são guardados como
   `authuser` (índice da conta Google) + `page_id` (canal de marca, quando houver). Cada canal de
   marca usa `X-Goog-PageId` e `onBehalfOfUser` nas chamadas autenticadas. Se o Google rotacionar os
-  cookies, o app tenta reler automaticamente do mesmo perfil do navegador ao validar a sessão.
+  cookies, o app aplica os novos valores recebidos do próprio YouTube, relê automaticamente o mesmo
+  perfil do navegador ao abrir e tenta renovar a sessão em 401/403/logged_in=0 sem deslogar por erro
+  de rede ou permissão de uma ação específica.
 - Sessões em `~/.config/liveview/auth.json` no Linux (`0600`, diretório `0700`),
   `%APPDATA%\LiveView\auth.json` no Windows e `~/Library/Application Support/LiveView/auth.json`
   no macOS, uma entrada por plataforma (`kick`, `twitch`, `youtube`). Sessões antigas do KickView
@@ -309,6 +311,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Login do YouTube sem expirar (0.8.11):** os cookies de sessão do YouTube agora são atualizados durante o uso quando o Google os rotaciona (`Set-Cookie` de `__Secure-*PSIDTS`, `SIDCC` etc.) e salvos no `auth.json`; a abertura relê primeiro os cookies mais recentes do perfil do navegador (escolhendo por nome a cópia mais nova entre `.youtube.com` e `.google.com`) e só cai para o snapshot salvo se necessário. Em 401/403 ou `logged_in=0`, o app tenta renovar a sessão pelo navegador e repete a chamada uma vez; um 403 de permissão de uma ação não desloga mais a conta, e o logout só acontece se a renovação realmente falhar (erro de rede mantém a sessão).
 - **Atualização automática corrigida no Windows (0.8.10):** o live update no Windows instalado falhava porque o script PowerShell era gravado em UTF-8 sem BOM (o PowerShell 5.1 corrompia caminhos com acentos), herdava o diretório do app, ignorava erros/código de saída do instalador e iniciava o PowerShell com flags/handles inadequados no executável GUI. Agora o script usa UTF-8 com BOM, muda para um diretório neutro, confere o código de saída do instalador (com `/DIR=` explícito), relança a versão anterior em caso de falha, registra o passo a passo em `%LOCALAPPDATA%\LiveView\cache\updates\update.log`, detecta o instalador por `unins*.exe` e troca a pasta portátil com backup/rollback e cópia entre discos. O macOS também ganhou backup/rollback e log. Testes de integração rodam de verdade no PowerShell no `windows-latest`, e o workflow manual **Teste de live update (Windows)** valida o fluxo completo com os pacotes compilados da última release.
 - **Carregamento mais rápido no YouTube (0.8.9):** vídeos e lives agora usam uma única extração do yt-dlp (antes eram duas) e as URLs já vêm prontas para todas as qualidades e faixas de áudio; trocas de qualidade/áudio usam um cache curto e são quase instantâneas. A primeira reprodução caiu de ~10–14 s para ~5–8 s em vídeos e ~2–4 s em lives.
 - **VODs de lives encerradas no YouTube corrigidos (0.8.8):** o selo “AO VIVO” do avatar de um canal que está transmitindo agora estava marcando como live os VODs de lives encerradas e vídeos normais do mesmo canal; o app abria o chat/replay e fechava o player quando o replay terminava (~20 s) ou no check de live (~45 s). Agora só o selo da própria miniatura (ou o avatar apontando para o mesmo vídeo) classifica um item como live, o pedido é reconciliado com o `is_live` real do yt-dlp e o fim do replay não fecha o player; VODs de lives encerradas abrem como vídeo, com barra de progresso, comentários e histórico.
@@ -371,12 +374,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.10-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.11-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.10-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.11-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -388,11 +391,11 @@ sudo pacman -U dist/liveview-0.8.10-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.10-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.11-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.10-x86_64.AppImage
-./dist/LiveView-0.8.10-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.11-x86_64.AppImage
+./dist/LiveView-0.8.11-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -404,12 +407,12 @@ chmod +x dist/LiveView-0.8.10-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.10-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.11-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.10-x64.exe` e `dist/LiveView-0.8.10-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.11-x64.exe` e `dist/LiveView-0.8.11-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -420,7 +423,7 @@ chmod +x dist/LiveView-0.8.10-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.10-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.11-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.

@@ -266,6 +266,10 @@ class PlatformAdapter:
         """Valida a sessão salva (bloqueante). Retorna a conta ou None se expirou."""
         return self.account
 
+    def recover_session(self) -> bool:
+        """Tenta renovar a sessão salva sem deslogar o usuário. Retorna True se recuperou."""
+        return False
+
     def display_name(self) -> str:
         acc = self.account or {}
         return str(acc.get("username") or acc.get("channel") or acc.get("slug") or "Conta")
