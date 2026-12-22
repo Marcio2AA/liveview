@@ -309,6 +309,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Carregamento mais rápido no YouTube (0.8.9):** vídeos e lives agora usam uma única extração do yt-dlp (antes eram duas) e as URLs já vêm prontas para todas as qualidades e faixas de áudio; trocas de qualidade/áudio usam um cache curto e são quase instantâneas. A primeira reprodução caiu de ~10–14 s para ~5–8 s em vídeos e ~2–4 s em lives.
 - **VODs de lives encerradas no YouTube corrigidos (0.8.8):** o selo “AO VIVO” do avatar de um canal que está transmitindo agora estava marcando como live os VODs de lives encerradas e vídeos normais do mesmo canal; o app abria o chat/replay e fechava o player quando o replay terminava (~20 s) ou no check de live (~45 s). Agora só o selo da própria miniatura (ou o avatar apontando para o mesmo vídeo) classifica um item como live, o pedido é reconciliado com o `is_live` real do yt-dlp e o fim do replay não fecha o player; VODs de lives encerradas abrem como vídeo, com barra de progresso, comentários e histórico.
 - **Voto em enquetes do YouTube corrigido (0.8.7):** o voto passou a usar o `params` que o próprio YouTube manda em cada opção da enquete (com o token da enquete) — o formato montado localmente era recusado com HTTP 400; se a enquete tiver sido recebida antes do login, o app rebusca os dados antes de votar e avisa para tocar de novo.
 - **Inscrições sempre atualizadas (0.8.7):** a aba Inscrições rebusca o feed ao abrir quando a lista tem mais de 1 minuto, a cada ~20 s enquanto está aberta e sempre que uma live começa ou termina no app — não fica mais presa numa live antiga depois que o canal entrou ao vivo de novo.
@@ -369,12 +370,12 @@ liveview/
 Os pacotes abaixo são gerados localmente ou pelo workflow **Pacotes e Release** no GitHub a cada
 tag `v*` (e podem ser gerados sob demanda com `workflow_dispatch`, escolhendo a plataforma).
 
-### Arch Linux (`dist/liveview-0.8.8-1-any.pkg.tar.zst`)
+### Arch Linux (`dist/liveview-0.8.9-1-any.pkg.tar.zst`)
 
 Pacote nativo `pacman` gerado com `makepkg` a partir do `PKGBUILD` em `packaging/arch/`:
 
 ```bash
-sudo pacman -U dist/liveview-0.8.8-1-any.pkg.tar.zst
+sudo pacman -U dist/liveview-0.8.9-1-any.pkg.tar.zst
 ```
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
@@ -386,11 +387,11 @@ sudo pacman -U dist/liveview-0.8.8-1-any.pkg.tar.zst
   `makepkg` usa `python -m build --wheel --no-isolation` e `python -m installer --destdir="$pkgdir"`
   (diretrizes de pacotes Python do Arch), com `check()` rodando `compileall`.
 
-### AppImage universal (`dist/LiveView-0.8.8-x86_64.AppImage`)
+### AppImage universal (`dist/LiveView-0.8.9-x86_64.AppImage`)
 
 ```bash
-chmod +x dist/LiveView-0.8.8-x86_64.AppImage
-./dist/LiveView-0.8.8-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
+chmod +x dist/LiveView-0.8.9-x86_64.AppImage
+./dist/LiveView-0.8.9-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
 - Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
@@ -402,12 +403,12 @@ chmod +x dist/LiveView-0.8.8-x86_64.AppImage
 - Ficam de fora apenas as bibliotecas que precisam casar com o sistema: glibc, drivers de vídeo
   (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host. Roda em distribuições com
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.8-x86_64.AppImage --appimage-extract-and-run`.
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.9-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
   empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
   opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
 
-### Windows 11 x64 (`dist/LiveView-Setup-0.8.8-x64.exe` e `dist/LiveView-0.8.8-windows-x64-portable.zip`)
+### Windows 11 x64 (`dist/LiveView-Setup-0.8.9-x64.exe` e `dist/LiveView-0.8.9-windows-x64-portable.zip`)
 
 - **Instalador Inno Setup** (instalação por usuário em `%LOCALAPPDATA%\Programs\LiveView`, sem
   exigir administrador; cria atalhos no Menu Iniciar e, opcionalmente, na Área de Trabalho) e
@@ -418,7 +419,7 @@ chmod +x dist/LiveView-0.8.8-x86_64.AppImage
 - Reconstruir: `packaging/windows/build.ps1` (PowerShell, requer 7z e Inno Setup; instala
   automaticamente as dependências Python via pip e roda o autoteste libmpv no executável gerado).
 
-### macOS ARM64 (`dist/LiveView-0.8.8-macos-arm64.dmg`)
+### macOS ARM64 (`dist/LiveView-0.8.9-macos-arm64.dmg`)
 
 - `.app` gerado com PyInstaller + **libmpv** (Homebrew `mpv`, dependências embutidas via
   `dylibbundler` e caminhos reescritos para `@executable_path/../Frameworks/`) + **Deno** arm64.
@@ -462,9 +463,10 @@ forma de instalação, instalado/substituído e a **nova versão é aberta autom
 - Os pacotes Windows/macOS foram validados no CI com carregamento do libmpv, renderização de
   vídeo local e APIs multiplataforma; o teste ao vivo com login e reprodução de Kick/Twitch/YouTube
   em cada sistema deve ser feito na sua máquina (o fluxo de login/APIs é o mesmo do Linux).
-- No YouTube a primeira reprodução leva ~10–14 s (yt-dlp extrai os formatos e as URLs só valem após
-  `available_at`); trocas de qualidade/áudio refazem a extração. URLs expiram (~6 h) e são ligadas
-  ao IP; se falhar, recarregue.
+- No YouTube a primeira reprodução leva ~5–8 s em vídeos (uma única extração do yt-dlp; as URLs
+  só valem após `available_at`) e ~2–4 s em lives. Trocas de qualidade/áudio usam um cache curto
+  da extração e são quase instantâneas; depois de alguns minutos refazem a extração. URLs expiram
+  (~6 h) e são ligadas ao IP; se falhar, recarregue.
 - Emotes externos (7TV/BTTV/FFZ) são carregados das APIs públicas de cada plataforma (globais e
   do canal, em cache por 6 h). Emotes animados (GIF/WebP/APNG) tocam no chat; o seletor mostra o
   primeiro quadro de cada um e pagina abas com muitos emotes (use a busca para achar qualquer um).

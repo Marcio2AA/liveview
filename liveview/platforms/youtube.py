@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -3235,12 +3236,17 @@ class YouTubeAdapter(PlatformAdapter):
     home_label = "Início"
     supports_multiview = True
 
+    PLAY_CACHE_TTL_S = 300.0
+    PLAY_CACHE_MAX = 6
+
     def __init__(self) -> None:
         super().__init__()
         self.client = YouTubeClient()
         self.account = None
         self._later_ids: set[str] = set()
         self._subscribed_cache: dict[str, bool] = {}
+        self._play_cache: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+        self._play_cache_lock = threading.RLock()
         self.load_saved_account()
 
     # ---- login / conta ----------------------------------------------------
@@ -3332,6 +3338,7 @@ class YouTubeAdapter(PlatformAdapter):
                     continue
                 creds = {"cookies": cookies, "authuser": str(ch["authuser"]), "page_id": str(ch.get("page_id") or ""), "browser": b, "profile": p}
                 self.client.set_auth(cookies, str(ch["authuser"]), str(ch.get("page_id") or ""))
+                self._clear_play_cache()
                 acc.update({"handle": ch.get("handle") or acc.get("handle") or "",
                             "username": ch.get("handle") or acc.get("username") or "Conta",
                             "name": ch.get("name") or acc.get("name") or "", "avatar": ch.get("avatar") or acc.get("avatar") or "",
@@ -3346,6 +3353,7 @@ class YouTubeAdapter(PlatformAdapter):
         cookies = credentials.get("cookies") if isinstance(credentials.get("cookies"), dict) else {}
         page = str(credentials.get("page_id") or account.get("page_id") or "")
         self.client.set_auth(cookies, str(credentials.get("authuser") or account.get("authuser") or "0"), page)
+        self._clear_play_cache()
         acc = dict(account or {})
         acc["authuser"] = self.client.authuser
         acc["page_id"] = page
@@ -3364,6 +3372,7 @@ class YouTubeAdapter(PlatformAdapter):
         self.account = None
         self._later_ids.clear()
         self._subscribed_cache.clear()
+        self._clear_play_cache()
         config.clear_auth("youtube")
 
     def display_name(self) -> str:
@@ -3484,6 +3493,61 @@ class YouTubeAdapter(PlatformAdapter):
         return self.client.get_channel(channel_id, tab)
 
     # ---- reprodução (yt-dlp) --------------------------------------------------------
+    def _clear_play_cache(self) -> None:
+        with self._play_cache_lock:
+            self._play_cache.clear()
+
+    def _play_cache_key(self, video_id: str) -> tuple[str, str]:
+        if self.client.logged_in:
+            ident = f"{self.client.authuser}:{self.client.page_id}"
+        else:
+            ident = "anon"
+        return video_id, ident
+
+    @staticmethod
+    def _info_expiry(info: dict) -> float:
+        """Menor `expire` das URLs da extração (epoch), ou infinito se não informado."""
+        expiry = float("inf")
+        fmts = list(info.get("formats") or []) + list(info.get("requested_formats") or []) + [info]
+        for f in fmts:
+            if not isinstance(f, dict):
+                continue
+            url = str(f.get("url") or "")
+            if not url:
+                continue
+            try:
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                for key in ("expire", "expires"):
+                    for raw in qs.get(key, []):
+                        expiry = min(expiry, float(raw))
+            except (TypeError, ValueError):
+                continue
+        return expiry
+
+    def _get_cached_playback(self, video_id: str) -> dict | None:
+        key = self._play_cache_key(video_id)
+        with self._play_cache_lock:
+            entry = self._play_cache.get(key)
+            if entry is None:
+                return None
+            age = time.monotonic() - float(entry.get("ts") or 0.0)
+            expiry = float(entry.get("expires_at") or float("inf"))
+            if age > self.PLAY_CACHE_TTL_S or time.time() >= expiry - 30.0:
+                self._play_cache.pop(key, None)
+                return None
+            self._play_cache.move_to_end(key)
+            return entry.get("info")
+
+    def _store_playback(self, video_id: str, info: dict) -> None:
+        key = self._play_cache_key(video_id)
+        with self._play_cache_lock:
+            self._play_cache[key] = {
+                "info": info, "ts": time.monotonic(), "expires_at": self._info_expiry(info),
+            }
+            self._play_cache.move_to_end(key)
+            while len(self._play_cache) > self.PLAY_CACHE_MAX:
+                self._play_cache.popitem(last=False)
+
     @staticmethod
     def _fmt(selector: str, video_id: str, cookies: dict | None) -> dict:
         import yt_dlp
@@ -3582,6 +3646,7 @@ class YouTubeAdapter(PlatformAdapter):
             return False
         try:
             self.client.set_auth(cookies, self.client.authuser, self.client.page_id)
+            self._clear_play_cache()
             self._persist({"cookies": cookies})
             return True
         except Exception:  # noqa: BLE001
@@ -3607,14 +3672,20 @@ class YouTubeAdapter(PlatformAdapter):
                         return self._fmt(selector, video_id, cookies)
                 raise
 
-        # 1) extração inicial genérica (traz todos os formatos para montar qualidade/áudios)
-        info0 = extract("bestvideo+bestaudio/best")
-        analysis = _analyze_formats(info0)
-        is_live = bool(info0.get("is_live"))
-        title = str(info0.get("title") or request.title or "Vídeo")
-        ch_name = str(info0.get("channel") or info0.get("uploader") or request.channel or "")
-        ch_id = str(info0.get("channel_id") or request.channel_id or "")
-        duration = float(info0.get("duration") or 0.0) if not is_live else 0.0
+        # A extração inicial já traz TODOS os formatos com URL (qualidades e idiomas).
+        # Ela é reaproveitada para montar o plano; só há nova extração se o usuário
+        # trocar qualidade/áudio depois que o cache curto expirar (ou se faltar URL).
+        # Abertura inicial e recarga não leem o cache: sempre geram URLs novas.
+        info = self._get_cached_playback(video_id) if (variant_id or audio_id) else None
+        if info is None:
+            info = extract("bestvideo+bestaudio/best")
+
+        analysis = _analyze_formats(info)
+        is_live = bool(info.get("is_live"))
+        title = str(info.get("title") or request.title or "Vídeo")
+        ch_name = str(info.get("channel") or info.get("uploader") or request.channel or "")
+        ch_id = str(info.get("channel_id") or request.channel_id or "")
+        duration = float(info.get("duration") or 0.0) if not is_live else 0.0
 
         variants: list[Variant] = []
         raw_variants = analysis["variants"]
@@ -3633,58 +3704,72 @@ class YouTubeAdapter(PlatformAdapter):
             for a in raw_audios:
                 audio_tracks.append(AudioTrack(id=a["lang"], label=a["label"], language=a["lang"], is_original=a["original"]))
         chosen_lang = "und"
+        audio_chosen = None
         if raw_audios:
             chosen_lang = str(audio_id or analysis.get("original_lang") or raw_audios[0]["lang"])
             if not any(a["lang"] == chosen_lang for a in raw_audios):
                 chosen_lang = analysis.get("original_lang") or raw_audios[0]["lang"]
+            audio_chosen = next((a for a in raw_audios if a["lang"] == chosen_lang), None) or next(
+                (a for a in raw_audios if a["lang"] == analysis.get("original_lang")), raw_audios[0])
         selected_audio = chosen_lang if (raw_audios and len(raw_audios) > 1) else (chosen_lang if raw_audios else "")
 
-        # 2) seletor do yt-dlp conforme qualidade + idioma
-        if is_live:
-            if chosen_variant:
-                selector = str(chosen_variant["format_id"]) or "best"
-            else:
-                selector = "best"
-            info = info0 if selector == "best" and str(info0.get("format_id") or "") == str((info0.get("requested_formats") or [{}])[0].get("format_id") or "") and False else None
-            info = extract("best" if selector == "best" else selector)
-        else:
-            audio_expr = f"bestaudio[language={chosen_lang}]" if chosen_lang and chosen_lang != "und" else "bestaudio"
-            if chosen_variant is not None and not chosen_variant.get("muxed"):
-                selector = f"{chosen_variant['format_id']}+{audio_expr}/bestvideo+bestaudio/best"
-            elif chosen_variant is not None and chosen_variant.get("muxed"):
-                selector = f"{chosen_variant['format_id']}/bestvideo+bestaudio/best"
-            else:
-                selector = f"bestvideo+{audio_expr}/bestvideo+bestaudio/best"
-            if selector == "bestvideo+bestaudio/best" and str(info0.get("format_id") or "") and not info0.get("requested_formats"):
-                info = info0
-            else:
-                try:
-                    info = extract(selector)
-                except YouTubeAPIError:
-                    # seletor específico pode falhar (ex.: idioma indisponível): tenta o genérico
-                    info = info0
+        # Formatos escolhidos dentro da própria extração (sem chamar o yt-dlp de novo).
+        vf: dict | None = None
+        af: dict | None = None
+        picked = chosen_variant or (raw_variants[0] if raw_variants else None)
+        if picked is not None:
+            vf = picked.get("raw")
+        if vf is None:
+            req = info.get("requested_formats") or []
+            vf = req[0] if req else info
+        if not is_live:
+            muxed = bool(vf.get("vcodec") not in (None, "none") and vf.get("acodec") not in (None, "none"))
+            if not muxed:
+                af = audio_chosen.get("best") if audio_chosen else None
+        video_url = str((vf or {}).get("url") or "")
+        audio_url = str((af or {}).get("url") or "") if af is not None else ""
 
-        # 3) URLs + espera de available_at (URLs recém-geradas retornam 403 até ficarem disponíveis)
-        req_fmts = info.get("requested_formats") or []
-        video_url = audio_url = ""
-        ua = UA
-        if req_fmts:
-            vf = req_fmts[0]
-            af = req_fmts[1] if len(req_fmts) > 1 else None
-            video_url = str(vf.get("url") or "")
-            audio_url = str(af.get("url") or "") if af else ""
-            ua = str(((vf.get("http_headers") or {}).get("User-Agent")) or UA)
-            waits = [float(x.get("available_at") or 0) for x in req_fmts if x.get("available_at")]
-        else:
-            video_url = str(info.get("url") or "")
-            ua = str(((info.get("http_headers") or {}).get("User-Agent")) or UA)
-            waits = [float(info.get("available_at") or 0)] if info.get("available_at") else []
+        # Fallback raro: algum formato escolhido veio sem URL (client/extractor diferente).
+        # Aí sim repete a extração com o seletor exato, como o código antigo fazia.
+        if not video_url or (not is_live and af is not None and not audio_url):
+            if is_live:
+                selector = str(chosen_variant.get("format_id")) if chosen_variant and chosen_variant.get("format_id") else "best"
+            else:
+                audio_expr = f"bestaudio[language={chosen_lang}]" if chosen_lang and chosen_lang != "und" else "bestaudio"
+                if chosen_variant is not None and not chosen_variant.get("muxed"):
+                    selector = f"{chosen_variant['format_id']}+{audio_expr}/bestvideo+bestaudio/best"
+                elif chosen_variant is not None and chosen_variant.get("muxed"):
+                    selector = f"{chosen_variant['format_id']}/bestvideo+bestaudio/best"
+                else:
+                    selector = f"bestvideo+{audio_expr}/bestvideo+bestaudio/best"
+            fb = None
+            try:
+                fb = extract(selector)
+            except YouTubeAPIError:
+                if not video_url:
+                    raise
+            if fb is not None:
+                info = fb
+                req = fb.get("requested_formats") or []
+                if req:
+                    vf = req[0]
+                    af = req[1] if len(req) > 1 else None
+                else:
+                    vf, af = fb, None
+                video_url = str(vf.get("url") or "")
+                audio_url = str(af.get("url") or "") if af is not None else ""
         if not video_url:
             raise YouTubeAPIError("O YouTube não retornou um link de reprodução para este vídeo.")
+
+        ua = str((((vf or {}).get("http_headers") or {}).get("User-Agent")) or UA)
+        # URLs recém-geradas retornam 403 até available_at. Espera só pelos formatos escolhidos.
+        waits = [float(x.get("available_at") or 0) for x in (vf, af) if isinstance(x, dict) and x.get("available_at")]
         if waits:
             wait = max(waits) - time.time()
             if wait > 0:
                 time.sleep(min(wait + 0.6, 12.0))
+
+        self._store_playback(video_id, info)
 
         dur_text = _fmt_duration_text(duration)
         if variant_id and not chosen_variant:
@@ -3695,7 +3780,7 @@ class YouTubeAdapter(PlatformAdapter):
             audio_tracks=audio_tracks, selected_audio=selected_audio if audio_tracks else "",
             speed_supported=True, user_agent=ua, referrer="https://www.youtube.com/", duration=duration,
             extra={"channel": ch_name, "channel_id": ch_id, "duration_text": dur_text,
-                   "language": chosen_lang, "format_id": str(info.get("format_id") or "")},
+                   "language": chosen_lang, "format_id": str((vf or {}).get("format_id") or info.get("format_id") or "")},
         )
 
     # ---- chat / estado --------------------------------------------------------------
