@@ -447,6 +447,7 @@ def _build_windows_installed_script(pid: int, setup: Path, exe: Path, work: Path
         f"$work = {_ps_quote(str(work))}",
         "try {",
         "  Set-Location -LiteralPath $env:TEMP",
+        "  [Environment]::CurrentDirectory = $env:TEMP",
         f"  Write-Log {_ps_quote(f'=== Atualização instalada para v{version} (PID {pid}) ===')}",
         f"  [void](Wait-OldProcess -OldPid {pid})",
         "  Start-Sleep -Milliseconds 600",
@@ -493,6 +494,7 @@ def _build_windows_portable_script(pid: int, old_dir: Path, new_dir: Path, work:
         "$renamed = $false",
         "try {",
         "  Set-Location -LiteralPath $env:TEMP",
+        "  [Environment]::CurrentDirectory = $env:TEMP",
         f"  Write-Log {_ps_quote(f'=== Atualização portátil para v{version} (PID {pid}) ===')}",
         f"  [void](Wait-OldProcess -OldPid {pid})",
         "  Start-Sleep -Milliseconds 600",
@@ -565,8 +567,12 @@ def _powershell_command(script: Path) -> list[str]:
 
 
 def _launch_windows_script(script: Path) -> None:
+    kwargs = _detached_kwargs()
+    # Não herda o diretório da pasta do app: no Windows o cwd do processo
+    # impede renomear/remover a pasta antiga durante a troca de arquivos.
+    kwargs["cwd"] = tempfile.gettempdir()
     try:
-        subprocess.Popen(_powershell_command(script), **_detached_kwargs())
+        subprocess.Popen(_powershell_command(script), **kwargs)
     except OSError as exc:
         raise UpdateError(f"Não foi possível iniciar o atualizador do Windows: {exc}") from exc
 

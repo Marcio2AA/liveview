@@ -244,7 +244,7 @@ class WindowsScriptUnitTests(unittest.TestCase):
 
     def test_installed_script_has_bom_unicode_paths_and_exit_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "Usuário Ação"
+            root = (Path(tmp) / "Usuário Ação").resolve()
             work = root / "work"
             work.mkdir(parents=True)
             install_dir = root / "Programas" / "LiveView"
@@ -274,6 +274,7 @@ class WindowsScriptUnitTests(unittest.TestCase):
             self.assertIn(str(setup), text)
             self.assertIn(str(exe), text)
             self.assertIn("Set-Location -LiteralPath $env:TEMP", text)
+            self.assertIn("[Environment]::CurrentDirectory = $env:TEMP", text)
             self.assertIn("-PassThru -Wait", text)
             self.assertIn("/VERYSILENT", text)
             self.assertIn(f'/DIR="{install_dir}"', text)
@@ -296,10 +297,11 @@ class WindowsScriptUnitTests(unittest.TestCase):
             kwargs = popen.call_args[1]
             self.assertEqual(kwargs["creationflags"] & 0x00000008, 0)
             self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(Path(kwargs["cwd"]), Path(tempfile.gettempdir()))
 
     def test_portable_script_has_bom_unicode_paths_and_safe_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "Pasta Ácida"
+            root = (Path(tmp) / "Pasta Ácida").resolve()
             work = root / "work"
             work.mkdir(parents=True)
             old_dir = root / "LiveView"
@@ -330,6 +332,7 @@ class WindowsScriptUnitTests(unittest.TestCase):
             self.assertIn(f"$old = {updater._ps_quote(str(old_dir))}", text)
             self.assertIn(updater._ps_quote(str(work / "staging" / "LiveView")), text)
             self.assertIn("Set-Location -LiteralPath $env:TEMP", text)
+            self.assertIn("[Environment]::CurrentDirectory = $env:TEMP", text)
             self.assertIn("Rename-Item -LiteralPath $old", text)
             self.assertIn("Move-Item -LiteralPath $new -Destination $old", text)
             self.assertIn("Get-ChildItem -LiteralPath $new -Force | ForEach-Object { Copy-Item", text)
@@ -453,9 +456,11 @@ class WindowsPowerShellIntegrationTests(unittest.TestCase):
     """Executa de verdade os scripts .ps1 gerados (roda no windows-latest do CI)."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        # No Windows o tempfile pode vir no formato curto 8.3 (RUNNER~1); o
+        # updater usa Path.resolve(), então comparamos sempre caminhos resolvidos.
+        self.root = Path(self._tmp.name).resolve()
         self.powershell = shutil.which("powershell.exe") or shutil.which("powershell")
         if not self.powershell:
             self.skipTest("powershell.exe indisponível")
