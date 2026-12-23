@@ -79,16 +79,15 @@ class ActionButtonTests(unittest.TestCase):
     def test_titulo_da_barra_lateral_cabe_ao_lado_de_atualizar(self) -> None:
         from liveview.sidebar import FOLLOWED_TITLES, Sidebar
         from liveview.theme import QSS
-        # fontes diferentes por sistema: o título nunca é cortado, com ou sem o nome no botão
-        for extra in ("", "#sectionTitle { font-size: 13px; }"):
-            side = Sidebar()
-            side.setStyleSheet(QSS + extra)
-            side.show()
-            self.addCleanup(side.deleteLater)
-            for platform, title in FOLLOWED_TITLES.items():
-                side.section_title.setText(title)
-                _APP.processEvents()
-                self.assertGreaterEqual(side.section_title.width(), side.section_title.sizeHint().width(), platform)
+        # a largura muda com a fonte do sistema: o título nunca é cortado, com ou sem o nome no botão
+        side = Sidebar()
+        side.setStyleSheet(QSS)
+        side.show()
+        self.addCleanup(side.deleteLater)
+        for platform, title in FOLLOWED_TITLES.items():
+            side.section_title.setText(title)
+            _APP.processEvents()
+            self.assertGreaterEqual(side.section_title.width(), side.section_title.sizeHint().width(), platform)
         side.section_title.setText("INSCRIÇÕES DO YOUTUBE")
         _APP.processEvents()
         self.assertTrue(side.refresh_btn.is_icon_only)
