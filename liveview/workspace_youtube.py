@@ -26,11 +26,10 @@ from PySide6.QtWidgets import (
 )
 
 from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, page_header
-from .buttons import TileButton, refresh_button
+from .buttons import ActionButton, auto_fit, refresh_button
 from .icons import icon
 from .theme import ACCENT_TEXT
 from .platforms.youtube import YouTubeAdapter
-from .rating import RatingControl
 from .subscribe import SubscribeButton
 from .util import ellipsis
 from .widgets import AvatarWidget, ElidedLabel, HorizontalScroll, make_scroll
@@ -110,6 +109,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self._rating_seq = 0
         self._later_busy: set[str] = set()
         self._sub_busy: set[str] = set()
+        self._channel_sub_loading = False
         # sessões de reprodução registradas no histórico (request.id -> contexto do beacon)
         self._history_sessions: dict[str, dict] = {}
         self._history_items: list[dict] = []   # último resultado normalizado do Histórico
@@ -890,9 +890,22 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.ch_sub.setObjectName("mutedSmall")
         info.addWidget(self.ch_sub)
         hdr.addLayout(info, 1)
+        # mesma ordem da Twitch e da Kick: Assistir, Multiview, Inscrever-se, Atualizar
+        self.ch_watch_btn = ActionButton("play", "Assistir", kind="primary")
+        self.ch_watch_btn.clicked.connect(lambda: self._play_channel_main())
+        self.ch_watch_btn.setVisible(False)
+        hdr.addWidget(self.ch_watch_btn, 0, Qt.AlignVCenter)
+        self.ch_multi_btn = ActionButton("multiview", "Multiview")
+        self.ch_multi_btn.clicked.connect(lambda: self._play_channel_main(multiview=True))
+        self.ch_multi_btn.setVisible(False)
+        hdr.addWidget(self.ch_multi_btn, 0, Qt.AlignVCenter)
+        self.ch_sub_btn = SubscribeButton()
+        self.ch_sub_btn.clicked.connect(self._on_channel_subscribe_clicked)
+        hdr.addWidget(self.ch_sub_btn, 0, Qt.AlignVCenter)
         self.ch_refresh_btn = refresh_button("Atualizar dados do canal")
         self.ch_refresh_btn.clicked.connect(lambda: self.open_channel(self._channel_key, reload=True))
         hdr.addWidget(self.ch_refresh_btn, 0, Qt.AlignVCenter)
+        auto_fit(page, hdr, [self.ch_watch_btn, self.ch_multi_btn, self.ch_sub_btn, self.ch_refresh_btn])
         lay.addLayout(hdr)
 
         tabs_row = QHBoxLayout()
@@ -998,6 +1011,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.ch_tab_buttons["live"].setText("Ao Vivo")
         self.ch_tab_buttons["about"].setText("Sobre")
         self._channel_set_tab("videos")
+        self._apply_channel_buttons()
         self.show_page("channel")
 
         def work():
@@ -1041,6 +1055,55 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.ch_tab_buttons["live"].setText(f"Ao Vivo ({len(self._channel_tab_data['live'])})")
         self.ch_tab_buttons["about"].setText("Sobre")
         self._channel_set_tab("videos")
+        self._load_channel_subscription()
+
+    def _channel_main_item(self) -> dict | None:
+        """O que “Assistir” abre: a live no ar ou, sem live, o vídeo mais recente."""
+        videos = self._channel_tab_data.get("videos") or []
+        items = [*(self._channel_tab_data.get("live") or []), *videos]
+        found = next((yt for yt in items if yt.get("live")), None) or next(iter(videos), None)
+        return _yt_item(found) if found else None
+
+    def _play_channel_main(self, *, multiview: bool = False) -> None:
+        item = self._channel_main_item()
+        if item is not None:
+            self._play_yt_item(item, multiview=multiview)
+
+    def _load_channel_subscription(self) -> None:
+        """Descobre se a conta já é inscrita: a informação vem junto dos detalhes de um vídeo do canal."""
+        self._channel_sub_loading = False
+        item = self._channel_main_item()
+        if self._channel is not None and item and self._logged() and self.yt.cached_subscribed(self._channel_key) is None:
+            self._channel_sub_loading = True
+            gen = self._channel_gen
+
+            def finish(*_args) -> None:
+                if gen == self._channel_gen:
+                    self._channel_sub_loading = False
+                    self._apply_channel_buttons()
+
+            run_async(lambda: self.yt.video_details(item["id"]), on_done=finish, on_error=finish)
+        self._apply_channel_buttons()
+
+    def _apply_channel_buttons(self) -> None:
+        item = self._channel_main_item()
+        what = "a live" if item and item["live"] else "o vídeo mais recente"
+        self.ch_watch_btn.setVisible(item is not None)
+        self.ch_watch_btn.set_state(tip=f"Assistir {what} na tela selecionada do player")
+        self.ch_multi_btn.setVisible(item is not None)
+        self.ch_multi_btn.set_state(tip=f"Adicionar {what} em outra tela do multiview")
+        ready = self._channel is not None
+        self.ch_sub_btn.setVisible(ready)
+        self.ch_sub_btn.set_subscription(
+            bool(ready and self.yt.cached_subscribed(self._channel_key)),
+            logged=self._logged(), busy=self._channel_key in self._sub_busy, loading=self._channel_sub_loading,
+            enabled=ready, channel=str((self._channel or {}).get("title") or ""),
+        )
+
+    def _on_channel_subscribe_clicked(self) -> None:
+        if self._channel is not None:
+            self._toggle_subscription(self._channel_key, bool(self.yt.cached_subscribed(self._channel_key)),
+                                      str(self._channel.get("title") or ""))
 
     def _on_channel_error(self, message: str, gen: int) -> None:
         if gen != self._channel_gen:
@@ -1092,23 +1155,23 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.vid_sub_btn = SubscribeButton()
         self.vid_sub_btn.clicked.connect(self._on_subscribe_clicked)
         chan_row.addWidget(self.vid_sub_btn)
-        self.vid_channel_btn = TileButton("person", "Canal", "Abrir a página deste canal", min_width=76)
+        self.vid_channel_btn = ActionButton("person", "Canal", "Abrir a página deste canal")
         self.vid_channel_btn.clicked.connect(self._open_video_channel)
         chan_row.addWidget(self.vid_channel_btn)
-        self.vid_multi_btn = TileButton("multiview", "Multiview", "Adicionar este vídeo em outra tela do multiview", min_width=76)
+        self.vid_multi_btn = ActionButton("multiview", "Multiview", "Adicionar este vídeo em outra tela do multiview")
         self.vid_multi_btn.clicked.connect(self._multi_current_video)
         chan_row.addWidget(self.vid_multi_btn)
         self.vid_layout.addLayout(chan_row)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.rating = RatingControl(variant="surface")
-        self.rating.likeRequested.connect(self._on_like_clicked)
-        self.rating.dislikeRequested.connect(self._on_dislike_clicked)
-        self.like_btn = self.rating.like_btn
-        self.dislike_btn = self.rating.dislike_btn
-        actions.addWidget(self.rating)
-        self.later_btn = TileButton("watch_later", "Mais tarde", labels=("Salvo",), min_width=76)
+        self.like_btn = ActionButton("thumb_up", "Gostei")
+        self.like_btn.clicked.connect(self._on_like_clicked)
+        actions.addWidget(self.like_btn)
+        self.dislike_btn = ActionButton("thumb_down", "Não gostei")
+        self.dislike_btn.clicked.connect(self._on_dislike_clicked)
+        actions.addWidget(self.dislike_btn)
+        self.later_btn = ActionButton("watch_later", "Mais tarde", labels=("Salvo",))
         self.later_btn.setCheckable(True)
         self.later_btn.clicked.connect(self._on_later_btn_clicked)
         actions.addWidget(self.later_btn)
@@ -1219,10 +1282,18 @@ class YouTubeWorkspace(PlatformWorkspace):
         status = str(info.get("like_status") or "INDIFFERENT")
         count = str(info.get("like_count") or "").strip()
         # nunca desabilita durante o envio: a avaliação é otimista e aparece na hora
-        self.rating.set_state(
-            status == "LIKE", status == "DISLIKE", count,
-            busy=(not info),
+        liked, disliked = status == "LIKE", status == "DISLIKE"
+        self.like_btn.set_state(
+            label=count or "Gostei", active=liked,
+            tip=("Remover gostei" if liked else "Gostar deste vídeo") + (f" · {count} curtidas" if count else ""),
         )
+        self.like_btn.setAccessibleName(f"Gostei, {count} curtidas" if count else "Gostei")
+        self.dislike_btn.set_state(
+            active=disliked,
+            tip="Remover não gostei" if disliked else "Não gostei deste vídeo",
+        )
+        self.like_btn.setEnabled(bool(info))
+        self.dislike_btn.setEnabled(bool(info))
         self.vid_channel_btn.setEnabled(bool(info.get("channel_id") or info.get("channel_ref")))
         self.later_btn.setEnabled(bool(self._video_id))
         self._refresh_later_button_on_video_page()
@@ -1238,7 +1309,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         if cached is not None:
             subscribed = cached
             info["subscribed"] = subscribed
-        self.vid_sub_btn.set_state(
+        self.vid_sub_btn.set_subscription(
             subscribed,
             logged=self._logged(),
             busy=cid in self._sub_busy,
@@ -1253,34 +1324,35 @@ class YouTubeWorkspace(PlatformWorkspace):
         if not info or not cid:
             self._apply_video_subscribe_button()
             return
+        self._toggle_subscription(cid, bool(info.get("subscribed")), str(info.get("channel") or ""))
+
+    def _refresh_subscribe_buttons(self) -> None:
+        self._apply_video_subscribe_button()
+        self._apply_channel_buttons()
+
+    def _toggle_subscription(self, cid: str, subscribed: bool, channel: str) -> None:
+        """Inscreve ou cancela; os botões do vídeo e do canal leem o estado do cache do adaptador."""
         if not self._logged():
-            self._apply_video_subscribe_button()
+            self._refresh_subscribe_buttons()
             self.loginRequested.emit("youtube")
             return
         if cid in self._sub_busy:
             return
-        target = not bool(info.get("subscribed"))
+        target = not subscribed
         self._sub_busy.add(cid)
         # feedback imediato (otimista)
-        info["subscribed"] = target
-        self._apply_video_subscribe_button()
-        channel = str(info.get("channel") or "")
+        self.yt._subscribed_cache[cid] = target
+        self._refresh_subscribe_buttons()
         self.toastRequested.emit(
             f"Inscrito em {channel or 'canal'}." if target
             else f"Inscrição cancelada em {channel or 'canal'}."
         )
-        gen = self._video_gen
-
-        def work():
-            return self.yt.set_subscription(cid, target)
 
         def done(res) -> None:
             self._sub_busy.discard(cid)
             actual = bool(res) if isinstance(res, bool) else target
             self.yt._subscribed_cache[cid] = actual
-            if gen == self._video_gen and str((self._video_info or {}).get("channel_id") or "") == cid:
-                self._video_info["subscribed"] = actual
-                self._apply_video_subscribe_button()
+            self._refresh_subscribe_buttons()
             self.subscriptionChanged.emit(cid, actual)
             self.followedChanged.emit()
             if self._current_page == "subscriptions":
@@ -1290,14 +1362,13 @@ class YouTubeWorkspace(PlatformWorkspace):
 
         def fail(message: str, _tb: str) -> None:
             self._sub_busy.discard(cid)
-            if gen == self._video_gen and str((self._video_info or {}).get("channel_id") or "") == cid:
-                self._video_info["subscribed"] = not target
-                self._apply_video_subscribe_button()
+            self.yt._subscribed_cache[cid] = not target
+            self._refresh_subscribe_buttons()
             self.toastRequested.emit(f"Não foi possível atualizar a inscrição: {message}")
             if _is_auth_error(message):
                 self.authInvalid.emit("youtube", message)
 
-        run_async(work, on_done=done, on_error=fail)
+        run_async(lambda: self.yt.set_subscription(cid, target), on_done=done, on_error=fail)
 
     def _on_external_subscription(self, channel_id: str, subscribed: bool) -> None:
         """Sincroniza o botão da página do vídeo quando a inscrição muda no player."""
@@ -1309,6 +1380,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         if str(info.get("channel_id") or "") == cid:
             info["subscribed"] = bool(subscribed)
             self._apply_video_subscribe_button()
+        self._apply_channel_buttons()
         if self._current_page in ("subscriptions", "history"):
             self._subs_loaded = False
             self._history_dirty = True
@@ -1490,6 +1562,7 @@ class YouTubeWorkspace(PlatformWorkspace):
             self._on_show_later()
         self._refresh_later_button_on_video_page()
         self._apply_video_buttons()
+        self._load_channel_subscription()
 
     def on_player_selection(self, request) -> None:
         if (request is not None and request.platform == "youtube" and request.id

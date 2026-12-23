@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from liveview.buttons import tile_text_width
+from liveview.buttons import label_width
 from liveview.subscribe import SubscribeButton
 
 
@@ -15,7 +15,7 @@ _APP = QApplication.instance() or QApplication([])
 class SubscribeButtonTests(unittest.TestCase):
     def test_estado_inicial(self) -> None:
         btn = SubscribeButton()
-        btn.set_state(False, logged=True, channel="Canal X")
+        btn.set_subscription(False, logged=True, channel="Canal X")
         self.assertFalse(btn.isChecked())
         self.assertTrue(btn.isEnabled())
         self.assertEqual(btn.text(), "Inscrever-se")
@@ -25,48 +25,48 @@ class SubscribeButtonTests(unittest.TestCase):
 
     def test_inscrito_e_dica_de_cancelar_no_hover(self) -> None:
         btn = SubscribeButton()
-        btn.set_state(True, logged=True, channel="Canal X")
+        btn.set_subscription(True, logged=True, channel="Canal X")
         self.assertTrue(btn.isChecked())
         self.assertEqual(btn.text(), "Inscrito")
         self.assertIn("cancelar a inscrição", btn.toolTip())
-        self.assertIs(btn.property("subscribed"), True)
+        self.assertIs(btn.property("active"), True)
 
         btn._set_hover(True)
-        self.assertEqual(btn.text(), "Cancelar inscrição")
-        self.assertIs(btn.property("cancelHint"), True)
+        self.assertEqual(btn.text(), "Cancelar")
+        self.assertEqual(btn.property("kind"), "danger")
         btn._set_hover(False)
         self.assertEqual(btn.text(), "Inscrito")
-        self.assertIs(btn.property("cancelHint"), False)
+        self.assertEqual(btn.property("kind"), "")
 
     def test_otimista_busy_e_loading(self) -> None:
-        btn = SubscribeButton(compact=True)
-        btn.set_state(True, busy=True, channel="Canal X")
+        btn = SubscribeButton()
+        btn.set_subscription(True, busy=True, channel="Canal X")
         self.assertFalse(btn.isEnabled())
         self.assertEqual(btn.text(), "Inscrevendo…")
-        btn.set_state(False, busy=True, channel="Canal X")
+        btn.set_subscription(False, busy=True, channel="Canal X")
         self.assertEqual(btn.text(), "Cancelando…")
-        btn.set_state(False, loading=True)
+        btn.set_subscription(False, loading=True)
         self.assertFalse(btn.isEnabled())
         self.assertEqual(btn.text(), "Carregando…")
-        btn.set_state(False, enabled=False)
+        btn.set_subscription(False, enabled=False)
         self.assertFalse(btn.isEnabled())
         self.assertEqual(btn.text(), "Inscrever-se")
 
     def test_deslogado(self) -> None:
         btn = SubscribeButton()
-        btn.set_state(False, logged=False, channel="Canal X")
+        btn.set_subscription(False, logged=False, channel="Canal X")
         self.assertIn("Entre na sua conta", btn.toolTip())
         self.assertIn("login", btn.accessibleName())
 
     def test_largura_estavel_entre_rotulos(self) -> None:
         btn = SubscribeButton()
-        btn.set_state(False)
+        btn.set_subscription(False)
         w0 = btn.minimumWidth()
-        btn.set_state(True)
+        btn.set_subscription(True)
         btn._set_hover(True)
         self.assertEqual(btn.minimumWidth(), w0)
         # o maior nome cabe inteiro, então o layout não pula
-        self.assertGreaterEqual(btn.minimumWidth(), tile_text_width(["Cancelar inscrição"]))
+        self.assertGreaterEqual(btn.minimumWidth(), label_width(["Inscrevendo…", "Cancelando…", "Inscrever-se"]))
 
 
 if __name__ == "__main__":

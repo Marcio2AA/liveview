@@ -432,53 +432,64 @@ QPushButton#followedChannelBtn[platform="youtube"]:hover {{
     border-color: {YOUTUBE};
     color: #ffffff;
 }}
-QToolButton#tileBtn {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 5px 0px 3px 0px;
-    color: {TEXT};
-    font-size: 12px;
-    font-weight: 600;
-}}
-QToolButton#tileBtn[compact="true"] {{
-    padding: 0px;
-}}
-QToolButton#tileBtn:hover {{
+QPushButton#actionBtn {{
     background: {SURFACE3};
+    border: 1px solid #3f3f46;
+    border-radius: 7px;
+    padding: 0px;
+    color: {TEXT};
+    font-size: 13px;
+    font-weight: 700;
 }}
-QToolButton#tileBtn:pressed {{
+QPushButton#actionBtn:hover {{
+    background: #34343c;
+    border-color: #55555f;
+}}
+QPushButton#actionBtn:pressed {{
+    background: #2c2c34;
+}}
+QPushButton#actionBtn[kind="bar"] {{
+    background: transparent;
+    border-color: transparent;
+}}
+QPushButton#actionBtn[kind="bar"]:hover {{
     background: #303038;
 }}
-QToolButton#tileBtn:focus {{
-    border-color: {ACCENT};
+QPushButton#actionBtn[kind="bar"][active="true"] {{
+    background: #3a2614;
 }}
-QToolButton#tileBtn[active="true"] {{
-    color: #ffb066;
+QPushButton#actionBtn[kind="bar"][active="true"]:hover {{
+    background: #4a3018;
 }}
-QToolButton#tileBtn[kind="danger"] {{
+QPushButton#actionBtn[kind="thumb"] {{
+    background: #0e0e10;
+    border-color: #7a7a85;
+}}
+QPushButton#actionBtn[kind="thumb"]:hover {{
+    background: #303038;
+}}
+QPushButton#actionBtn[kind="danger"] {{
     color: {RED};
 }}
-QToolButton#tileBtn[kind="primary"] {{
+QPushButton#actionBtn[kind="primary"] {{
     background: {ACCENT};
+    border-color: {ACCENT};
     color: {ACCENT_TEXT};
 }}
-QToolButton#tileBtn[kind="primary"]:hover {{
+QPushButton#actionBtn[kind="primary"]:hover {{
     background: {ACCENT_HOVER};
+    border-color: {ACCENT_HOVER};
 }}
-QToolButton#tileBtn[kind="primary"]:pressed {{
+QPushButton#actionBtn[kind="primary"]:pressed {{
     background: #e8650a;
 }}
-QToolButton#tileBtn[kind="primary"]:focus {{
+QPushButton#actionBtn:focus {{
+    border-color: {ACCENT};
+}}
+QPushButton#actionBtn[kind="primary"]:focus {{
     border-color: #ffffff;
 }}
-QToolButton#tileBtn[kind="thumb"] {{
-    background: #0e0e10;
-}}
-QToolButton#tileBtn[kind="thumb"]:hover {{
-    background: #303038;
-}}
-QToolButton#tileBtn:disabled {{
+QPushButton#actionBtn:disabled {{
     background: transparent;
     color: {MUTED_DIM};
 }}

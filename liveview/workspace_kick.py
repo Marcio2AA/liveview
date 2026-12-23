@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .api import KickAPIError
 from .cards import AsyncCover, CardGrid, ChannelRow, VideoRow, page_header
 from .category_page import CategoriesPage, CategorySource
-from .buttons import TileButton, refresh_button, set_follow_state
+from .buttons import ActionButton, auto_fit, refresh_button, set_follow_state
 from .icons import icon
 from .theme import ACCENT_TEXT
 from .platforms.kick import ACCENT, KickAdapter
@@ -496,17 +496,17 @@ class KickWorkspace(PlatformWorkspace):
         info.addWidget(self.ch_sub)
         hdr.addLayout(info, 1)
 
-        self.ch_watch_btn = TileButton("play", "Assistir", "Assistir à live na tela selecionada do player", kind="primary", min_width=76)
+        self.ch_watch_btn = ActionButton("play", "Assistir", "Assistir à live na tela selecionada do player", kind="primary")
         self.ch_watch_btn.clicked.connect(self._watch_channel_live)
         self.ch_watch_btn.setVisible(False)
         hdr.addWidget(self.ch_watch_btn, 0, Qt.AlignVCenter)
 
-        self.ch_multi_btn = TileButton("multiview", "Multiview", "Adicionar a live em outra tela do multiview", min_width=76)
+        self.ch_multi_btn = ActionButton("multiview", "Multiview", "Adicionar a live em outra tela do multiview")
         self.ch_multi_btn.clicked.connect(self._multi_channel_live)
         self.ch_multi_btn.setVisible(False)
         hdr.addWidget(self.ch_multi_btn, 0, Qt.AlignVCenter)
 
-        self.ch_follow_btn = TileButton("heart", "Seguir", labels=("Seguindo",), min_width=76)
+        self.ch_follow_btn = ActionButton("heart", "Seguir", labels=("Seguindo",))
         self.ch_follow_btn.clicked.connect(self._toggle_follow)
         self.ch_follow_btn.setVisible(False)
         hdr.addWidget(self.ch_follow_btn, 0, Qt.AlignVCenter)
@@ -514,6 +514,7 @@ class KickWorkspace(PlatformWorkspace):
         self.ch_refresh_btn = refresh_button("Atualizar dados do canal, da live e dos VODs")
         self.ch_refresh_btn.clicked.connect(lambda: self.open_channel(self._channel_slug, reload=True))
         hdr.addWidget(self.ch_refresh_btn, 0, Qt.AlignVCenter)
+        auto_fit(page, hdr, [self.ch_watch_btn, self.ch_multi_btn, self.ch_follow_btn, self.ch_refresh_btn])
         lay.addLayout(hdr)
 
         self.ch_title = QLabel("")

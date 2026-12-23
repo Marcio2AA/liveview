@@ -425,16 +425,16 @@ class PlayerPage(QWidget):
         self.viewers_label = QLabel("")
         self.viewers_label.setStyleSheet("color: #adadb8; font-size: 12px;")
         name_row.addWidget(self.viewers_label)
-        self.sub_btn = SubscribeButton(compact=True)
-        self.sub_btn.setVisible(False)
-        self.sub_btn.clicked.connect(self._on_sub_clicked)
-        name_row.addWidget(self.sub_btn)
         name_row.addStretch(1)
         col.addLayout(name_row)
         self.title_label = ElidedLabel("")
         self.title_label.setStyleSheet("color: #adadb8; font-size: 12px;")
         col.addWidget(self.title_label)
         tb.addLayout(col, 1)
+        self.sub_btn = SubscribeButton()
+        self.sub_btn.setVisible(False)
+        self.sub_btn.clicked.connect(self._on_sub_clicked)
+        tb.addWidget(self.sub_btn)
 
         lv.addWidget(self.top_bar)
         lv.addWidget(controller.mv, 1)
@@ -513,7 +513,7 @@ class PlayerPage(QWidget):
         channel = ""
         if req is not None:
             channel = req.channel or req.channel_slug or req.title or ""
-        self.sub_btn.set_state(
+        self.sub_btn.set_subscription(
             bool(self._sub_state),
             logged=bool(yt is not None and yt.account),
             busy=self._sub_busy,

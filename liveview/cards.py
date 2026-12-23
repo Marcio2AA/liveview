@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .buttons import TileButton, fit_tiles
+from .buttons import ActionButton, fit_buttons
 from .icons import icon
 from .util import ellipsis, format_count, format_duration
 from .widgets import AvatarWidget, ClickableFrame, CoverLabel, ElidedLabel, HorizontalScroll
@@ -117,7 +117,7 @@ class ThumbView(AsyncCover):
         painter.end()
 
 
-def _set_later_state(btn: TileButton, later: bool) -> None:
+def _set_later_state(btn: ActionButton, later: bool) -> None:
     btn.set_state(icon_name="check" if later else "watch_later", label="Salvo" if later else "Mais tarde", active=later,
                   tip="Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
 
@@ -226,28 +226,28 @@ class LiveCard(ClickableFrame):
         self.action_bar.setObjectName("thumbActionBar")
         ab = QHBoxLayout(self.action_bar)
         ab.setContentsMargins(0, 0, 0, 0)
-        ab.setSpacing(4)
-        self.play_btn = TileButton("play", "Assistir", self._play_tip(item), kind="primary", min_width=66)
+        ab.setSpacing(8)
+        self.play_btn = ActionButton("play", "Assistir", self._play_tip(item), kind="primary", icon_only=True, size=36)
         self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
         ab.addWidget(self.play_btn)
-        self.multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview (até 4 telas)",
-                                    kind="thumb", min_width=66)
+        self.multi_btn = ActionButton("multiview", "Multiview", "Adicionar em outra tela do multiview (até 4 telas)",
+                                    kind="thumb", icon_only=True, size=36)
         self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
         ab.addWidget(self.multi_btn)
-        self.later_btn: TileButton | None = None
+        self.later_btn: ActionButton | None = None
         if show_later:
-            self.later_btn = TileButton("watch_later", "Mais tarde", kind="thumb", labels=("Salvo",), min_width=66)
+            self.later_btn = ActionButton("watch_later", "Mais tarde", kind="thumb", icon_only=True, size=36, labels=("Salvo",))
             self.later_btn.setCheckable(True)
             self.set_later(bool(item.get("later")))
             self.later_btn.clicked.connect(lambda _c=False: self.laterToggled.emit(self.item))
             ab.addWidget(self.later_btn)
-        self.channel_btn: TileButton | None = None
+        self.channel_btn: ActionButton | None = None
         if show_channel_btn:
-            self.channel_btn = TileButton("person", "Canal", "Abrir a página do canal", kind="thumb")
+            self.channel_btn = ActionButton("person", "Canal", "Abrir a página do canal", kind="thumb", icon_only=True, size=36)
             self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
             ab.addWidget(self.channel_btn)
-        self._tiles = [b for b in (self.play_btn, self.multi_btn, self.later_btn, self.channel_btn) if b is not None]
-        for btn in self._tiles:
+        self._buttons = [b for b in (self.play_btn, self.multi_btn, self.later_btn, self.channel_btn) if b is not None]
+        for btn in self._buttons:
             btn.setFocusPolicy(Qt.NoFocus)
         # no centro da miniatura: não cobre os selos de ao vivo (em cima) e duração (embaixo)
         tg.addWidget(self.action_bar, 0, 0, Qt.AlignCenter)
@@ -337,7 +337,6 @@ class LiveCard(ClickableFrame):
             self._thumb_h = th
             self.thumb.setFixedHeight(th)
             self.setFixedHeight(self.height_for(self.width()))
-        fit_tiles(self.action_bar.layout(), self._tiles, self.width() - 16)
 
     def set_later(self, later: bool) -> None:
         if self.later_btn is None:
@@ -405,9 +404,8 @@ class VideoRow(ClickableFrame):
             meta_parts.append(format_duration(item["duration"]))
         if item.get("category"):
             meta_parts.append(str(item["category"]))
-        meta = QLabel(" · ".join(meta_parts))
+        meta = ElidedLabel(" · ".join(meta_parts))
         meta.setObjectName("mutedSmall")
-        meta.setTextFormat(Qt.PlainText)
         col.addWidget(meta)
         desc = item.get("description") or ""
         if desc:
@@ -418,31 +416,31 @@ class VideoRow(ClickableFrame):
         lay.addLayout(col, 1)
 
         btns = QHBoxLayout()
-        btns.setSpacing(2)
-        play_btn = TileButton("play", "Assistir", "Assistir na tela selecionada", kind="primary", min_width=66)
+        btns.setSpacing(6)
+        play_btn = ActionButton("play", "Assistir", "Assistir na tela selecionada", kind="primary")
         play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
         btns.addWidget(play_btn)
-        multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview", min_width=66)
+        multi_btn = ActionButton("multiview", "Multiview", "Adicionar em outra tela do multiview")
         multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
         btns.addWidget(multi_btn)
-        self._tiles = [play_btn, multi_btn]
-        self.later_btn: TileButton | None = None
+        self._buttons = [play_btn, multi_btn]
+        self.later_btn: ActionButton | None = None
         if show_later:
-            self.later_btn = TileButton("watch_later", "Mais tarde", labels=("Salvo",), min_width=66)
+            self.later_btn = ActionButton("watch_later", "Mais tarde", labels=("Salvo",))
             _set_later_state(self.later_btn, bool(item.get("later")))
             self.later_btn.clicked.connect(lambda: self.laterToggled.emit(self.item))
             btns.addWidget(self.later_btn)
-            self._tiles.append(self.later_btn)
+            self._buttons.append(self.later_btn)
         if show_channel_btn:
-            ch = TileButton("person", "Canal", "Abrir a página do canal")
+            ch = ActionButton("person", "Canal", "Abrir a página do canal")
             ch.clicked.connect(lambda: self.channelRequested.emit(self.item))
             btns.addWidget(ch)
-            self._tiles.append(ch)
+            self._buttons.append(ch)
         if show_remove:
-            rm = TileButton("close", "Remover", "Remover deste item", kind="danger")
+            rm = ActionButton("close", "Remover", "Remover deste item", kind="danger")
             rm.clicked.connect(lambda: self.removeRequested.emit(self.item))
             btns.addWidget(rm)
-            self._tiles.append(rm)
+            self._buttons.append(rm)
         lay.addLayout(btns)
         self.clicked.connect(lambda: self.playRequested.emit(self.item))
 
@@ -454,7 +452,7 @@ class VideoRow(ClickableFrame):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         # guarda espaço para o título: em listas estreitas ficam só os ícones
-        fit_tiles(self.layout(), self._tiles, self.width() - 160)
+        fit_buttons(self.layout(), self._buttons, self.width() - 160)
 
 
 # ---------------------------------------------------------------------------
@@ -517,11 +515,11 @@ class ChannelRow(ClickableFrame):
         lay.addLayout(col, 1)
 
         if show_play and item.get("live"):
-            play_btn = TileButton("play", "Assistir", "Assistir ao vivo na tela selecionada", kind="primary", min_width=66)
+            play_btn = ActionButton("play", "Assistir", "Assistir ao vivo na tela selecionada", kind="primary")
             play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
             lay.addWidget(play_btn)
         if show_multi and item.get("live"):
-            multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview", min_width=66)
+            multi_btn = ActionButton("multiview", "Multiview", "Adicionar em outra tela do multiview")
             multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
             lay.addWidget(multi_btn)
         open_lbl = QLabel("Abrir canal →")

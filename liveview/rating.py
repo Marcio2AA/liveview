@@ -142,8 +142,8 @@ class RatingControl(QFrame):
             btn.setChecked(active)
             btn.blockSignals(False)
             btn.setEnabled(not busy)
-        self.like_btn.setIcon(icon("thumb_up_filled" if liked else "thumb_up", ACCENT if liked else idle, self.ICON_SIZE))
-        self.dislike_btn.setIcon(icon("thumb_down_filled" if disliked else "thumb_down", ACCENT if disliked else idle, self.ICON_SIZE))
+        self.like_btn.setIcon(icon("thumb_up", ACCENT if liked else idle, self.ICON_SIZE))
+        self.dislike_btn.setIcon(icon("thumb_down", ACCENT if disliked else idle, self.ICON_SIZE))
 
         # Com contagem, o like exibe só o número (rótulo curto e estável);
         # sem contagem, exibe o texto da ação.
