@@ -20,7 +20,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 import requests
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QThreadPool, Qt, Signal
+from PySide6.QtCore import QByteArray, QDataStream, QObject, QThreadPool, Qt, Signal
 from PySide6.QtGui import QImage, QImageReader
 from requests.adapters import HTTPAdapter
 
@@ -66,14 +66,21 @@ class Animation:
         return len(self.frames) - 1
 
 
-def _reader_for(data: bytes) -> tuple[QBuffer, QImageReader]:
-    buf = QBuffer()
-    buf.setData(QByteArray(data))  # copia os bytes para o buffer interno (sem ponteiro solto)
-    buf.open(QIODevice.ReadOnly)
-    reader = QImageReader(buf)
+def _reader_for(data: bytes) -> tuple[QDataStream, QImageReader]:
+    """Cria o leitor sobre um buffer interno do Qt; o QDataStream é o dono e deve viver mais que ele.
+
+    Não use um QBuffer criado em Python aqui: seus métodos virtuais pedem o GIL, e o Qt os chama
+    segurando o mutex global dos formatos de imagem. Se a interface estiver com o GIL esperando
+    esse mesmo mutex (ex.: layout do chat), o aplicativo congela para sempre. O buffer que o
+    QDataStream cria é C++ puro e nunca toca no GIL.
+    """
+    # Só o construtor de um argumento guarda os bytes; com o modo de abertura o Qt guardaria um
+    # ponteiro para o QByteArray temporário.
+    stream = QDataStream(QByteArray(data))
+    reader = QImageReader(stream.device())
     reader.setDecideFormatFromContent(True)
     reader.setAutoTransform(True)
-    return buf, reader
+    return stream, reader
 
 
 def _downscale_first(image: QImage, max_dim: int = MAX_IMAGE_DIM) -> QImage:
@@ -84,7 +91,7 @@ def _downscale_first(image: QImage, max_dim: int = MAX_IMAGE_DIM) -> QImage:
 
 def decode_first_frame(data: bytes) -> tuple[QImage, int, bool]:
     """Decodifica só o primeiro quadro e informa (imagem, nº de quadros, animada?)."""
-    buf, reader = _reader_for(data)
+    stream, reader = _reader_for(data)
     try:
         count = reader.imageCount()
         animated = bool(reader.supportsAnimation()) and count > 1
@@ -93,13 +100,14 @@ def decode_first_frame(data: bytes) -> tuple[QImage, int, bool]:
             raise RuntimeError("imagem inválida")
         return img, int(count or 1), animated
     finally:
-        buf.close()
+        del reader  # antes do stream, que é o dono do buffer
+        del stream
 
 
 def decode_animation_bytes(data: bytes, *, max_frames: int = MAX_ANIM_FRAMES,
                            max_dim: int = MAX_ANIM_DIM) -> Animation | None:
     """Decodifica todos os quadros de um GIF/WebP/APNG (retorna None se for estático)."""
-    buf, reader = _reader_for(data)
+    stream, reader = _reader_for(data)
     try:
         frames: list[QImage] = []
         delays: list[int] = []
@@ -115,7 +123,8 @@ def decode_animation_bytes(data: bytes, *, max_frames: int = MAX_ANIM_FRAMES,
             frames.append(img)
             delays.append(max(10, min(int(delay), 1000)))
     finally:
-        buf.close()
+        del reader  # antes do stream, que é o dono do buffer
+        del stream
     if len(frames) <= 1:
         return None
     if len(frames) > max_frames:
