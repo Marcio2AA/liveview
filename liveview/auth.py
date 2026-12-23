@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .browsers import monitored_summary
+from .browsers import access_hints, monitored_summary
 from .icons import icon
 from .platforms.base import LoginCandidate, LoginSpec
 from .theme import build_qss
@@ -372,13 +372,42 @@ class LoginDialog(QDialog):
                 self._summary = []
         if self._summary:
             names = ", ".join(f"{name} ({n} perfil{'s' if n > 1 else ''})" for name, n in self._summary)
-            self.browser_hint.setText(f"Navegadores monitorados: {names}.")
+            text = f"Navegadores monitorados: {names}."
         else:
-            self.browser_hint.setText(
+            text = (
                 "Não encontrei perfis de Firefox/Zen/LibreWolf/Chrome/Chromium/Brave/Edge "
                 "neste computador. Se o seu navegador for outro (ex.: Safari), use “Colar token "
                 "manualmente” ou a aba “Navegador integrado”."
             )
+        extra = self._access_hint_text()
+        if extra:
+            text = f"{text} {extra}"
+        self.browser_hint.setText(text)
+
+    def _access_hint_text(self) -> str:
+        """Orientação específica quando a leitura do cookie esbarra em proteção do SO."""
+        try:
+            hints = access_hints()
+        except Exception:  # noqa: BLE001
+            return ""
+        parts: list[str] = []
+        if "windows-appbound" in hints:
+            parts.append(
+                "O Chrome/Edge/Brave recentes protegem os cookies (App-Bound); se a sessão não "
+                "for detectada, use Firefox/Zen ou “Colar token manualmente”."
+            )
+        if "safari-locked" in hints:
+            parts.append(
+                "Encontrei cookies do Safari, mas falta Acesso Total ao Disco: libere o LiveView "
+                "em Ajustes do Sistema → Privacidade e Segurança → Acesso Total ao Disco, ou use "
+                "“Colar token manualmente”."
+            )
+        if "macos-keychain" in hints:
+            parts.append(
+                "O macOS pediu a senha do Keychain para liberar os cookies do Chrome: autorize o "
+                "pedido (clique em “Sempre Permitir”) e tente de novo."
+            )
+        return " ".join(parts)
 
     # ------------------------------------------------- navegador do sistema
     def _open_browser(self) -> None:

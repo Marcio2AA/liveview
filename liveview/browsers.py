@@ -35,6 +35,23 @@ from .platform_support import IS_LINUX, IS_MACOS, IS_WINDOWS, user_home
 _CHROME_EPOCH_OFFSET_US = 11644473600 * 1_000_000
 
 
+# Dicas de acesso acumuladas durante as varreduras: permitem ao diálogo de login
+# explicar *por que* nenhuma sessão foi encontrada e guiar ao caminho que funciona.
+#   "windows-appbound": cookies v20 (Chrome/Edge/Brave) sem chave decifrável
+#   "macos-keychain":   Keychain não liberou a chave do Chromium no macOS
+#   "safari-locked":    Safari presente mas sem Acesso Total ao Disco
+_ACCESS_HINTS: set[str] = set()
+
+
+def _note_access_hint(tag: str) -> None:
+    _ACCESS_HINTS.add(tag)
+
+
+def access_hints() -> set[str]:
+    """Dicas de acesso encontradas nas varreduras desta sessão (para mensagens)."""
+    return set(_ACCESS_HINTS)
+
+
 @dataclass
 class CookieHit:
     """Um cookie encontrado em um navegador real."""
@@ -288,6 +305,16 @@ def all_profiles() -> list[BrowserProfileInfo]:
         result.append(BrowserProfileInfo(browser=browser, profile=profile, engine="firefox", db_path=str(db)))
     for db, browser, profile, _app, _root in _chromium_dbs():
         result.append(BrowserProfileInfo(browser=browser, profile=profile, engine="chromium", db_path=str(db)))
+    if IS_MACOS:
+        from . import safari_cookies
+        for p in safari_cookies.cookie_paths():
+            try:
+                if p.is_file():
+                    result.append(BrowserProfileInfo(browser="Safari", profile="Safari",
+                                                     engine="safari", db_path=str(p)))
+                    break
+            except OSError:
+                continue
     return result
 
 
@@ -522,7 +549,8 @@ def _win_local_state(root: Path) -> dict:
     return out
 
 
-def _decrypt_chromium_windows(blob: bytes, host_key: str, db_version: int, root: Path) -> str:
+def _decrypt_chromium_windows(blob: bytes, host_key: str, db_version: int, root: Path,
+                              keyring_app: str = "chrome") -> str:
     if not blob:
         return ""
     try:
@@ -546,10 +574,28 @@ def _decrypt_chromium_windows(blob: bytes, host_key: str, db_version: int, root:
         except Exception:  # noqa: BLE001
             return ""
     if prefix == b"v20":
-        # Criptografia vinculada ao app (Chrome 127+): exige a chave do sistema;
-        # sem privilégio de SYSTEM não é possível decifrar. Usuário deve usar
-        # Firefox/Chromium ou colar o cookie manualmente.
-        return ""
+        # Criptografia vinculada ao app (Chrome/Edge/Brave 127+): a chave fica no
+        # Local State protegida pelo Elevation Service do navegador. Pedimos a
+        # chave a esse serviço (via COM) e deciframos o valor com AES-256-GCM.
+        if AESGCM is None:
+            _note_access_hint("windows-appbound")
+            return ""
+        from . import win_appbound
+        key = win_appbound.app_bound_key(root, keyring_app)
+        if not key:
+            _note_access_hint("windows-appbound")
+            return ""
+        try:
+            nonce = blob[3:15]
+            ciphertext = blob[15:]
+            plain = AESGCM(key).decrypt(nonce, ciphertext, None)
+            # No formato v20 o valor real vem após um prefixo de 32 bytes.
+            if len(plain) >= 32:
+                plain = plain[32:]
+            return plain.decode("utf-8")
+        except Exception:  # noqa: BLE001
+            _note_access_hint("windows-appbound")
+            return ""
     # formato antigo (pré-v80): blob DPAPI puro
     plain = _dpapi_unprotect(blob)
     if plain:
@@ -710,9 +756,11 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
                     if not val and enc_value:
                         enc_bytes = bytes(enc_value)
                         if IS_WINDOWS:
-                            val = _decrypt_chromium_windows(enc_bytes, str(host_key), db_version, root)
+                            val = _decrypt_chromium_windows(enc_bytes, str(host_key), db_version, root, app_keyring)
                         elif IS_MACOS:
                             val = _decrypt_chromium_macos(enc_bytes, str(host_key), app_keyring, db_version)
+                            if not val:
+                                _note_access_hint("macos-keychain")
                         else:
                             if secrets is None:
                                 secrets = _keyring_secret_candidates(app_keyring)
@@ -776,6 +824,39 @@ def _scan_profile(db_path: Path, engine: str, app_keyring: str, browser: str, pr
     return result
 
 
+def _safari_hits(domains: tuple[str, ...], names: set[str] | None) -> list[CookieHit]:
+    """Cookies do Safari (macOS) que casam com domínios/nomes pedidos."""
+    if not IS_MACOS:
+        return []
+    from . import safari_cookies
+    try:
+        cookies = safari_cookies.read_safari_cookies()
+    except PermissionError:
+        _note_access_hint("safari-locked")
+        return []
+    except Exception:  # noqa: BLE001
+        return []
+    doms = tuple(d.strip().lower().lstrip(".") for d in domains if d and d.strip())
+    wanted = {n.lower() for n in names} if names else None
+    now = _now_us()
+    out: list[CookieHit] = []
+    for c in cookies:
+        host = (c.host or "").lower()
+        if not any(host == d or host.endswith("." + d) for d in doms):
+            continue
+        if wanted is not None and c.name.lower() not in wanted:
+            continue
+        if not c.value:
+            continue
+        if c.expires_us and c.expires_us < now:
+            continue
+        out.append(CookieHit(
+            host=c.host, name=c.name, value=c.value, path=c.path or "/",
+            browser="Safari", profile="Safari", last_used=c.created_us, expires=c.expires_us,
+        ))
+    return out
+
+
 def find_cookie_hits(domains: tuple[str, ...] | list[str], names: set[str] | None = None) -> list[CookieHit]:
     """Cookies (não expirados) dos domínios informados em todos os navegadores,
     ordenados do usado mais recentemente para o mais antigo."""
@@ -785,6 +866,7 @@ def find_cookie_hits(domains: tuple[str, ...] | list[str], names: set[str] | Non
         hits.extend(_scan_profile(db, "firefox", "", browser, profile, doms, names))
     for db, browser, profile, app, root in _chromium_dbs():
         hits.extend(_scan_profile(db, "chromium", app, browser, profile, doms, names, root=root))
+    hits.extend(_safari_hits(doms, names))
     hits.sort(key=lambda h: h.last_used, reverse=True)
     return hits
 

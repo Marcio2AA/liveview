@@ -20,7 +20,8 @@ VERSION = (ROOT / "liveview" / "__init__.py").read_text(encoding="utf-8").split(
 
 datas = []
 binaries = []
-hiddenimports = []
+# Importados sob demanda (from . import ...) — garantir no pacote congelado.
+hiddenimports = ["liveview.win_appbound", "liveview.safari_cookies"]
 
 for pkg in ("yt_dlp", "yt_dlp_ejs", "websockets"):
     try:
