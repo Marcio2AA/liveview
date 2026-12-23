@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .buttons import TileButton, fit_tiles
 from .icons import icon
 from .util import ellipsis, format_count, format_duration
 from .widgets import AvatarWidget, ClickableFrame, CoverLabel, ElidedLabel, HorizontalScroll
@@ -116,17 +117,9 @@ class ThumbView(AsyncCover):
         painter.end()
 
 
-def chip_button(text: str, icon_name: str = "", *, object_name: str = "chipBtn", tip: str = "") -> QPushButton:
-    btn = QPushButton(f" {text}" if text else "")
-    btn.setObjectName(object_name)
-    if icon_name:
-        btn.setIcon(icon(icon_name, "#efeff1", 13))
-        btn.setIconSize(QSize(13, 13))
-    btn.setCursor(Qt.PointingHandCursor)
-    if tip:
-        btn.setToolTip(tip)
-    btn.setFixedHeight(26)
-    return btn
+def _set_later_state(btn: TileButton, later: bool) -> None:
+    btn.set_state(icon_name="check" if later else "watch_later", label="Salvo" if later else "Mais tarde", active=later,
+                  tip="Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
 
 
 def _platform_chip(item: dict) -> QLabel:
@@ -232,35 +225,32 @@ class LiveCard(ClickableFrame):
         self.action_bar = QWidget(self.thumb_wrap)
         self.action_bar.setObjectName("thumbActionBar")
         ab = QHBoxLayout(self.action_bar)
-        ab.setContentsMargins(0, 8, 8, 0)
-        ab.setSpacing(6)
-        self.play_btn = self._action_button(
-            "play", self._play_tip(item), "thumbPlayBtn", 38, 18, "#0e0e10")
+        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setSpacing(4)
+        self.play_btn = TileButton("play", "Assistir", self._play_tip(item), kind="primary", min_width=66)
         self.play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
         ab.addWidget(self.play_btn)
-        self.multi_btn = self._action_button(
-            "plus", "Adicionar em outra tela do multiview (até 4 telas)", "thumbActionBtn", 34, 18)
+        self.multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview (até 4 telas)",
+                                    kind="thumb", min_width=66)
         self.multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
         ab.addWidget(self.multi_btn)
-        self.later_btn: QPushButton | None = None
+        self.later_btn: TileButton | None = None
         if show_later:
-            self.later_btn = self._action_button(
-                "check" if item.get("later") else "watch_later",
-                "Remover de Assistir mais tarde" if item.get("later") else "Salvar em Assistir mais tarde",
-                "thumbActionBtn", 34, 18,
-            )
+            self.later_btn = TileButton("watch_later", "Mais tarde", kind="thumb", labels=("Salvo",), min_width=66)
             self.later_btn.setCheckable(True)
-            self.later_btn.setChecked(bool(item.get("later")))
+            self.set_later(bool(item.get("later")))
             self.later_btn.clicked.connect(lambda _c=False: self.laterToggled.emit(self.item))
             ab.addWidget(self.later_btn)
-        self.channel_btn: QPushButton | None = None
+        self.channel_btn: TileButton | None = None
         if show_channel_btn:
-            self.channel_btn = self._action_button(
-                "external", "Abrir a página do canal", "thumbActionBtn", 34, 18)
+            self.channel_btn = TileButton("person", "Canal", "Abrir a página do canal", kind="thumb")
             self.channel_btn.clicked.connect(lambda: self.channelRequested.emit(self.item))
             ab.addWidget(self.channel_btn)
-        # ações no canto superior direito: não cobrem o selo de duração (canto inferior direito)
-        tg.addWidget(self.action_bar, 0, 0, Qt.AlignTop | Qt.AlignRight)
+        self._tiles = [b for b in (self.play_btn, self.multi_btn, self.later_btn, self.channel_btn) if b is not None]
+        for btn in self._tiles:
+            btn.setFocusPolicy(Qt.NoFocus)
+        # no centro da miniatura: não cobre os selos de ao vivo (em cima) e duração (embaixo)
+        tg.addWidget(self.action_bar, 0, 0, Qt.AlignCenter)
         self.action_bar.setVisible(False)
         lay.addWidget(self.thumb_wrap)
 
@@ -288,7 +278,7 @@ class LiveCard(ClickableFrame):
         ch_line.addWidget(ch_name, 1)
         if item.get("verified"):
             check = QLabel()
-            check.setPixmap(icon("check", "#ff7a1a", 11).pixmap(11, 11))
+            check.setPixmap(icon("check", "#ff7a1a", 14).pixmap(14, 14))
             check.setObjectName("cardVerified")
             ch_line.addWidget(check, 0)
         col.addLayout(ch_line)
@@ -316,19 +306,6 @@ class LiveCard(ClickableFrame):
         if event.type() in (QEvent.Enter, QEvent.Leave, QEvent.HoverEnter, QEvent.HoverLeave):
             QTimer.singleShot(0, self._sync_hover)
         return super().eventFilter(obj, event)
-
-    @staticmethod
-    def _action_button(icon_name: str, tip: str, object_name: str, size: int, icon_size: int,
-                       icon_color: str = "#ffffff") -> QPushButton:
-        btn = QPushButton()
-        btn.setObjectName(object_name)
-        btn.setFixedSize(size, size)
-        btn.setIcon(icon(icon_name, icon_color, icon_size))
-        btn.setIconSize(QSize(icon_size, icon_size))
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setToolTip(tip)
-        btn.setFocusPolicy(Qt.NoFocus)
-        return btn
 
     @staticmethod
     def _play_tip(item: dict) -> str:
@@ -360,6 +337,7 @@ class LiveCard(ClickableFrame):
             self._thumb_h = th
             self.thumb.setFixedHeight(th)
             self.setFixedHeight(self.height_for(self.width()))
+        fit_tiles(self.action_bar.layout(), self._tiles, self.width() - 16)
 
     def set_later(self, later: bool) -> None:
         if self.later_btn is None:
@@ -368,8 +346,7 @@ class LiveCard(ClickableFrame):
         self.later_btn.blockSignals(True)
         self.later_btn.setChecked(later)
         self.later_btn.blockSignals(False)
-        self.later_btn.setIcon(icon("check" if later else "watch_later", "#ffffff", 16))
-        self.later_btn.setToolTip("Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
+        _set_later_state(self.later_btn, later)
 
 
 # ---------------------------------------------------------------------------
@@ -440,47 +417,44 @@ class VideoRow(ClickableFrame):
         col.addStretch(1)
         lay.addLayout(col, 1)
 
-        btns = QVBoxLayout()
-        btns.setSpacing(3)
-        row1 = QHBoxLayout()
-        row1.setSpacing(4)
-        play_btn = chip_button("Assistir", "play", tip="Assistir na tela selecionada")
+        btns = QHBoxLayout()
+        btns.setSpacing(2)
+        play_btn = TileButton("play", "Assistir", "Assistir na tela selecionada", kind="primary", min_width=66)
         play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
-        row1.addWidget(play_btn)
-        multi_btn = chip_button("", "plus", tip="Adicionar em outra tela do multiview")
-        multi_btn.setFixedWidth(28)
+        btns.addWidget(play_btn)
+        multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview", min_width=66)
         multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
-        row1.addWidget(multi_btn)
-        btns.addLayout(row1)
-        row2 = QHBoxLayout()
-        row2.setSpacing(4)
+        btns.addWidget(multi_btn)
+        self._tiles = [play_btn, multi_btn]
+        self.later_btn: TileButton | None = None
         if show_later:
-            later = bool(item.get("later"))
-            self.later_btn = chip_button("No Depois" if later else "Depois", "check" if later else "watch_later",
-                                         tip="Remover de Assistir mais tarde" if later else "Salvar em Assistir mais tarde")
+            self.later_btn = TileButton("watch_later", "Mais tarde", labels=("Salvo",), min_width=66)
+            _set_later_state(self.later_btn, bool(item.get("later")))
             self.later_btn.clicked.connect(lambda: self.laterToggled.emit(self.item))
-            row2.addWidget(self.later_btn)
-        else:
-            self.later_btn = None
-        if show_remove:
-            rm = chip_button("Remover", "close", object_name="dangerChipBtn", tip="Remover deste item")
-            rm.clicked.connect(lambda: self.removeRequested.emit(self.item))
-            row2.addWidget(rm)
+            btns.addWidget(self.later_btn)
+            self._tiles.append(self.later_btn)
         if show_channel_btn:
-            ch = chip_button("Canal", "", tip="Abrir a página do canal")
+            ch = TileButton("person", "Canal", "Abrir a página do canal")
             ch.clicked.connect(lambda: self.channelRequested.emit(self.item))
-            row2.addWidget(ch)
-        if row2.count():
-            btns.addLayout(row2)
-        btns.addStretch(1)
+            btns.addWidget(ch)
+            self._tiles.append(ch)
+        if show_remove:
+            rm = TileButton("close", "Remover", "Remover deste item", kind="danger")
+            rm.clicked.connect(lambda: self.removeRequested.emit(self.item))
+            btns.addWidget(rm)
+            self._tiles.append(rm)
         lay.addLayout(btns)
         self.clicked.connect(lambda: self.playRequested.emit(self.item))
 
     def set_later(self, later: bool) -> None:
         if self.later_btn is None:
             return
-        self.later_btn.setText(" No Depois" if later else " Depois")
-        self.later_btn.setIcon(icon("check" if later else "watch_later", "#efeff1", 13))
+        _set_later_state(self.later_btn, later)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # guarda espaço para o título: em listas estreitas ficam só os ícones
+        fit_tiles(self.layout(), self._tiles, self.width() - 160)
 
 
 # ---------------------------------------------------------------------------
@@ -543,11 +517,11 @@ class ChannelRow(ClickableFrame):
         lay.addLayout(col, 1)
 
         if show_play and item.get("live"):
-            play_btn = chip_button("Assistir", "play", tip="Assistir ao vivo na tela selecionada")
+            play_btn = TileButton("play", "Assistir", "Assistir ao vivo na tela selecionada", kind="primary", min_width=66)
             play_btn.clicked.connect(lambda: self.playRequested.emit(self.item))
             lay.addWidget(play_btn)
         if show_multi and item.get("live"):
-            multi_btn = chip_button("Multiview", "plus", tip="Adicionar em outra tela do multiview")
+            multi_btn = TileButton("multiview", "Multiview", "Adicionar em outra tela do multiview", min_width=66)
             multi_btn.clicked.connect(lambda: self.multiRequested.emit(self.item))
             lay.addWidget(multi_btn)
         open_lbl = QLabel("Abrir canal →")
@@ -979,7 +953,7 @@ class ShortsShelf(QWidget):
         self.left_btn = QPushButton()
         self.left_btn.setObjectName("iconBtn")
         self.left_btn.setFixedSize(28, 28)
-        self.left_btn.setIconSize(QSize(18, 18))
+        self.left_btn.setIconSize(QSize(20, 20))
         self.left_btn.setCursor(Qt.PointingHandCursor)
         self.left_btn.setToolTip("Rolar os Shorts para a esquerda")
         self.left_btn.clicked.connect(lambda: self._scroll(-360))
@@ -987,7 +961,7 @@ class ShortsShelf(QWidget):
         self.right_btn = QPushButton()
         self.right_btn.setObjectName("iconBtn")
         self.right_btn.setFixedSize(28, 28)
-        self.right_btn.setIconSize(QSize(18, 18))
+        self.right_btn.setIconSize(QSize(20, 20))
         self.right_btn.setCursor(Qt.PointingHandCursor)
         self.right_btn.setToolTip("Rolar os Shorts para a direita")
         self.right_btn.clicked.connect(lambda: self._scroll(360))
@@ -1065,8 +1039,8 @@ class ShortsShelf(QWidget):
         self.right_btn.setVisible(overflow)
         self.left_btn.setEnabled(overflow and left)
         self.right_btn.setEnabled(overflow and right)
-        self.left_btn.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 18))
-        self.right_btn.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 18))
+        self.left_btn.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 20))
+        self.right_btn.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 20))
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

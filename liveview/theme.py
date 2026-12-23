@@ -17,7 +17,7 @@ MUTED_DIM = "#7a7a85"
 ACCENT = "#ff7a1a"
 ACCENT_HOVER = "#ff963f"
 ACCENT_DIM = "#c85a00"
-ACCENT_TEXT = "#ffffff"
+ACCENT_TEXT = "#1c0d02"  # 7,3:1 sobre o laranja (branco dava só 2,6:1)
 RED = "#ff8080"
 LIVE = "#eb0400"
 ORANGE = "#ff7a1a"
@@ -121,7 +121,7 @@ QPushButton:disabled {{
 QPushButton#accentBtn {{
     background: {ACCENT};
     border: none;
-    color: #ffffff;
+    color: {ACCENT_TEXT};
     font-weight: 700;
     padding: 8px 16px;
 }}
@@ -216,7 +216,7 @@ QPushButton#unreadBtn {{
     background: {ACCENT};
     border: none;
     border-radius: 14px;
-    color: white;
+    color: {ACCENT_TEXT};
     font-weight: 700;
     padding: 6px 14px;
 }}
@@ -432,37 +432,55 @@ QPushButton#followedChannelBtn[platform="youtube"]:hover {{
     border-color: {YOUTUBE};
     color: #ffffff;
 }}
-QPushButton#thumbActionBtn {{
-    background: #0b0b0d;
-    border: 2px solid #ffffff;
-    border-radius: 17px;
+QToolButton#tileBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 0px 3px 0px;
+    color: {TEXT};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QToolButton#tileBtn[compact="true"] {{
     padding: 0px;
 }}
-QPushButton#thumbActionBtn:hover {{
-    background: #ff7a1a;
-    border-color: #ffffff;
+QToolButton#tileBtn:hover {{
+    background: {SURFACE3};
 }}
-QPushButton#thumbActionBtn:pressed {{
+QToolButton#tileBtn:pressed {{
+    background: #303038;
+}}
+QToolButton#tileBtn:focus {{
+    border-color: {ACCENT};
+}}
+QToolButton#tileBtn[active="true"] {{
+    color: #ffb066;
+}}
+QToolButton#tileBtn[kind="danger"] {{
+    color: {RED};
+}}
+QToolButton#tileBtn[kind="primary"] {{
+    background: {ACCENT};
+    color: {ACCENT_TEXT};
+}}
+QToolButton#tileBtn[kind="primary"]:hover {{
+    background: {ACCENT_HOVER};
+}}
+QToolButton#tileBtn[kind="primary"]:pressed {{
     background: #e8650a;
+}}
+QToolButton#tileBtn[kind="primary"]:focus {{
     border-color: #ffffff;
 }}
-QPushButton#thumbActionBtn:checked {{
-    background: #3a2614;
-    border-color: #ffb066;
+QToolButton#tileBtn[kind="thumb"] {{
+    background: #0e0e10;
 }}
-QPushButton#thumbPlayBtn {{
-    background: #ff7a1a;
-    border: 2px solid #ffffff;
-    border-radius: 19px;
-    padding: 0px;
+QToolButton#tileBtn[kind="thumb"]:hover {{
+    background: #303038;
 }}
-QPushButton#thumbPlayBtn:hover {{
-    background: #ff963f;
-    border-color: #ffffff;
-}}
-QPushButton#thumbPlayBtn:pressed {{
-    background: #e8650a;
-    border-color: #ffffff;
+QToolButton#tileBtn:disabled {{
+    background: transparent;
+    color: {MUTED_DIM};
 }}
 #followedRow {{
     background: transparent;
@@ -752,7 +770,7 @@ QPushButton#topicChipBtn:checked {{
 QPushButton#chipBtn {{
     background: #26262c;
     border: 1px solid #2f2f35;
-    border-radius: 14px;
+    border-radius: 7px;
     color: #efeff1;
     font-size: 11px;
     font-weight: 700;
@@ -770,7 +788,7 @@ QPushButton#chipBtn:checked {{
 QPushButton#dangerChipBtn {{
     background: #2a1518;
     border: 1px solid #5b2a30;
-    border-radius: 14px;
+    border-radius: 7px;
     color: #ff9b9b;
     font-size: 11px;
     font-weight: 700;

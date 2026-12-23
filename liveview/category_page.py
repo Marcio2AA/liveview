@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .cards import CardGrid, CategoryGrid, page_header
+from .buttons import refresh_button
 from .icons import icon
 from .workers import run_async
 
@@ -75,8 +76,8 @@ def matches_text(item: dict, query: str) -> bool:
 
 def _button(text: str, icon_name: str, slot: Callable) -> QPushButton:
     btn = QPushButton(text)
-    btn.setIcon(icon(icon_name, "#efeff1", 15))
-    btn.setIconSize(QSize(15, 15))
+    btn.setIcon(icon(icon_name, "#efeff1", 16))
+    btn.setIconSize(QSize(16, 16))
     btn.setCursor(Qt.PointingHandCursor)
     btn.clicked.connect(lambda _checked=False: slot())
     return btn
@@ -149,7 +150,8 @@ class CategoriesPage(QWidget):
         self.cat_search, self._cat_search_timer = _search_edit(
             "Procurar categoria…", self._on_category_search, 350)
         self.cat_search.setFixedWidth(240)
-        self.cat_refresh = _button("Atualizar", "refresh", self.reload_categories)
+        self.cat_refresh = refresh_button("Atualizar a página")
+        self.cat_refresh.clicked.connect(lambda _checked=False: self.reload_categories())
         head, _ = page_header("Categorias", f"Categorias mais vistas na {self.source.platform_name} agora",
                               right_widgets=[self.cat_search, self.cat_refresh])
         lay.addWidget(head)
@@ -179,7 +181,8 @@ class CategoriesPage(QWidget):
         self.title = QLabel("Categoria")
         self.title.setStyleSheet("font-size: 18px; font-weight: 800; color: #efeff1;")
         top.addWidget(self.title, 1)
-        self.live_refresh = _button("Atualizar", "refresh", self.reload_lives)
+        self.live_refresh = refresh_button("Atualizar a página")
+        self.live_refresh.clicked.connect(lambda _checked=False: self.reload_lives())
         top.addWidget(self.live_refresh)
         lay.addLayout(top)
 

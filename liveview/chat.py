@@ -49,6 +49,7 @@ from .chat_utils import (
 from .emote_providers import ExternalEmote, ExternalEmoteSet
 from .emotes import EmotesPanel
 from .icons import icon
+from .theme import ACCENT_TEXT
 from .poll_widget import PollCard
 from .polls import poll_key
 from .util import ellipsis
@@ -424,7 +425,7 @@ class ChatPanel(QFrame):
         pb.setContentsMargins(10, 6, 10, 6)
         pb.setSpacing(7)
         pin_icon = QLabel()
-        pin_icon.setPixmap(icon("pin", "#9bdc6a", 15).pixmap(15, 15))
+        pin_icon.setPixmap(icon("pin", "#9bdc6a", 16).pixmap(16, 16))
         pin_icon.setAlignment(Qt.AlignTop)
         pb.addWidget(pin_icon)
         self.pinned_label = QLabel("")
@@ -522,7 +523,7 @@ class ChatPanel(QFrame):
 
         self.send_btn = QPushButton("Enviar")
         self.send_btn.setObjectName("accentBtn")
-        self.send_btn.setIcon(icon("send", "#ffffff", 16))
+        self.send_btn.setIcon(icon("send", ACCENT_TEXT, 16))
         self.send_btn.setIconSize(QSize(16, 16))
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.clicked.connect(self._on_submit)

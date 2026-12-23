@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from liveview.buttons import tile_text_width
 from liveview.subscribe import SubscribeButton
 
 
@@ -64,7 +65,8 @@ class SubscribeButtonTests(unittest.TestCase):
         btn.set_state(True)
         btn._set_hover(True)
         self.assertEqual(btn.minimumWidth(), w0)
-        self.assertGreaterEqual(btn.minimumWidth(), 150)
+        # o maior nome cabe inteiro, então o layout não pula
+        self.assertGreaterEqual(btn.minimumWidth(), tile_text_width(["Cancelar inscrição"]))
 
 
 if __name__ == "__main__":

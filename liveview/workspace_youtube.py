@@ -25,8 +25,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, chip_button, page_header
+from .cards import CardGrid, ChannelRow, ShortsShelf, VideoRow, page_header
+from .buttons import TileButton, refresh_button
 from .icons import icon
+from .theme import ACCENT_TEXT
 from .platforms.youtube import YouTubeAdapter
 from .rating import RatingControl
 from .subscribe import SubscribeButton
@@ -127,7 +129,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         return [
             ("home", "Início", "home"),
             ("subscriptions", "Inscrições", "subscriptions"),
-            ("history", "Histórico", "clock_filled"),
+            ("history", "Histórico", "history"),
             ("later", "Assistir mais tarde", "watch_later"),
         ]
 
@@ -150,10 +152,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(24, 14, 24, 10)
         lay.setSpacing(10)
-        refresh = QPushButton("Atualizar")
-        refresh.setIcon(icon("refresh", "#efeff1", 15))
-        refresh.setIconSize(QSize(15, 15))
-        refresh.setCursor(Qt.PointingHandCursor)
+        refresh = refresh_button("Atualizar a página")
         head, _ = page_header(title, subtitle, right_widgets=[refresh])
         lay.addWidget(head)
         status = QLabel("")
@@ -192,7 +191,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.home_chips_left = QPushButton()
         self.home_chips_left.setObjectName("iconBtn")
         self.home_chips_left.setFixedSize(26, 30)
-        self.home_chips_left.setIconSize(QSize(18, 18))
+        self.home_chips_left.setIconSize(QSize(18, 20))
         self.home_chips_left.setCursor(Qt.PointingHandCursor)
         self.home_chips_left.setToolTip("Rolar os assuntos para a esquerda")
         self.home_chips_left.clicked.connect(lambda: self._scroll_chips(-280))
@@ -203,7 +202,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.home_chips_right = QPushButton()
         self.home_chips_right.setObjectName("iconBtn")
         self.home_chips_right.setFixedSize(26, 30)
-        self.home_chips_right.setIconSize(QSize(18, 18))
+        self.home_chips_right.setIconSize(QSize(18, 20))
         self.home_chips_right.setCursor(Qt.PointingHandCursor)
         self.home_chips_right.setToolTip("Rolar os assuntos para a direita")
         self.home_chips_right.clicked.connect(lambda: self._scroll_chips(280))
@@ -234,8 +233,8 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.home_chips_right.setVisible(overflow)
         self.home_chips_left.setEnabled(overflow and left)
         self.home_chips_right.setEnabled(overflow and right)
-        self.home_chips_left.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 18))
-        self.home_chips_right.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 18))
+        self.home_chips_left.setIcon(icon("chevron_left", "#efeff1" if (overflow and left) else "#5a5a65", 20))
+        self.home_chips_right.setIcon(icon("chevron_right", "#efeff1" if (overflow and right) else "#5a5a65", 20))
 
     def _render_home_chips(self, chips: list[dict]) -> None:
         """Desenha os chips de assuntos do Início (ex.: Tudo, Ao vivo, Música, Jogos…)."""
@@ -594,10 +593,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(20, 12, 20, 8)
         lay.setSpacing(8)
-        self.later_refresh = QPushButton("Atualizar")
-        self.later_refresh.setIcon(icon("refresh", "#efeff1", 15))
-        self.later_refresh.setIconSize(QSize(15, 15))
-        self.later_refresh.setCursor(Qt.PointingHandCursor)
+        self.later_refresh = refresh_button("Atualizar a página")
         self.later_refresh.clicked.connect(lambda: self._load_later(force=True))
         head, _ = page_header("Assistir mais tarde", "Vídeos que você salvou para ver depois", right_widgets=[self.later_refresh])
         lay.addWidget(head)
@@ -775,7 +771,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         row.addWidget(self.search_live_btn)
         self.search_btn = QPushButton("Buscar")
         self.search_btn.setObjectName("accentBtn")
-        self.search_btn.setIcon(icon("search", "#ffffff", 16))
+        self.search_btn.setIcon(icon("search", ACCENT_TEXT, 16))
         self.search_btn.setIconSize(QSize(16, 16))
         self.search_btn.setMinimumHeight(38)
         self.search_btn.setCursor(Qt.PointingHandCursor)
@@ -876,8 +872,8 @@ class YouTubeWorkspace(PlatformWorkspace):
         hdr.setSpacing(10)
         self.ch_back_btn = QPushButton()
         self.ch_back_btn.setObjectName("iconBtn")
-        self.ch_back_btn.setIcon(icon("back", "#adadb8", 19))
-        self.ch_back_btn.setIconSize(QSize(19, 19))
+        self.ch_back_btn.setIcon(icon("back", "#adadb8", 20))
+        self.ch_back_btn.setIconSize(QSize(20, 20))
         self.ch_back_btn.setFixedSize(32, 32)
         self.ch_back_btn.setToolTip("Voltar")
         self.ch_back_btn.setCursor(Qt.PointingHandCursor)
@@ -894,7 +890,7 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.ch_sub.setObjectName("mutedSmall")
         info.addWidget(self.ch_sub)
         hdr.addLayout(info, 1)
-        self.ch_refresh_btn = chip_button("Atualizar", "refresh", tip="Atualizar dados do canal")
+        self.ch_refresh_btn = refresh_button("Atualizar dados do canal")
         self.ch_refresh_btn.clicked.connect(lambda: self.open_channel(self._channel_key, reload=True))
         hdr.addWidget(self.ch_refresh_btn, 0, Qt.AlignVCenter)
         lay.addLayout(hdr)
@@ -1096,10 +1092,10 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.vid_sub_btn = SubscribeButton()
         self.vid_sub_btn.clicked.connect(self._on_subscribe_clicked)
         chan_row.addWidget(self.vid_sub_btn)
-        self.vid_channel_btn = chip_button("Canal", "", tip="Abrir a página deste canal")
+        self.vid_channel_btn = TileButton("person", "Canal", "Abrir a página deste canal", min_width=76)
         self.vid_channel_btn.clicked.connect(self._open_video_channel)
         chan_row.addWidget(self.vid_channel_btn)
-        self.vid_multi_btn = chip_button("Multiview", "plus", tip="Adicionar este vídeo em outra tela do multiview")
+        self.vid_multi_btn = TileButton("multiview", "Multiview", "Adicionar este vídeo em outra tela do multiview", min_width=76)
         self.vid_multi_btn.clicked.connect(self._multi_current_video)
         chan_row.addWidget(self.vid_multi_btn)
         self.vid_layout.addLayout(chan_row)
@@ -1112,9 +1108,8 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.like_btn = self.rating.like_btn
         self.dislike_btn = self.rating.dislike_btn
         actions.addWidget(self.rating)
-        self.later_btn = chip_button("Assistir mais tarde", "watch_later", tip="Salvar/remover de Assistir mais tarde")
+        self.later_btn = TileButton("watch_later", "Mais tarde", labels=("Salvo",), min_width=76)
         self.later_btn.setCheckable(True)
-        self.later_btn.setFixedHeight(34)
         self.later_btn.clicked.connect(self._on_later_btn_clicked)
         actions.addWidget(self.later_btn)
         actions.addStretch(1)
@@ -1328,8 +1323,10 @@ class YouTubeWorkspace(PlatformWorkspace):
         self.later_btn.blockSignals(True)
         self.later_btn.setChecked(saved)
         self.later_btn.blockSignals(False)
-        self.later_btn.setText(" Salvo em Assistir mais tarde" if saved else " Assistir mais tarde")
-        self.later_btn.setIcon(icon("check" if saved else "watch_later", "#efeff1", 13))
+        self.later_btn.set_state(
+            icon_name="check" if saved else "watch_later", label="Salvo" if saved else "Mais tarde", active=saved,
+            tip="Remover de Assistir mais tarde" if saved else "Salvar em Assistir mais tarde",
+        )
 
     def _on_later_btn_clicked(self) -> None:
         if not self._logged():

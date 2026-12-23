@@ -393,8 +393,8 @@ class PlayerPage(QWidget):
 
         self.back_btn = QPushButton()
         self.back_btn.setObjectName("iconBtn")
-        self.back_btn.setIcon(icon("back", "#efeff1", 19))
-        self.back_btn.setIconSize(QSize(19, 19))
+        self.back_btn.setIcon(icon("back", "#efeff1", 20))
+        self.back_btn.setIconSize(QSize(20, 20))
         self.back_btn.setFixedSize(34, 34)
         self.back_btn.setToolTip("Voltar à navegação (o vídeo continua)")
         self.back_btn.setCursor(Qt.PointingHandCursor)

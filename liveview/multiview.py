@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QSizePolicy,
     QSlider,
     QStackedWidget,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import config
+from .buttons import TileButton, fit_tiles
 from .icons import icon
 from .platforms.base import PlaybackPlan, StreamRequest
 from .video import VideoFrame, create_mpv_controller
@@ -476,6 +476,7 @@ class MultiViewWidget(QWidget):
         self._dragging = False
         self._empty = True
         self._chat_visible = True
+        self._dividers: list[QFrame] = []
 
         # Auto-hide da barra de controles inferior (opcional, lembrado nas configs).
         self._autohide_enabled = bool(config.load_settings().get("controls_autohide", False))
@@ -513,21 +514,21 @@ class MultiViewWidget(QWidget):
         self.bar = QFrame()
         self.bar.setObjectName("playerBar")
         self.bar.setAttribute(Qt.WA_StyledBackground, True)
-        self.bar.setFixedHeight(46)
+        self.bar.setFixedHeight(62)
         cb = QHBoxLayout(self.bar)
         cb.setContentsMargins(10, 5, 10, 5)
         cb.setSpacing(5)
 
-        self.play_btn = self._icon_button("play", "Reproduzir/Pausar a tela selecionada (espaço)")
+        self.play_btn = TileButton("play", "Pausar", "Reproduzir/Pausar a tela selecionada (espaço)", labels=("Reproduzir",))
         self.play_btn.clicked.connect(self._toggle_play)
         cb.addWidget(self.play_btn)
 
-        self.replay_btn = self._icon_button("replay", "Rever do início (R)")
+        self.replay_btn = TileButton("replay", "Rever", "Rever do início (R)")
         self.replay_btn.clicked.connect(self._replay_selected)
         self.replay_btn.setVisible(False)
         cb.addWidget(self.replay_btn)
 
-        self.mute_btn = self._icon_button("volume", "Silenciar a tela selecionada (M)")
+        self.mute_btn = TileButton("volume", "Som", "Silenciar a tela selecionada (M)", labels=("Mudo",))
         self.mute_btn.clicked.connect(self._toggle_mute)
         cb.addWidget(self.mute_btn)
 
@@ -565,7 +566,7 @@ class MultiViewWidget(QWidget):
         self.info_label.setMinimumWidth(30)
         cb.addWidget(self.info_label, 1)
 
-        self.layout_btn = self._icon_button("grid", "Alternar grade / destaque (3 ou 4 telas)")
+        self.layout_btn = TileButton("grid", "Grade", "Alternar grade / destaque (3 ou 4 telas)", labels=("Destaque",))
         self.layout_btn.clicked.connect(self._toggle_layout_mode)
         self.layout_btn.setVisible(False)
         cb.addWidget(self.layout_btn)
@@ -592,32 +593,37 @@ class MultiViewWidget(QWidget):
         self.audio_combo.setVisible(False)
         cb.addWidget(self.audio_combo)
 
-        self.close_btn = self._icon_button("close", "Fechar a tela selecionada")
-        self.close_btn.clicked.connect(self._close_selected)
-        cb.addWidget(self.close_btn)
-
-        self.chat_btn = self._icon_button("tv", "Mostrar/ocultar o chat (C)")
-        self.chat_btn.setIcon(icon("send", "#efeff1", 18))
-        self.chat_btn.setToolTip("Mostrar/ocultar o chat (C)")
+        cb.addWidget(self._bar_divider())
+        # painéis que abrem e fecham ao redor do vídeo
+        self.chat_btn = TileButton("chat", "Chat", "Mostrar/ocultar o chat (C)")
         self.chat_btn.clicked.connect(self.chatToggleRequested.emit)
         cb.addWidget(self.chat_btn)
 
-        self.stats_btn = self._icon_button("stats", "Estatísticas nerds da tela selecionada (N)")
-        self.stats_btn.clicked.connect(self.statsRequested.emit)
-        cb.addWidget(self.stats_btn)
-
-        self.sidebar_btn = self._icon_button("sidebar", "Mostrar/ocultar a barra de canais (Ctrl+B)")
+        self.sidebar_btn = TileButton("sidebar", "Canais", "Mostrar/ocultar a barra de canais (Ctrl+B)")
         self.sidebar_btn.clicked.connect(self.sidebarToggleRequested.emit)
         cb.addWidget(self.sidebar_btn)
 
-        self.autohide_btn = self._icon_button("eye", "Auto-ocultar esta barra")
+        self.stats_btn = TileButton("stats", "Dados", "Estatísticas nerds da tela selecionada (N)")
+        self.stats_btn.clicked.connect(self.statsRequested.emit)
+        cb.addWidget(self.stats_btn)
+
+        cb.addWidget(self._bar_divider())
+        # a própria tela
+        self.autohide_btn = TileButton("autohide", "Ocultar", "Auto-ocultar esta barra")
         self.autohide_btn.setCheckable(True)
         self.autohide_btn.clicked.connect(self._toggle_autohide)
         cb.addWidget(self.autohide_btn)
 
-        self.fullscreen_btn = self._icon_button("fullscreen", "Tela cheia (F / Esc para sair)")
+        self.fullscreen_btn = TileButton("fullscreen", "Tela cheia", "Tela cheia (F / Esc para sair)", labels=("Sair",))
         self.fullscreen_btn.clicked.connect(self.fullscreenRequested.emit)
         cb.addWidget(self.fullscreen_btn)
+
+        self.close_btn = TileButton("close", "Fechar", "Fechar a tela selecionada")
+        self.close_btn.clicked.connect(self._close_selected)
+        cb.addWidget(self.close_btn)
+        self._tiles = [self.play_btn, self.replay_btn, self.mute_btn, self.layout_btn, self.chat_btn, self.sidebar_btn,
+                       self.stats_btn, self.autohide_btn, self.fullscreen_btn, self.close_btn]
+        self.set_chat_visible(self._chat_visible)
 
         root.addWidget(self.bar)
 
@@ -626,16 +632,26 @@ class MultiViewWidget(QWidget):
         self._sync_controls()
 
     # -- helpers de UI -------------------------------------------------------
-    @staticmethod
-    def _icon_button(name: str, tip: str) -> QPushButton:
-        btn = QPushButton()
-        btn.setObjectName("iconBtn")
-        btn.setIcon(icon(name, "#efeff1", 20))
-        btn.setIconSize(QSize(20, 20))
-        btn.setFixedSize(34, 34)
-        btn.setToolTip(tip)
-        btn.setCursor(Qt.PointingHandCursor)
-        return btn
+    def _bar_divider(self) -> QFrame:
+        line = QFrame()
+        self._dividers.append(line)
+        line.setFixedSize(1, 22)
+        line.setStyleSheet("background: #3f3f46; border: none;")
+        return line
+
+    def _fit_bar(self) -> None:
+        """Mostra os nomes dos botões quando cabem; em janelas estreitas ficam só os ícones."""
+        for line in self._dividers:  # entram na conta sempre, para o resultado não oscilar
+            line.setVisible(True)
+        compact, smallest = fit_tiles(self.bar.layout(), self._tiles, self.width())
+        for line in self._dividers:
+            line.setVisible(not compact)
+        self.bar.setMinimumWidth(smallest)
+        self.bar.setFixedHeight(46 if compact else 62)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_bar()
 
     # -- estado --------------------------------------------------------------
     def stream_count(self) -> int:
@@ -926,17 +942,18 @@ class MultiViewWidget(QWidget):
         self.layout_btn.setVisible(n >= 3)
         if n >= 3:
             focus = self.video_area.mode == "focus"
-            self.layout_btn.setIcon(icon("expand" if focus else "grid", "#efeff1", 19))
-            self.layout_btn.setToolTip("Layout em grade" if focus else "Layout destaque (tela selecionada grande)")
+            self.layout_btn.set_state(
+                icon_name="grid" if focus else "focus_layout", label="Grade" if focus else "Destaque",
+                tip="Layout em grade" if focus else "Layout destaque (tela selecionada grande)")
 
     def set_chat_visible(self, visible: bool) -> None:
         self._chat_visible = bool(visible)
-        self.chat_btn.setIcon(icon("send", "#efeff1" if self._chat_visible else "#7a7a85", 18))
+        self.chat_btn.set_state(active=self._chat_visible)
 
     def set_sidebar_visible(self, visible: bool) -> None:
-        self.sidebar_btn.setIcon(icon("sidebar", "#efeff1" if visible else "#7a7a85", 20))
-        self.sidebar_btn.setToolTip(
-            "Ocultar a barra de canais (Ctrl+B)" if visible else "Mostrar a barra de canais (Ctrl+B)"
+        self.sidebar_btn.set_state(
+            active=bool(visible),
+            tip=("Ocultar a barra de canais (Ctrl+B)" if visible else "Mostrar a barra de canais (Ctrl+B)"),
         )
 
     def sync_native_video(self) -> None:
@@ -1074,6 +1091,7 @@ class MultiViewWidget(QWidget):
         self._sync_quality_combo(s)
         self._sync_audio_combo(s)
         self._apply_audio_routing()
+        self._fit_bar()
 
     def _sync_controls_labels(self) -> None:
         s = self.selected_slot()
@@ -1115,18 +1133,19 @@ class MultiViewWidget(QWidget):
         # externo de "rever do início" é o único com o ícone de replay.
         paused = bool(s.plan is not None and (s.player.paused or s.status == "paused"))
         if ended:
-            self.play_btn.setIcon(icon("play", "#efeff1", 20))
-            self.play_btn.setToolTip("Reproduzir do início (espaço)")
+            self.play_btn.set_state(icon_name="play", label="Reproduzir", tip="Reproduzir do início (espaço)")
             self.play_btn.setEnabled(True)
             return
-        self.play_btn.setIcon(icon("play" if paused else "pause", "#efeff1", 20))
-        self.play_btn.setToolTip("Reproduzir a tela selecionada (espaço)" if paused else "Pausar a tela selecionada (espaço)")
+        self.play_btn.set_state(
+            icon_name="play" if paused else "pause", label="Reproduzir" if paused else "Pausar",
+            tip="Reproduzir a tela selecionada (espaço)" if paused else "Pausar a tela selecionada (espaço)")
         self.play_btn.setEnabled(bool(s.occupied and s.plan is not None and s.status != "error"))
 
     def _sync_mute_button(self) -> None:
         muted = bool(self._muted)
-        self.mute_btn.setIcon(icon("mute" if muted else "volume", "#ff8080" if muted else "#efeff1", 20))
-        self.mute_btn.setToolTip("Reativar som da tela selecionada (M)" if muted else "Silenciar a tela selecionada (M)")
+        self.mute_btn.set_state(
+            icon_name="mute" if muted else "volume", label="Mudo" if muted else "Som", color="#ff8080" if muted else "",
+            tip="Reativar som da tela selecionada (M)" if muted else "Silenciar a tela selecionada (M)")
 
     def _sync_quality_combo(self, s: StreamSlot) -> None:
         plan = s.plan
@@ -1332,8 +1351,9 @@ class MultiViewWidget(QWidget):
         self._sync_mute_button()
 
     def set_fullscreen_state(self, on: bool) -> None:
-        self.fullscreen_btn.setIcon(icon("fullscreen_exit" if on else "fullscreen", "#efeff1", 20))
-        self.fullscreen_btn.setToolTip("Sair da tela cheia (Esc / F)" if on else "Tela cheia (F / Esc para sair)")
+        self.fullscreen_btn.set_state(
+            icon_name="fullscreen_exit" if on else "fullscreen", label="Sair" if on else "Tela cheia",
+            tip="Sair da tela cheia (Esc / F)" if on else "Tela cheia (F / Esc para sair)")
 
     # -- auto-hide da barra de controles ----------------------------------------
     def _toggle_autohide(self) -> None:
@@ -1356,10 +1376,10 @@ class MultiViewWidget(QWidget):
     def _apply_autohide(self) -> None:
         on = self._autohide_enabled
         self.autohide_btn.setChecked(on)
-        self.autohide_btn.setIcon(icon("eye", "#ff7a1a" if on else "#efeff1", 20))
-        self.autohide_btn.setToolTip(
-            "Auto-ocultar a barra: ativado (mova o mouse para mostrar)"
-            if on else "Auto-ocultar esta barra"
+        self.autohide_btn.set_state(
+            active=on,
+            tip="Auto-ocultar a barra: ativado (mova o mouse para mostrar)"
+            if on else "Auto-ocultar esta barra",
         )
         self._autohide_idle_ms = 0
         self._last_cursor = None

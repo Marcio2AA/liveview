@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from .browsers import access_hints, monitored_summary
 from .icons import icon
 from .platforms.base import LoginCandidate, LoginSpec
-from .theme import build_qss
+from .theme import ACCENT_TEXT, build_qss
 from .widgets import AvatarWidget, ClickableFrame, ElidedLabel
 from .workers import run_async
 
@@ -250,8 +250,8 @@ class LoginDialog(QDialog):
         btn_row.setSpacing(8)
         self.open_btn = QPushButton(f"Abrir {site} no navegador")
         self.open_btn.setObjectName("accentBtn")
-        self.open_btn.setIcon(icon("external", "#ffffff", 17))
-        self.open_btn.setIconSize(QSize(17, 17))
+        self.open_btn.setIcon(icon("external", ACCENT_TEXT, 16))
+        self.open_btn.setIconSize(QSize(16, 16))
         self.open_btn.setMinimumHeight(38)
         self.open_btn.setCursor(Qt.PointingHandCursor)
         self.open_btn.clicked.connect(self._open_browser)

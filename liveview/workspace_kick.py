@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from .api import KickAPIError
-from .cards import AsyncCover, CardGrid, ChannelRow, VideoRow, chip_button, page_header
+from .cards import AsyncCover, CardGrid, ChannelRow, VideoRow, page_header
 from .category_page import CategoriesPage, CategorySource
+from .buttons import TileButton, refresh_button, set_follow_state
 from .icons import icon
+from .theme import ACCENT_TEXT
 from .platforms.kick import ACCENT, KickAdapter
 from .util import ellipsis, format_clock, format_count, format_datetime_pt, format_duration_ms
 from .widgets import AvatarWidget, ElidedLabel, make_scroll
@@ -105,8 +107,8 @@ def _cta_panel(text: str, button_text: str, icon_name: str = "login") -> tuple[Q
     row.addStretch(1)
     btn = QPushButton(button_text)
     btn.setObjectName("accentBtn")
-    btn.setIcon(icon(icon_name, "#ffffff", 17))
-    btn.setIconSize(QSize(17, 17))
+    btn.setIcon(icon(icon_name, ACCENT_TEXT, 16))
+    btn.setIconSize(QSize(16, 16))
     btn.setCursor(Qt.PointingHandCursor)
     row.addWidget(btn)
     row.addStretch(1)
@@ -145,7 +147,7 @@ class KickWorkspace(PlatformWorkspace):
     def nav_items(self) -> list[tuple[str, str, str]]:
         return [
             ("explore", "Em alta", "trending"),
-            ("categories", "Categorias", "grid"),
+            ("categories", "Categorias", "tag"),
             ("following", "Seguindo", "heart"),
         ]
 
@@ -169,10 +171,7 @@ class KickWorkspace(PlatformWorkspace):
         self.explore_lang.setFixedWidth(130)
         self.explore_lang.setToolTip("Idioma das lives em destaque")
         self.explore_lang.currentIndexChanged.connect(lambda _i: self._load_explore())
-        self.explore_refresh = QPushButton("Atualizar")
-        self.explore_refresh.setIcon(icon("refresh", "#efeff1", 15))
-        self.explore_refresh.setIconSize(QSize(15, 15))
-        self.explore_refresh.setCursor(Qt.PointingHandCursor)
+        self.explore_refresh = refresh_button("Atualizar a página")
         self.explore_refresh.clicked.connect(self._load_explore)
         head, _ = page_header("Explorar", "Lives em destaque na Kick agora", right_widgets=[self.explore_lang, self.explore_refresh])
         lay.addWidget(head)
@@ -251,10 +250,7 @@ class KickWorkspace(PlatformWorkspace):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(20, 12, 20, 8)
         lay.setSpacing(8)
-        self.following_refresh = QPushButton("Atualizar")
-        self.following_refresh.setIcon(icon("refresh", "#efeff1", 15))
-        self.following_refresh.setIconSize(QSize(15, 15))
-        self.following_refresh.setCursor(Qt.PointingHandCursor)
+        self.following_refresh = refresh_button("Atualizar a página")
         self.following_refresh.clicked.connect(lambda: self._load_following(force=True))
         head, _ = page_header("Seguindo", "Canais que você segue na Kick (ao vivo primeiro)", right_widgets=[self.following_refresh])
         lay.addWidget(head)
@@ -368,7 +364,7 @@ class KickWorkspace(PlatformWorkspace):
         row.addWidget(self.search_edit, 1)
         self.search_btn = QPushButton("Buscar")
         self.search_btn.setObjectName("accentBtn")
-        self.search_btn.setIcon(icon("search", "#ffffff", 16))
+        self.search_btn.setIcon(icon("search", ACCENT_TEXT, 16))
         self.search_btn.setIconSize(QSize(16, 16))
         self.search_btn.setMinimumHeight(38)
         self.search_btn.setCursor(Qt.PointingHandCursor)
@@ -460,8 +456,8 @@ class KickWorkspace(PlatformWorkspace):
         hdr.setSpacing(10)
         self.ch_back_btn = QPushButton()
         self.ch_back_btn.setObjectName("iconBtn")
-        self.ch_back_btn.setIcon(icon("back", "#adadb8", 19))
-        self.ch_back_btn.setIconSize(QSize(19, 19))
+        self.ch_back_btn.setIcon(icon("back", "#adadb8", 20))
+        self.ch_back_btn.setIconSize(QSize(20, 20))
         self.ch_back_btn.setFixedSize(32, 32)
         self.ch_back_btn.setToolTip("Voltar")
         self.ch_back_btn.setCursor(Qt.PointingHandCursor)
@@ -500,29 +496,22 @@ class KickWorkspace(PlatformWorkspace):
         info.addWidget(self.ch_sub)
         hdr.addLayout(info, 1)
 
-        self.ch_watch_btn = QPushButton("Assistir")
-        self.ch_watch_btn.setObjectName("accentBtn")
-        self.ch_watch_btn.setIcon(icon("play", "#ffffff", 15))
-        self.ch_watch_btn.setIconSize(QSize(15, 15))
-        self.ch_watch_btn.setCursor(Qt.PointingHandCursor)
-        self.ch_watch_btn.setToolTip("Assistir à live na tela selecionada do player")
+        self.ch_watch_btn = TileButton("play", "Assistir", "Assistir à live na tela selecionada do player", kind="primary", min_width=76)
         self.ch_watch_btn.clicked.connect(self._watch_channel_live)
         self.ch_watch_btn.setVisible(False)
         hdr.addWidget(self.ch_watch_btn, 0, Qt.AlignVCenter)
 
-        self.ch_multi_btn = chip_button("Multiview", "plus", tip="Adicionar a live em outra tela do multiview")
+        self.ch_multi_btn = TileButton("multiview", "Multiview", "Adicionar a live em outra tela do multiview", min_width=76)
         self.ch_multi_btn.clicked.connect(self._multi_channel_live)
         self.ch_multi_btn.setVisible(False)
         hdr.addWidget(self.ch_multi_btn, 0, Qt.AlignVCenter)
 
-        self.ch_follow_btn = QPushButton("Seguir")
-        self.ch_follow_btn.setCursor(Qt.PointingHandCursor)
-        self.ch_follow_btn.setMinimumWidth(96)
+        self.ch_follow_btn = TileButton("heart", "Seguir", labels=("Seguindo",), min_width=76)
         self.ch_follow_btn.clicked.connect(self._toggle_follow)
         self.ch_follow_btn.setVisible(False)
         hdr.addWidget(self.ch_follow_btn, 0, Qt.AlignVCenter)
 
-        self.ch_refresh_btn = chip_button("Atualizar", "refresh", tip="Atualizar dados do canal, da live e dos VODs")
+        self.ch_refresh_btn = refresh_button("Atualizar dados do canal, da live e dos VODs")
         self.ch_refresh_btn.clicked.connect(lambda: self.open_channel(self._channel_slug, reload=True))
         hdr.addWidget(self.ch_refresh_btn, 0, Qt.AlignVCenter)
         lay.addLayout(hdr)
@@ -806,18 +795,7 @@ class KickWorkspace(PlatformWorkspace):
             return
         self.ch_follow_btn.setVisible(True)
         logged = self.account is not None
-        if self._channel_following:
-            self.ch_follow_btn.setText("Seguindo ✓")
-            self.ch_follow_btn.setObjectName("")
-            self.ch_follow_btn.setToolTip("Você segue este canal. Clique para deixar de seguir.")
-            self.ch_follow_btn.setEnabled(logged and not self._follow_busy)
-        else:
-            self.ch_follow_btn.setText("Seguir")
-            self.ch_follow_btn.setObjectName("accentBtn")
-            self.ch_follow_btn.setToolTip("Seguir este canal" if logged else "Entre na sua conta para seguir canais")
-            self.ch_follow_btn.setEnabled(not self._follow_busy)
-        self.ch_follow_btn.style().unpolish(self.ch_follow_btn)
-        self.ch_follow_btn.style().polish(self.ch_follow_btn)
+        set_follow_state(self.ch_follow_btn, self._channel_following, logged=logged, busy=self._follow_busy)
 
     def _set_following(self, channel: str, following: bool) -> None:
         if following:

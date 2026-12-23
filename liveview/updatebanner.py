@@ -32,7 +32,7 @@ class UpdateBanner(QFrame):
         lay.setSpacing(10)
 
         badge = QLabel()
-        badge.setPixmap(icon("arrow_down", "#ff7a1a", 18).pixmap(18, 18))
+        badge.setPixmap(icon("arrow_down", "#ff7a1a", 20).pixmap(20, 20))
         badge.setStyleSheet("background: transparent; border: none;")
         badge.setFixedSize(20, 20)
         lay.addWidget(badge, 0, Qt.AlignVCenter)
@@ -53,7 +53,7 @@ class UpdateBanner(QFrame):
         self.update_btn.setCursor(Qt.PointingHandCursor)
         self.update_btn.setStyleSheet(
             "QPushButton { background: #ff7a1a; border: none; border-radius: 6px; padding: 5px 12px;"
-            " color: #ffffff; font-weight: 700; }"
+            " color: #1c0d02; font-weight: 700; }"
             " QPushButton:hover { background: #ff963f; }"
             " QPushButton:disabled { background: #4a2a14; color: #e8c0a0; }"
         )

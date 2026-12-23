@@ -1,26 +1,25 @@
 """Botão “Inscrever-se” reutilizável (player e página do vídeo do YouTube).
 
 Decisões de UI/UX:
-- ação principal em destaque (pílula clara com ícone de “+”); depois de inscrito vira
-  um estado secundário discreto com sino laranja, para não competir com o vídeo;
+- mesmo botão do resto do app (ícone com nome embaixo); no topo do player usa a forma
+  ``compact``, com o nome ao lado; o sino é contorno antes e laranja cheio depois de inscrito;
 - ao passar o mouse sobre “Inscrito”, o rótulo vira “Cancelar inscrição” com tom de
   alerta, deixando explícita a ação destrutiva antes do clique;
 - a largura mínima considera o maior rótulo, então o layout não “pula” entre estados;
 - estados de carregamento e envio mostram texto próprio e desabilitam o clique,
   evitando duplo envio e mantendo o feedback visível;
-- foco de teclado evidente, nomes/tooltips acessíveis e alvo de 30–34 px de altura.
+- foco de teclado evidente, nomes/tooltips acessíveis e alvo de 30–50 px de altura.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFont, QFontMetrics
-from PySide6.QtWidgets import QPushButton, QWidget
+from PySide6.QtWidgets import QToolButton, QWidget
 
+from .buttons import TILE_HEIGHT, tile_text_width
 from .icons import icon
-from .theme import ACCENT, BORDER, MUTED_DIM, SURFACE2, TEXT
+from .theme import ACCENT, MUTED_DIM, SURFACE2, TEXT
 
-_FG_IDLE = "#0e0e10"
 _HOVER_FG = "#ffb3b3"
 _HOVER_BG = "#3a1c20"
 _HOVER_BORDER = "#6b3038"
@@ -29,62 +28,51 @@ _SUB_BORDER = "#3f3f46"
 
 
 def _stylesheet(compact: bool) -> str:
-    radius = 15 if compact else 17
-    pad = 12 if compact else 14
+    """Compacto: ícone ao lado do nome, com fundo. Normal: ícone com o nome embaixo."""
+    bg, border = (_SUB_BG, _SUB_BORDER) if compact else ("transparent", "transparent")
+    padding = "0px 8px" if compact else "5px 0px 3px 0px"
     return f"""
-QPushButton#subscribeBtn {{
-    background: {TEXT};
-    border: 1px solid {TEXT};
-    border-radius: {radius}px;
-    color: {_FG_IDLE};
-    font-size: 12px;
-    font-weight: 700;
-    padding: 0px {pad}px;
-}}
-QPushButton#subscribeBtn:hover {{
-    background: #ffffff;
-    border-color: #ffffff;
-}}
-QPushButton#subscribeBtn:pressed {{
-    background: #d9d9de;
-    border-color: #d9d9de;
-}}
-QPushButton#subscribeBtn[subscribed="true"] {{
-    background: {_SUB_BG};
-    border: 1px solid {_SUB_BORDER};
+QToolButton#subscribeBtn {{
+    background: {bg};
+    border: 1px solid {border};
+    border-radius: {7 if compact else 8}px;
     color: {TEXT};
+    font-size: 12px;
+    font-weight: 600;
+    padding: {padding};
 }}
-QPushButton#subscribeBtn[subscribed="true"]:hover {{
+QToolButton#subscribeBtn:hover {{
     background: #303038;
-    border-color: {BORDER};
 }}
-QPushButton#subscribeBtn[subscribed="true"]:pressed {{
+QToolButton#subscribeBtn:pressed {{
     background: #2a2a31;
 }}
-QPushButton#subscribeBtn[subscribed="true"][cancelHint="true"] {{
+QToolButton#subscribeBtn[subscribed="true"] {{
+    color: #ffb066;
+}}
+QToolButton#subscribeBtn[subscribed="true"][cancelHint="true"] {{
     background: {_HOVER_BG};
     border: 1px solid {_HOVER_BORDER};
     color: {_HOVER_FG};
 }}
-QPushButton#subscribeBtn[busy="true"],
-QPushButton#subscribeBtn[loading="true"],
-QPushButton#subscribeBtn:disabled {{
-    background: {SURFACE2};
-    border: 1px solid {BORDER};
+QToolButton#subscribeBtn[busy="true"],
+QToolButton#subscribeBtn[loading="true"],
+QToolButton#subscribeBtn:disabled {{
+    background: {SURFACE2 if compact else "transparent"};
     color: {MUTED_DIM};
 }}
-QPushButton#subscribeBtn:focus {{
-    border: 2px solid {ACCENT};
-    padding: 0px {pad - 1}px;
+QToolButton#subscribeBtn:focus {{
+    border: 1px solid {ACCENT};
 }}
 """
 
 
-class SubscribeButton(QPushButton):
+class SubscribeButton(QToolButton):
     """Pílula “Inscrever-se / Inscrito” com estado controlado por ``set_state``."""
 
     def __init__(self, parent: QWidget | None = None, *, compact: bool = False) -> None:
-        super().__init__("Inscrever-se", parent)
+        super().__init__(parent)
+        self.setText("Inscrever-se")
         self._compact = bool(compact)
         self._subscribed = False
         self._logged = True
@@ -98,8 +86,10 @@ class SubscribeButton(QPushButton):
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setFixedHeight(30 if self._compact else 34)
-        self.setIconSize(QSize(14 if self._compact else 15, 14 if self._compact else 15))
+        self._icon_px = 16 if self._compact else 20
+        self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if self._compact else Qt.ToolButtonTextUnderIcon)
+        self.setFixedHeight(30 if self._compact else TILE_HEIGHT)
+        self.setIconSize(QSize(self._icon_px, self._icon_px))
         self.setStyleSheet(_stylesheet(self._compact))
         self.setProperty("subscribed", False)
         self.setProperty("cancelHint", False)
@@ -132,16 +122,9 @@ class SubscribeButton(QPushButton):
 
     # --------------------------------------------------------------- interno
     def _compute_min_width(self) -> None:
-        font = QFont(self.font())
-        font.setPixelSize(12)
-        font.setBold(True)
-        fm = QFontMetrics(font)
-        labels = ("Inscrever-se", "Inscrito", "Cancelar inscrição", "Inscrevendo…",
-                  "Cancelando…", "Carregando…")
-        text_w = max(fm.horizontalAdvance(t) for t in labels)
-        pad = 12 if self._compact else 14
-        icon_w = 14 if self._compact else 15
-        self.setMinimumWidth(text_w + icon_w + 8 + pad * 2 + 2)
+        text_w = tile_text_width(("Inscrever-se", "Inscrito", "Cancelar inscrição", "Inscrevendo…",
+                                  "Cancelando…", "Carregando…"))
+        self.setMinimumWidth(text_w + (self._icon_px + 8 + 20 if self._compact else 14))
 
     def _repolish(self) -> None:
         self.style().unpolish(self)
@@ -184,14 +167,14 @@ class SubscribeButton(QPushButton):
         else:
             text = "Inscrever-se"
 
-        size = 14 if self._compact else 15
+        size = self._icon_px
         if loading or busy:
             ic = icon("refresh", MUTED_DIM, size)
         elif subscribed:
-            ic = icon("notifications_off" if cancel_hint else "notifications_active",
+            ic = icon("notifications_off" if cancel_hint else "notifications_filled",
                       _HOVER_FG if cancel_hint else ACCENT, size)
         else:
-            ic = icon("plus", _FG_IDLE, size)
+            ic = icon("notifications", TEXT, size)
 
         if loading:
             tip = "Verificando se você já é inscrito" + where + "…"
