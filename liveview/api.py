@@ -823,6 +823,16 @@ class KickAPI:
         result.sort(key=lambda c: (0 if c["is_live"] else 1, -c["viewers"] if c["is_live"] else 0, c["username"].lower()))
         return result
 
+    def is_following(self, slug: str) -> bool | None:
+        """Consulta direta de um canal (None se a resposta não disser)."""
+        data = self._call("GET", f"{KICK_BASE}/api/v2/channels/{slug}/me", auth=True)
+        if not isinstance(data, dict):
+            return None
+        if isinstance(data.get("data"), dict):
+            data = data["data"]
+        value = data.get("is_following")
+        return bool(value) if value is not None else None
+
     def follow(self, slug: str) -> None:
         self._follow_request("POST", slug)
 

@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from .platforms.base import PlatformAdapter, PlaybackPlan, StreamRequest
+from .workers import run_async
+
+FOLLOW_POLL_MS = 5000   # intervalo entre conferências depois de abrir o navegador
+FOLLOW_WAIT_S = 300.0   # desiste de esperar o clique no navegador depois disso
 
 
 class PlatformWorkspace(QWidget):
@@ -37,6 +41,10 @@ class PlatformWorkspace(QWidget):
         self._pages: dict[str, QWidget] = {}
         self._current_page = ""
         self._pending_follow: tuple[str, bool, float] | None = None  # (canal, seguir?, prazo)
+        self._follow_checking = False
+        self._follow_timer = QTimer(self)
+        self._follow_timer.setInterval(FOLLOW_POLL_MS)
+        self._follow_timer.timeout.connect(self._check_pending_follow)
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
 
         root = QVBoxLayout(self)
@@ -117,35 +125,76 @@ class PlatformWorkspace(QWidget):
 
     # -- seguir pelo navegador (quando a plataforma barra a ação pelo app) ---------------
     def follow_in_browser(self, url: str, channel: str, do_follow: bool) -> None:
-        """Abre o canal no navegador para a pessoa seguir por lá; o app confere ao voltar o foco."""
+        """Abre o canal no navegador para a pessoa seguir por lá; o app confere até aparecer."""
         action = "Seguir" if do_follow else "deixar de seguir"
         if not QDesktopServices.openUrl(QUrl(url)):
             self.toastRequested.emit(f"Abra {url} no navegador e clique em {action}.")
         else:
             self.toastRequested.emit(
                 f"{self.adapter.name} só aceita isso pelo navegador. Abri o canal: clique em {action} por lá.")
-        self._pending_follow = (channel, do_follow, time.monotonic() + 600)
+        self._pending_follow = (channel, do_follow, time.monotonic() + FOLLOW_WAIT_S)
+        self._follow_timer.start()
 
     def _on_app_state(self, state) -> None:
-        if state != Qt.ApplicationActive or self._pending_follow is None:
-            return
-        if time.monotonic() > self._pending_follow[2]:
+        if state == Qt.ApplicationActive and self._pending_follow is not None:
+            self._check_pending_follow()
+
+    def _check_pending_follow(self) -> None:
+        """Pergunta à plataforma até o clique dado no navegador aparecer (ou o prazo acabar)."""
+        if self._pending_follow is None or time.monotonic() > self._pending_follow[2]:
             self._pending_follow = None
+            self._follow_timer.stop()
             return
+        if self._follow_checking:
+            return
+        self._follow_checking = True
+        channel = self._pending_follow[0]
+
+        def done(following) -> None:
+            self._follow_checking = False
+            if following is None:
+                self._load_following(force=True)  # sem resposta direta: confere pela lista
+            else:
+                self._resolve_pending_follow(channel, following)
+
+        def fail(_message: str, _tb: str) -> None:
+            self._follow_checking = False
+            self._load_following(force=True)
+
+        run_async(lambda: self.adapter.is_following(channel), on_done=done, on_error=fail)
+
+    def _resolve_pending_follow(self, channel: str, following: bool) -> None:
+        if self._pending_follow is None or self._pending_follow[:2] != (channel, following):
+            return
+        self._pending_follow = None
+        self._follow_timer.stop()
+        self._set_following(channel, following)
         self._load_following(force=True)
+        self.followedChanged.emit()
+        # a lista da plataforma pode demorar alguns segundos a mais que a consulta do canal
+        QTimer.singleShot(8000, self.followedChanged.emit)
+        self.toastRequested.emit(f"Agora você segue {channel}." if following else f"Você deixou de seguir {channel}.")
 
     def _sync_followed_channel(self, followed: set[str]) -> None:
         """Lista de seguidos recarregada: confirma a ação que ficou pendente no navegador."""
-        if self._pending_follow is None:
+        if self._pending_follow is not None:
+            channel = self._pending_follow[0]
+            self._resolve_pending_follow(channel, channel in followed)
+
+    def _check_open_channel(self) -> None:
+        """Acerta o botão Seguir do canal aberto mesmo que ele não esteja na lista carregada."""
+        channel = self._open_channel_key()
+        if not self.account or not channel:
             return
-        channel, do_follow, _deadline = self._pending_follow
-        if (channel in followed) != do_follow:
-            return
-        self._pending_follow = None
-        if channel == self._open_channel_key():
-            self._channel_following = do_follow
-        self.followedChanged.emit()
-        self.toastRequested.emit(f"Agora você segue {channel}." if do_follow else f"Você deixou de seguir {channel}.")
+
+        def done(following) -> None:
+            if following is not None and not self._follow_busy:
+                self._set_following(channel, following)
+
+        run_async(lambda: self.adapter.is_following(channel), on_done=done)
+
+    def _set_following(self, channel: str, following: bool) -> None:
+        """Registra se o canal é seguido e atualiza o botão (implementado por Kick e Twitch)."""
 
     def _open_channel_key(self) -> str:
         """Identificador do canal aberto na página Canal."""

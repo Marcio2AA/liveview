@@ -41,6 +41,7 @@ from .theme import build_qss
 from .workers import run_async
 
 FOLLOWED_TTL = 60.0  # s
+FOLLOWED_FOCUS_TTL = 10.0  # s: ao voltar para a janela a lista é renovada antes
 
 
 class _UpdateSignals(QObject):
@@ -98,6 +99,13 @@ class MainWindow(QMainWindow):
         self._restore_sidebar_pref()
         self._restore_platform()
         self._validate_saved_sessions()
+
+        # a lista de seguidos muda fora do app (site, celular): renova com a janela à vista e ao voltar o foco
+        self._followed_timer = QTimer(self)
+        self._followed_timer.setInterval(int(FOLLOWED_TTL * 1000))
+        self._followed_timer.timeout.connect(self._refresh_followed)
+        self._followed_timer.start()
+        QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
 
         start = (startup_channel or "").strip()
         if start:
@@ -567,6 +575,18 @@ class MainWindow(QMainWindow):
             return f"Entre com a {PLATFORM_NAMES.get(pid, pid)} (botão Conectar acima) para ver quem você segue."
         return "Você ainda não segue ninguém aqui." if pid != "youtube" else "Nenhum canal inscrito recente."
 
+    def _on_app_state(self, state) -> None:
+        if state == Qt.ApplicationActive:
+            self._refresh_followed(max_age=FOLLOWED_FOCUS_TTL)
+
+    def _refresh_followed(self, max_age: float = 0.0) -> None:
+        """Renova a lista da plataforma atual se ela estiver visível e mais velha que `max_age`."""
+        pid = self._platform
+        if pid not in ("kick", "twitch") or self.isMinimized() or not self.sidebar.isVisible():
+            return
+        if time.time() - self._followed_state(pid)["ts"] >= max_age:
+            self._load_followed(pid, force=True)
+
     def _load_followed(self, pid: str, *, force: bool = False) -> None:
         adapter = self.adapters.get(pid)
         if adapter is None:
@@ -579,12 +599,14 @@ class MainWindow(QMainWindow):
             return
         now = time.time()
         if st["loading"]:
+            st["again"] = st.get("again") or force  # pedido feito no meio de uma carga: repete ao terminar
             return
         if not force and st["loaded"] and now - st["ts"] < FOLLOWED_TTL:
             if pid == self._platform:
                 self._render_followed(pid)
             return
         st["loading"] = True
+        st["again"] = False
         st["error"] = ""
         gen = self._followed_gen.get(pid, 0) + 1
         self._followed_gen[pid] = gen
@@ -616,6 +638,8 @@ class MainWindow(QMainWindow):
             st["loaded"] = True
             if pid == self._platform:
                 self._render_followed(pid)
+            if st.get("again"):
+                self._load_followed(pid, force=True)
 
         def fail(message: str, _tb: str, g=gen) -> None:
             if self._followed_gen.get(pid) != g:
@@ -623,7 +647,7 @@ class MainWindow(QMainWindow):
             st["loading"] = False
             st["error"] = message or "falha ao carregar"
             if pid == self._platform:
-                self.sidebar.set_followed([], state="error", message=f"Não foi possível carregar a lista: {st['error']}")
+                self._render_followed(pid)  # falha ao renovar não apaga a lista que já estava na tela
             low = (message or "").lower()
             if ("sessão expirou" in low or "autenticad" in low or "unauth" in low or "forbidden" in low) and adapter.account:
                 self._on_auth_invalid(pid, message)

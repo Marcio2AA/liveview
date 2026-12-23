@@ -294,7 +294,7 @@ class TwitchWorkspace(PlatformWorkspace):
             self.authInvalid.emit("twitch", message)
 
     def _on_show_following(self) -> None:
-        self._load_following(force=False)
+        self._load_following(force=True)
 
     # ---- Buscar ---------------------------------------------------------
     def _build_search_page(self) -> QWidget:
@@ -604,6 +604,7 @@ class TwitchWorkspace(PlatformWorkspace):
         self._channel = ch
         self._channel_login = str(ch.get("login") or self._channel_login)
         self._channel_following = self._channel_login in self._following_logins
+        self._check_open_channel()
         username = str(ch.get("username") or self._channel_login)
         self.ch_name.setText(username)
         self.ch_verified.setVisible(bool(ch.get("verified")))
@@ -699,6 +700,15 @@ class TwitchWorkspace(PlatformWorkspace):
             self.ch_follow_btn.setEnabled(not self._follow_busy)
         self.ch_follow_btn.style().unpolish(self.ch_follow_btn)
         self.ch_follow_btn.style().polish(self.ch_follow_btn)
+
+    def _set_following(self, channel: str, following: bool) -> None:
+        if following:
+            self._following_logins.add(channel)
+        else:
+            self._following_logins.discard(channel)
+        if channel == self._channel_login:
+            self._channel_following = following
+            self._update_channel_follow_ui()
 
     def _open_channel_key(self) -> str:
         return self._channel_login

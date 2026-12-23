@@ -311,6 +311,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Lista de seguidos sempre em dia na Kick e na Twitch (0.8.18):** a barra lateral se renova a cada minuto e ao voltar para o app, e a página Seguindo recarrega ao abrir, então o que você segue no site ou no celular aparece sozinho. Depois de **Seguir** pelo navegador, o app consulta o canal até a mudança aparecer. Uma falha de rede não apaga mais a lista.
 - **Busca, filtros e rolagem infinita nas Categorias (0.8.17):** dentro de uma categoria dá para procurar por canal, título ou tag, filtrar por idioma e ordenar; a lista de categorias também tem busca. Ao chegar perto do fim, as próximas lives/categorias carregam sozinhas. Como as plataformas não oferecem busca de texto dentro da categoria, o app filtra as lives carregadas e vai puxando mais páginas. Kick via `web.kick.com/api/v1/livestreams` (cursor `after`); Twitch via GraphQL (`after` + `GameStreamOptions`).
 - **Listas ficavam vazias ao rolar (0.8.17):** a grade de lives desenhava os cartões no topo em vez da posição rolada; corrigido em todas as páginas que usam a grade.
 - **Seguir canais na Kick e na Twitch (0.8.17):** as duas plataformas barram essa ação fora do navegador (proteção antirrobô). Em vez de mostrar um erro, o app abre o canal no navegador para concluir por lá e atualiza o botão ao voltar.

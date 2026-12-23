@@ -222,7 +222,7 @@ Q_FOLLOWED_CHANNELS = """
 query FollowedChannels($first: Int, $after: Cursor) {
   currentUser {
     id login displayName
-    follows(first: $first, after: $after) {
+    follows(first: $first, after: $after, order: DESC) {
       edges {
         cursor
         node {
@@ -236,6 +236,12 @@ query FollowedChannels($first: Int, $after: Cursor) {
       pageInfo { hasNextPage }
     }
   }
+}
+"""
+
+Q_IS_FOLLOWING = """
+query IsFollowing($login: String!) {
+  user(login: $login) { id self { follower { followedAt } } }
 }
 """
 
@@ -539,7 +545,7 @@ class TwitchClient:
         }
 
     def get_followed(self) -> list[dict]:
-        """Canais seguidos (primeira página, até 100).
+        """Canais seguidos (primeira página, até 100, seguidos há menos tempo primeiro).
 
         A Twitch aplica verificação de integridade (Kasada) nas páginas seguintes
         (cursor `after`), então a listagem completa além de 100 canais não é
@@ -548,7 +554,13 @@ class TwitchClient:
         self.followed_truncated = False
         if not self.auth_token:
             raise TwitchAPIError("Entre na sua conta Twitch para ver os canais seguidos.", status=401, auth_error=True)
-        data = self.gql(Q_FOLLOWED_CHANNELS, {"first": 100}, auth=True)
+        try:
+            data = self.gql(Q_FOLLOWED_CHANNELS, {"first": 100}, auth=True)
+        except TwitchAPIError as exc:
+            if exc.auth_error:
+                raise
+            # se a Twitch recusar a ordenação, vale mais a lista na ordem padrão do que nenhuma
+            data = self.gql(Q_FOLLOWED_CHANNELS.replace(", order: DESC", ""), {"first": 100}, auth=True)
         cur = (data.get("data") or {}).get("currentUser")
         if not isinstance(cur, dict):
             raise TwitchAPIError("Sessão da Twitch expirada. Entre na sua conta novamente.", status=401, auth_error=True)
@@ -574,6 +586,13 @@ class TwitchClient:
             })
         out.sort(key=lambda c: (0 if c["is_live"] else 1, -(c.get("viewers") or 0)))
         return out
+
+    def is_following(self, login: str) -> bool | None:
+        """Consulta direta de um canal (None se a resposta não disser)."""
+        data = self.gql(Q_IS_FOLLOWING, {"login": login}, auth=True)
+        user = (data.get("data") or {}).get("user")
+        me = user.get("self") if isinstance(user, dict) else None
+        return bool(me.get("follower")) if isinstance(me, dict) else None
 
     def follow(self, target_id: str) -> None:
         if not self.auth_token:
@@ -1450,6 +1469,9 @@ class TwitchAdapter(PlatformAdapter):
 
     def get_followed(self) -> list[dict]:
         return self.client.get_followed()
+
+    def is_following(self, login: str) -> bool | None:
+        return self.client.is_following(login)
 
     def follow(self, target_id: str) -> None:
         self.client.follow(target_id)

@@ -348,7 +348,7 @@ class KickWorkspace(PlatformWorkspace):
         self.play_item(item, multiview=multiview)
 
     def _on_show_following(self) -> None:
-        self._load_following(force=False)
+        self._load_following(force=True)
 
     # ---- Buscar ---------------------------------------------------------
     def _build_search_page(self) -> QWidget:
@@ -690,6 +690,7 @@ class KickWorkspace(PlatformWorkspace):
         self._channel = ch
         self._channel_slug = str(ch.get("slug") or slug)
         self._channel_following = self._channel_slug in self._following_slugs
+        self._check_open_channel()
         username = str(ch.get("username") or self._channel_slug)
         self.ch_name.setText(username)
         self.ch_verified.setVisible(bool(ch.get("verified")))
@@ -817,6 +818,15 @@ class KickWorkspace(PlatformWorkspace):
             self.ch_follow_btn.setEnabled(not self._follow_busy)
         self.ch_follow_btn.style().unpolish(self.ch_follow_btn)
         self.ch_follow_btn.style().polish(self.ch_follow_btn)
+
+    def _set_following(self, channel: str, following: bool) -> None:
+        if following:
+            self._following_slugs.add(channel)
+        else:
+            self._following_slugs.discard(channel)
+        if channel == self._channel_slug:
+            self._channel_following = following
+            self._update_channel_follow_ui()
 
     def _open_channel_key(self) -> str:
         return self._channel_slug

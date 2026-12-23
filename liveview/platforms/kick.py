@@ -490,6 +490,9 @@ class KickAdapter(PlatformAdapter):
     def get_followed(self) -> list[dict]:
         return self.api.get_followed()
 
+    def is_following(self, slug: str) -> bool | None:
+        return self.api.is_following(slug)
+
     def follow(self, slug: str) -> None:
         self.api.follow(slug)
 
