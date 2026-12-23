@@ -40,11 +40,10 @@ class KickLoginSpec(LoginSpec):
     platform_name = "Kick"
     login_url = "https://kick.com/login"
     accent = ACCENT
-    choose_among_multiple = False
     intro = (
         "Entre na sua conta Kick pelo seu navegador de sempre (Firefox, Zen, Chrome, Brave…). "
-        "O LiveView lê o cookie de sessão do Kick direto do perfil do navegador, valida e conecta — "
-        "sem usar navegador embutido (que a Kick bloqueia com “muitas tentativas”)."
+        "O LiveView lê o cookie de sessão do Kick direto do perfil do navegador e mostra a "
+        "conta para você escolher — sem usar navegador embutido (que a Kick bloqueia com “muitas tentativas”)."
     )
     logged_out_hint = "Entre na sua conta Kick para participar do chat."
 

@@ -2097,7 +2097,6 @@ class YouTubeLoginSpec(LoginSpec):
     login_url = "https://www.youtube.com/"
     site_label = "youtube.com"
     accent = ACCENT
-    choose_among_multiple = True
     choice_title = "Escolha a conta e o canal do YouTube que deseja usar"
     choice_subtitle = (
         "O LiveView encontrou as contas Google logadas no navegador e todos os canais de cada uma — "
@@ -2115,16 +2114,11 @@ class YouTubeLoginSpec(LoginSpec):
         "<b>1.</b> Clique em <b>Abrir youtube.com no navegador</b> — abre no seu navegador padrão.<br>"
         "<b>2.</b> Faça login na sua conta Google (ou adicione outras contas em “Trocar de conta → "
         "Adicionar conta”, se quiser escolher entre elas depois) e volte para <b>youtube.com</b>.<br>"
-        "<b>3.</b> Volte para esta janela: o LiveView detecta as contas logadas e, se houver mais de "
-        "uma, mostra a lista para você escolher qual conta usar."
+        "<b>3.</b> Volte para esta janela: o LiveView detecta as contas logadas e mostra a lista "
+        "para você clicar na que quer usar."
         "</div>"
     )
     logged_out_hint = "Entre na sua conta YouTube para participar do chat."
-    manual_title = "Colar cookies manualmente"
-    manual_prompt = (
-        "Cole o cabeçalho Cookie do youtube.com (precisa ter LOGIN_INFO e SAPISID; "
-        "copie de uma aba logada do YouTube):"
-    )
 
     def __init__(self, client: YouTubeClient) -> None:
         self._client = client
@@ -2187,31 +2181,6 @@ class YouTubeLoginSpec(LoginSpec):
         for creds, acc in pairs:
             out.append((creds, acc))  # compat
         return out[0][1] if len(out) == 1 else {"__multi__": True}
-
-    def parse_manual(self, text: str) -> dict | None:
-        raw = (text or "").strip()
-        if not raw:
-            return None
-        if raw.lower().startswith("cookie:"):
-            raw = raw.split(":", 1)[1]
-        cookies: dict[str, str] = {}
-        for part in raw.split(";"):
-            if "=" not in part:
-                continue
-            k, v = part.split("=", 1)
-            k = k.strip()
-            v = v.strip().strip('"')
-            if k in COOKIE_NAMES and v:
-                cookies[k] = v
-        if not (cookies.get("LOGIN_INFO") and (cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID"))):
-            return None
-        return {"cookies": cookies}
-
-    def embedded_credentials(self, cookies: dict) -> dict | None:
-        picked = {k: v for k, v in (cookies or {}).items() if k in COOKIE_NAMES and v}
-        if picked.get("LOGIN_INFO") and (picked.get("SAPISID") or picked.get("__Secure-3PAPISID")):
-            return {"cookies": picked}
-        return None
 
 
 # ---------------------------------------------------------------------------

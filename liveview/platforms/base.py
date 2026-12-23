@@ -108,10 +108,8 @@ class LoginSpec:
     """Como o LiveView faz login em uma plataforma.
 
     O diálogo genérico (`auth.py`) monitora `candidates()` periodicamente,
-    valida cada candidato novo com `validate(credentials)` (em thread de fundo) e:
-    - `choose_among_multiple=False`: termina assim que o primeiro candidato válido aparece;
-    - `choose_among_multiple=True`: valida todos, e se houver mais de um válido mostra
-      uma lista para o usuário escolher qual conta usar (ex.: várias contas Google).
+    valida cada candidato novo com `validate(credentials)` (em thread de fundo) e
+    lista as contas válidas; só entra quando o usuário clica em uma delas.
     """
 
     platform: str = ""
@@ -120,12 +118,9 @@ class LoginSpec:
     intro: str = ""
     steps_html: str = ""          # instruções específicas (opcional)
     accent: str = "#ff7a1a"
-    choose_among_multiple: bool = False
     choice_title: str = "Escolha a conta que deseja usar"
     choice_subtitle: str = ""
     logged_out_hint: str = ""
-    manual_title: str = "Colar token manualmente"
-    manual_prompt: str = "Cole o cookie session_token da sua sessão:"
     site_label: str = ""          # nome exibido do site (padrão: login_url)
 
     def candidates(self) -> list[LoginCandidate]:  # pragma: no cover - implementado por plataforma
@@ -142,14 +137,6 @@ class LoginSpec:
         navegador (cada uma com seu próprio `authuser`)."""
         account = self.validate(credentials)
         return [(credentials, account)] if isinstance(account, dict) and account else []
-
-    def parse_manual(self, text: str) -> dict | None:
-        """Interpreta o texto colado no modo manual e devolve `credentials` (ou None)."""
-        return None
-
-    def embedded_credentials(self, cookies: dict) -> dict | None:
-        """Extrai credenciais a partir dos cookies do navegador integrado (opcional)."""
-        return None
 
     def extras(self) -> dict:
         """Dados extras para a UI do diálogo (ex.: lista de dicas/observações)."""

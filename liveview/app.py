@@ -111,10 +111,6 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
 
-    # O QtWebEngine (navegador integrado, opcional) é importado só sob demanda,
-    # quando o usuário escolhe essa aba na janela de login. O fluxo recomendado
-    # usa o navegador do sistema e não carrega nada pesado na inicialização.
-
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
 

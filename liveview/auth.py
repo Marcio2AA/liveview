@@ -3,35 +3,24 @@
 Fluxo recomendado (leve, sem embutir navegador): o app abre o site no navegador
 de verdade do usuário e lê os cookies de sessão direto do banco de cookies
 desse navegador (Firefox/Zen/LibreWolf, Chrome/Chromium/Brave/Edge, GNOME Web…),
-enquanto ele navega. Cada candidato encontrado é validado pela plataforma em
-segundo plano; quando a sessão é aceita, o diálogo fecha e entrega
-`(credentials, account)`.
-
-- Plataformas com várias contas no mesmo navegador (YouTube: várias contas
-  Google) usam `choose_among_multiple=True`: todos os candidatos são validados
-  e uma lista é mostrada para o usuário escolher qual conta usar.
-- Alternativas: aba “Navegador integrado” (QtWebEngine, criado só sob demanda)
-  e “Colar token manualmente”, que também valida antes de entrar.
+enquanto ele navega. Cada sessão encontrada é validada pela plataforma em
+segundo plano e aparece numa lista; a janela só fecha quando o usuário clica na
+conta que quer usar, e então entrega `(credentials, account)`.
 """
 
 from __future__ import annotations
 
 import time
-from urllib.parse import unquote
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QDialog,
     QFrame,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
-    QMessageBox,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -42,55 +31,6 @@ from .platforms.base import LoginCandidate, LoginSpec
 from .theme import ACCENT_TEXT, build_qss
 from .widgets import AvatarWidget, ClickableFrame, ElidedLabel
 from .workers import run_async
-
-BROWSER_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/132.0.0.0 Safari/537.36"
-)
-
-
-def _cookie_text(raw) -> str:
-    if isinstance(raw, (bytes, bytearray)):
-        return raw.decode("utf-8", "replace")
-    return str(raw or "")
-
-
-def _clean_cookie_value(value: str) -> str:
-    value = unquote(value or "").strip()
-    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-        value = value[1:-1]
-    return value.strip()
-
-
-def parse_cookie_header(text: str) -> dict[str, str]:
-    """Interpreta um cabeçalho `Cookie: a=1; b=2` (ou só `a=1; b=2`) em um dicionário."""
-    text = (text or "").strip()
-    if not text:
-        return {}
-    if text.lower().startswith("cookie:"):
-        text = text.split(":", 1)[1].strip()
-    out: dict[str, str] = {}
-    for part in text.split(";"):
-        if "=" not in part:
-            continue
-        k, v = part.split("=", 1)
-        k = k.strip()
-        if k:
-            out[k] = _clean_cookie_value(v)
-    return out
-
-
-def parse_token_input(text: str) -> tuple[str, str]:
-    """Compatibilidade: aceita token puro, 'session_token=...' ou Cookie completo (Kick)."""
-    text = (text or "").strip()
-    if not text:
-        return "", ""
-    cookies = parse_cookie_header(text)
-    token = cookies.get("session_token", "")
-    xsrf = cookies.get("XSRF-TOKEN", "")
-    if not token:
-        token = _clean_cookie_value(text)
-    return token, xsrf
 
 
 class _ChoiceRow(ClickableFrame):
@@ -140,7 +80,6 @@ class LoginDialog(QDialog):
         self.spec = spec
         self.loader = loader
         self._finished = False
-        self._mode = "system"
         self._validating = False
         self._validating_key = ""
         self._tried: set[str] = set()
@@ -148,15 +87,7 @@ class LoginDialog(QDialog):
         self._valid: "dict[str, tuple[LoginCandidate, dict]]" = {}
         self._retry_after = 0.0
         self._summary: list[tuple[str, int]] | None = None
-        self._embedded_built = False
-        self._embedded_cookies: dict[str, str] = {}
-        self._embedded_tried: set[str] = set()
         self._choices_sig: tuple | None = None
-
-        self._profile = None
-        self._page = None
-        self._view = None
-        self._cookie_store = None
 
         name = spec.platform_name or spec.platform.title()
         site = spec.site_label or (QUrl(spec.login_url).host() if spec.login_url else name)
@@ -188,38 +119,12 @@ class LoginDialog(QDialog):
         intro.setObjectName("muted")
         root.addWidget(intro)
 
-        # ---- seletor de modo ------------------------------------------------
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(4)
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.setExclusive(True)
-        self.mode_buttons: dict[str, QPushButton] = {}
-        for key, label in (
-            ("system", "Navegador do sistema (recomendado)"),
-            ("embedded", "Navegador integrado"),
-        ):
-            btn = QPushButton(label)
-            btn.setObjectName("tabBtn")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _c=False, k=key: self._set_mode(k))
-            self.mode_group.addButton(btn)
-            mode_row.addWidget(btn)
-            self.mode_buttons[key] = btn
-        mode_row.addStretch(1)
-        root.addLayout(mode_row)
-
         self.status = QLabel("")
         self.status.setObjectName("mutedSmall")
         self.status.setWordWrap(True)
         self._set_status(f"Procurando sessões do {site} nos seus navegadores…")
         root.addWidget(self.status)
 
-        # ---- páginas ---------------------------------------------------------
-        self.stack = QStackedWidget()
-        root.addWidget(self.stack, 1)
-
-        # página 0: navegador do sistema
         system_page = QWidget()
         sp = QVBoxLayout(system_page)
         sp.setContentsMargins(0, 4, 0, 0)
@@ -236,8 +141,8 @@ class LoginDialog(QDialog):
             f"<b>1.</b> Clique em <b>Abrir {site} no navegador</b> — abre no seu navegador padrão "
             "(Firefox, Zen, Chrome, Brave, Edge…), onde o login funciona normalmente.<br>"
             f"<b>2.</b> Entre na sua conta {name} e conclua o login.<br>"
-            "<b>3.</b> Volte para esta janela: assim que o login terminar, o LiveView captura a sessão "
-            "sozinho, valida e fecha esta janela. Pode deixar o navegador aberto."
+            "<b>3.</b> Volte para esta janela: assim que o login terminar, a conta aparece na lista abaixo. "
+            "Clique nela para conectar. Pode deixar o navegador aberto."
             "</div>"
         )
         steps = QLabel(steps_text)
@@ -311,23 +216,13 @@ class LoginDialog(QDialog):
         why.setWordWrap(True)
         why.setObjectName("mutedSmall")
         sp.addWidget(why)
+        self.why_label = why
         sp.addStretch(1)
-        self.stack.addWidget(system_page)
-
-        # página 1: navegador integrado (preenchida sob demanda)
-        self.embedded_holder = QWidget()
-        el = QVBoxLayout(self.embedded_holder)
-        el.setContentsMargins(0, 0, 0, 0)
-        self.embedded_layout = el
-        self.stack.addWidget(self.embedded_holder)
+        root.addWidget(system_page, 1)
 
         # ---- rodapé ----------------------------------------------------------
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        self.manual_btn = QPushButton(spec.manual_title or "Colar token manualmente")
-        self.manual_btn.setCursor(Qt.PointingHandCursor)
-        self.manual_btn.clicked.connect(self._ask_manual)
-        bottom.addWidget(self.manual_btn)
         bottom.addStretch(1)
         cancel_btn = QPushButton("Cancelar")
         cancel_btn.setCursor(Qt.PointingHandCursor)
@@ -335,7 +230,7 @@ class LoginDialog(QDialog):
         bottom.addWidget(cancel_btn)
         root.addLayout(bottom)
 
-        self._set_mode("system")
+        self._poll.start()
         QTimer.singleShot(120, self._check_candidates)
 
     # ------------------------------------------------------------------ UI
@@ -344,25 +239,6 @@ class LoginDialog(QDialog):
         self.status.setStyleSheet(f"color: {colors.get(tone, '#9a9aa5')}; font-size: 12px;")
         self.status.setText(text)
         self._sticky_status = sticky
-
-    def _set_mode(self, mode: str) -> None:
-        if mode not in ("system", "embedded"):
-            return
-        self._mode = mode
-        btn = self.mode_buttons.get(mode)
-        if btn is not None:
-            btn.setChecked(True)
-        self.stack.setCurrentIndex(0 if mode == "system" else 1)
-        if mode == "embedded":
-            self._poll.stop()
-            self._ensure_embedded()
-            self.resize(1120, 800)
-            self.status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
-        else:
-            self.resize(800, 640)
-            if not self._finished:
-                self._poll.start()
-                QTimer.singleShot(0, self._check_candidates)
 
     def _update_browser_hint(self) -> None:
         if self._summary is None:
@@ -376,8 +252,7 @@ class LoginDialog(QDialog):
         else:
             text = (
                 "Não encontrei perfis de Firefox/Zen/LibreWolf/Chrome/Chromium/Brave/Edge "
-                "neste computador. Se o seu navegador for outro (ex.: Safari), use “Colar token "
-                "manualmente” ou a aba “Navegador integrado”."
+                "neste computador. Instale um deles e entre na sua conta por lá."
             )
         extra = self._access_hint_text()
         if extra:
@@ -394,13 +269,13 @@ class LoginDialog(QDialog):
         if "windows-appbound" in hints:
             parts.append(
                 "O Chrome/Edge/Brave recentes protegem os cookies (App-Bound); se a sessão não "
-                "for detectada, use Firefox/Zen ou “Colar token manualmente”."
+                "for detectada, entre pelo Firefox ou pelo Zen."
             )
         if "safari-locked" in hints:
             parts.append(
                 "Encontrei cookies do Safari, mas falta Acesso Total ao Disco: libere o LiveView "
-                "em Ajustes do Sistema → Privacidade e Segurança → Acesso Total ao Disco, ou use "
-                "“Colar token manualmente”."
+                "em Ajustes do Sistema → Privacidade e Segurança → Acesso Total ao Disco, ou "
+                "entre por outro navegador."
             )
         if "macos-keychain" in hints:
             parts.append(
@@ -424,7 +299,7 @@ class LoginDialog(QDialog):
         QTimer.singleShot(800, self._check_candidates)
 
     def _check_candidates(self, force: bool = False) -> None:
-        if self._finished or self._mode != "system":
+        if self._finished:
             return
         self._update_browser_hint()
         if self._validating:
@@ -440,19 +315,16 @@ class LoginDialog(QDialog):
             if c.key not in self._tried and c.key not in self._processed and c.key not in self._valid
         ]
         if pending:
-            if self.spec.choose_among_multiple:
-                self._rebuild_choices()
-            self._validate(pending[0], manual=False)
-            return
-        if self.spec.choose_among_multiple and self._valid:
             self._rebuild_choices()
-            if len(self._valid) == 1:
-                cand, account = next(iter(self._valid.values()))
-                self._finish(cand, account)
-                return
+            self._validate(pending[0])
+            return
+        if self._valid:
+            # nunca entra sozinho: fechar a janela sem um clique parecia defeito e impedia trocar de conta
+            self._rebuild_choices()
+            n = len(self._valid)
+            found = "1 conta encontrada" if n == 1 else f"{n} contas encontradas"
             self._set_status(
-                f"{len(self._valid)} contas encontradas no navegador. Escolha abaixo qual conta do "
-                f"{self.spec.platform_name} o LiveView deve usar.",
+                f"{found} no navegador. Clique abaixo na conta que o LiveView deve usar.",
                 "ok",
             )
             return
@@ -478,9 +350,8 @@ class LoginDialog(QDialog):
     def _set_busy(self, busy: bool) -> None:
         self.open_btn.setEnabled(not busy)
         self.check_btn.setEnabled(not busy)
-        self.manual_btn.setEnabled(not busy)
 
-    def _validate(self, cand: LoginCandidate, *, manual: bool) -> None:
+    def _validate(self, cand: LoginCandidate) -> None:
         if self._finished or not cand:
             return
         if self._validating:
@@ -509,20 +380,15 @@ class LoginDialog(QDialog):
             elif isinstance(result, dict) and result:
                 pairs.append((creds, result))
             if pairs:
-                if not self.spec.choose_among_multiple:
-                    creds0, account0 = pairs[0]
-                    self._finish(LoginCandidate(
-                        key=cand.key, label=cand.label, sublabel=cand.sublabel, browser=cand.browser,
-                        profile=cand.profile, last_used=cand.last_used, credentials=creds0,
-                        avatar=cand.avatar,
-                    ), account0)
-                    return
-                # várias contas possíveis (ex.: YouTube): registra cada uma como uma escolha
+                # registra cada conta como uma escolha da lista
                 for i, (creds_i, account_i) in enumerate(pairs):
                     base_key = str(account_i.get("unique_key") or account_i.get("username") or account_i.get("handle") or cand.key)
                     key = f"{self.spec.platform}:{base_key}"
                     if key in self._valid:
-                        continue
+                        # mesma conta em outro perfil ou com sessão renovada: fica a mais recente
+                        if (cand.last_used or 0) <= (self._valid[key][0].last_used or 0):
+                            continue
+                        del self._valid[key]
                     if self._valid and any(k.startswith(f"{self.spec.platform}:{base_key}") for k in self._valid):
                         key = f"{key}#{cand.key[:6]}:{i}"
                     display = str(account_i.get("account_label") or account_i.get("name") or account_i.get("username") or cand.label)
@@ -544,22 +410,11 @@ class LoginDialog(QDialog):
                 QTimer.singleShot(0, self._check_candidates)
                 return
             self._tried.add(cand.key)
-            if manual:
-                self._set_status(f"O {self.spec.platform_name} não reconheceu os dados informados (inválidos ou expirados).", "error", sticky=True)
-                QMessageBox.warning(
-                    self, "Dados não aceitos",
-                    f"O {self.spec.platform_name} não reconheceu os dados informados — a sessão pode ter "
-                    "expirado ou sido encerrada.\n\nEntre novamente pelo navegador e use a captura "
-                    "automática (ou cole um token novo).",
-                )
-                return
             self._set_status(
                 f"A sessão do {cand.label} não é mais aceita pelo {self.spec.platform_name} (expirou ou "
                 "foi encerrada). Entre novamente pelo seu navegador — a sessão nova é capturada sozinha.",
                 "warn", sticky=True,
             )
-            if self.spec.choose_among_multiple and self._valid:
-                self._rebuild_choices()
             QTimer.singleShot(0, self._check_candidates)
 
         def fail(message: str, _tb: str) -> None:
@@ -571,15 +426,9 @@ class LoginDialog(QDialog):
             self._retry_after = time.monotonic() + 5.0
             self._set_status(
                 f"Não foi possível validar a sessão agora ({message}). Tentando novamente em instantes…",
-                "warn", sticky=manual,
+                "warn",
             )
-            if manual:
-                QMessageBox.warning(
-                    self, "Falha ao validar",
-                    f"Não foi possível falar com o {self.spec.platform_name} para validar a sessão:\n\n{message}",
-                )
-            else:
-                QTimer.singleShot(5200, self._check_candidates)
+            QTimer.singleShot(5200, self._check_candidates)
 
         run_async(lambda: self.spec.expand(creds), on_done=done, on_error=fail)
 
@@ -588,11 +437,6 @@ class LoginDialog(QDialog):
             return
         self._finished = True
         self._poll.stop()
-        try:
-            if self._view is not None:
-                self._view.stop()
-        except Exception:  # noqa: BLE001
-            pass
         self.authenticated.emit(self.spec.platform, dict(cand.credentials or {}), account)
         self.accept()
 
@@ -608,9 +452,7 @@ class LoginDialog(QDialog):
         self._choices_sig = None
 
     def _rebuild_choices(self) -> None:
-        if not self.spec.choose_among_multiple:
-            return
-        sig = tuple(sorted(self._valid.keys()))
+        sig = tuple(sorted((k, c.last_used or 0) for k, (c, _a) in self._valid.items()))
         if sig == self._choices_sig and (self.choice_rows_layout.count() > 1 or not self._valid):
             self.choice_frame.setVisible(bool(self._valid))
             return
@@ -620,142 +462,22 @@ class LoginDialog(QDialog):
             row = _ChoiceRow(cand, account, self.loader, self.choice_host)
             row.clicked.connect(lambda c=cand, a=account: self._finish(c, a))
             self.choice_rows_layout.insertWidget(self.choice_rows_layout.count() - 1, row)
+        # até 3 contas à vista: a explicação dá lugar à lista e a janela cresce se precisar
+        self.choice_scroll.setMinimumHeight(min(210, 70 * len(items)))
+        self.why_label.setVisible(not items)
+        self.resize(self.width(), max(self.height(), 570 + 70 * min(3, len(items))))
         self._choices_sig = sig
         self.choice_frame.setVisible(bool(items))
         if items and getattr(self, "_sticky_status", False):
             self._sticky_status = False
 
-    # ------------------------------------------------ navegador integrado
-    def _ensure_embedded(self) -> None:
-        if self._embedded_built:
-            return
-        self._embedded_built = True
-        lay = self.embedded_layout
-        try:
-            from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
-            from PySide6.QtWebEngineWidgets import QWebEngineView
-        except Exception as exc:  # noqa: BLE001
-            err = QLabel(
-                "Não foi possível carregar o navegador integrado (QtWebEngine): "
-                f"{exc}\n\nUse a aba “Navegador do sistema (recomendado)” ou “{self.spec.manual_title}”."
-            )
-            err.setWordWrap(True)
-            err.setObjectName("errorLabel")
-            lay.addWidget(err)
-            lay.addStretch(1)
-            return
-
-        self._profile = QWebEngineProfile(self)
-        self._profile.setHttpUserAgent(BROWSER_UA)
-        self._profile.setHttpAcceptLanguage("pt-BR,pt;q=0.9,en;q=0.8")
-        self._page = QWebEnginePage(self._profile, self)
-        self._view = QWebEngineView(self.embedded_holder)
-        self._view.setPage(self._page)
-        lay.addWidget(self._view, 1)
-
-        self._cookie_store = self._profile.cookieStore()
-        self._cookie_store.cookieAdded.connect(self._on_cookie_added)
-        self._page.loadStarted.connect(
-            lambda: self._set_status(f"Carregando {self._site}… (o navegador integrado pode ser bloqueado)")
-        )
-        self._page.loadFinished.connect(self._on_load_finished)
-        self._page.loadProgress.connect(self._on_load_progress)
-        url = self.spec.login_url or "https://kick.com/"
-        self._view.load(QUrl(url))
-        QTimer.singleShot(300, self._cookie_store.loadAllCookies)
-        self._set_status(
-            "Navegador integrado: faça login. Se aparecer bloqueio (“muitas tentativas”), use a aba "
-            "“Navegador do sistema (recomendado)”."
-        )
-
-    def _on_load_progress(self, value: int) -> None:
-        if self._mode == "embedded" and 0 <= value < 100 and self._view is not None:
-            try:
-                host = self._view.url().host() or self._site
-            except Exception:  # noqa: BLE001
-                host = self._site
-            self._set_status(f"Carregando {host}… {value}%")
-
-    def _on_load_finished(self, ok: bool) -> None:
-        if self._mode != "embedded" or self._view is None:
-            return
-        if ok:
-            url = self._view.url()
-            self._set_status(
-                f"Página carregada ({url.host()}). Conclua o login; o LiveView detecta a sessão automaticamente."
-            )
-        else:
-            self._set_status(
-                "A página não carregou completamente (rede, bloqueador ou desafio anti-bot). "
-                "Recarregue ou use a aba “Navegador do sistema (recomendado)”.",
-                "warn",
-            )
-
-    def _on_cookie_added(self, cookie) -> None:
-        if self._finished or self._mode != "embedded":
-            return
-        try:
-            name = _cookie_text(cookie.name())
-            value = _clean_cookie_value(_cookie_text(cookie.value()))
-        except Exception:  # noqa: BLE001
-            return
-        if not name:
-            return
-        if value:
-            self._embedded_cookies[name] = value
-        try:
-            creds = self.spec.embedded_credentials(dict(self._embedded_cookies))
-        except Exception:  # noqa: BLE001
-            creds = None
-        if not creds or self._validating:
-            return
-        key = "embedded:" + str(sorted(creds.items()))[:400]
-        if key in self._embedded_tried:
-            return
-        self._embedded_tried.add(key)
-        cand = LoginCandidate(key=key, label="Navegador integrado", sublabel=self._site, credentials=creds)
-        self._validate(cand, manual=False)
-
-    # -------------------------------------------------------- token manual
-    def _ask_manual(self) -> None:
-        if self._validating:
-            return
-        text, ok = QInputDialog.getText(self, self.spec.manual_title, self.spec.manual_prompt)
-        if not ok:
-            return
-        creds = None
-        try:
-            creds = self.spec.parse_manual(text)
-        except Exception:  # noqa: BLE001
-            creds = None
-        if not isinstance(creds, dict) or not creds:
-            QMessageBox.warning(
-                self, "Dados inválidos",
-                "Não foi possível reconhecer uma sessão válida no texto informado.",
-            )
-            return
-        key = "manual:" + str(sorted(creds.items()))[:400]
-        self._tried.discard(key)
-        cand = LoginCandidate(key=key, label="Token informado", sublabel="manual", credentials=creds)
-        self._validate(cand, manual=True)
-
     # ------------------------------------------------------------ fechar
     def reject(self) -> None:  # noqa: D401
         self._finished = True
         self._poll.stop()
-        try:
-            if self._view is not None:
-                self._view.stop()
-        except Exception:  # noqa: BLE001
-            pass
         super().reject()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._finished = True
         self._poll.stop()
-        try:
-            if self._view is not None:
-                self._view.stop()
-        except Exception:  # noqa: BLE001
-            pass
         super().closeEvent(event)

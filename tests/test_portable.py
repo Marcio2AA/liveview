@@ -57,16 +57,10 @@ class PlatformSupportTests(unittest.TestCase):
 
 
 class BrowserTests(unittest.TestCase):
-    def test_clean_value_and_cookie_header(self) -> None:
+    def test_clean_value(self) -> None:
         from liveview.browsers import _clean_value
-        from liveview.auth import parse_cookie_header, parse_token_input
 
         self.assertEqual(_clean_value('"abc%20def"'), "abc def")
-        parsed = parse_cookie_header("Cookie: auth-token=xyz; foo=bar")
-        self.assertEqual(parsed, {"auth-token": "xyz", "foo": "bar"})
-        token, xsrf = parse_token_input("session_token=tok123; XSRF-TOKEN=x1")
-        self.assertEqual(token, "tok123")
-        self.assertEqual(xsrf, "x1")
 
     def test_profiles_discovery_does_not_fail(self) -> None:
         from liveview import browsers

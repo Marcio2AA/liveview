@@ -10,7 +10,7 @@ fica ilegível e o login "pelo navegador" falha para quem usa Chrome/Edge/Brave.
 Este módulo chama esse serviço COM (``IElevator::DecryptData``) usando apenas
 ``ctypes`` — sem dependências novas — e devolve a chave AES de 32 bytes. Todo o
 caminho é defensivo: qualquer erro resulta em ``None`` e o LiveView cai no
-fallback (Firefox/colar cookie), nunca quebra.
+fallback (entrar pelo Firefox), nunca quebra.
 
 Observação: só roda no Windows. Em outros SOs as funções retornam ``None``.
 """

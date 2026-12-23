@@ -816,15 +816,12 @@ class TwitchLoginSpec(LoginSpec):
     login_url = "https://www.twitch.tv/login"
     site_label = "twitch.tv"
     accent = ACCENT
-    choose_among_multiple = False
     intro = (
         "Entre na sua conta Twitch pelo seu navegador de sempre. O LiveView lê o cookie de sessão "
-        "`auth-token` direto do perfil do navegador, valida com a Twitch e conecta — sem navegador "
-        "embutido."
+        "`auth-token` direto do perfil do navegador, valida com a Twitch e mostra a conta para você "
+        "escolher — sem navegador embutido."
     )
     logged_out_hint = "Entre na sua conta Twitch para participar do chat."
-    manual_title = "Colar token manualmente"
-    manual_prompt = "Cole o cookie auth-token (ou o cabeçalho Cookie completo da twitch.tv):"
 
     def __init__(self, client: TwitchClient) -> None:
         self._client = client
@@ -847,28 +844,6 @@ class TwitchLoginSpec(LoginSpec):
         if not token:
             return None
         return self._client.current_user(token=token)
-
-    def parse_manual(self, text: str) -> dict | None:
-        raw = (text or "").strip()
-        if not raw:
-            return None
-        if raw.lower().startswith("cookie:"):
-            raw = raw.split(":", 1)[1]
-        token = ""
-        if "auth-token=" in raw or "=" in raw or ";" in raw:
-            for part in raw.split(";"):
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    if k.strip().lower() == "auth-token":
-                        token = v.strip().strip('"')
-                        break
-        if not token:
-            token = raw.strip().strip('"')
-        return {"auth_token": token} if len(token) >= 8 else None
-
-    def embedded_credentials(self, cookies: dict) -> dict | None:
-        token = str(cookies.get("auth-token") or "").strip()
-        return {"auth_token": token} if len(token) >= 8 else None
 
 
 # ---------------------------------------------------------------------------

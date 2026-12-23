@@ -106,7 +106,7 @@ plataforma nas abas (Twitch roxo, Kick verde, YouTube vermelho).
 - **mpv** instalado (`sudo apt install mpv`; no Arch, `mpv`).
 - **yt-dlp** 2026.12.12+ (usado no YouTube) com um runtime JavaScript disponível (`deno`, `node`
   ou `bun`) para resolver os desafios do YouTube.
-- Python 3.11+ com `PySide6` (QtWebEngine só para o fallback de login), `requests`, `websockets`,
+- Python 3.11+ com `PySide6`, `requests`, `websockets`,
   `pillow`, `cryptography` (decifra cookies de perfis Chromium).
 - Fontes de emoji coloridas para os emojis Unicode (ex.: `fonts-noto-color-emoji`).
 
@@ -165,12 +165,10 @@ Equivalente sem o script: `.venv/bin/python -m liveview [canal]`.
   State` do navegador; no macOS usam a senha do Keychain (`Chrome/Chromium/Brave/Microsoft Edge Safe
   Storage`) com PBKDF2 (1003 iterações). Cookies Firefox/Zen/LibreWolf funcionam sem criptografia em
   todos os sistemas. No Windows, cookies `v20` do Chrome recente (criptografia vinculada ao app)
-  podem não ser decifráveis sem privilégio de sistema — nesse caso use Firefox/Chromium ou cole o
-  cookie manualmente. No macOS não há leitura do Safari (use Chrome, Edge, Brave, Chromium ou
+  podem não ser decifráveis sem privilégio de sistema — nesse caso entre pelo
+  Firefox/Zen/LibreWolf. No macOS não há leitura do Safari (use Chrome, Edge, Brave, Chromium ou
   Firefox/Zen/LibreWolf).
-- Alternativas no diálogo de login: aba “Navegador integrado” (QtWebEngine, criado só sob demanda;
-  prefira o navegador do sistema) e “Colar token/cookies manualmente” (sempre validado antes de
-  entrar).
+- A janela de login lista as contas encontradas e só conecta quando você clica em uma.
 - URLs de reprodução assinadas (HLS/DASH) ficam só em memória e nunca são gravadas nem exibidas
   nos logs do app.
 
@@ -200,7 +198,7 @@ liveview/
   chathub.py         abas de chat (um ChatPanel por tela) + seleção
   chat.py            ChatPanel genérico (histórico, renderização completa, emotes, envio em partes)
   chat_utils.py      HTML de mensagens/emotes/badges/links, divisão de mensagens longas (grafemas/bytes)
-  auth.py            LoginDialog genérico (navegador do sistema, integrado sob demanda, manual, escolha de contas/canais)
+  auth.py            LoginDialog genérico (navegador do sistema, escolha de contas/canais)
   browsers.py        leitura de cookies dos navegadores reais (Firefox/Zen/LibreWolf…, Chrome/Chromium/Brave/Edge…)
   config.py          diretórios, auth.json por plataforma (0600) e preferências (migra dados do KickView)
   statspopup.py      pop-up flutuante de “estatísticas nerds” (API da plataforma + propriedades do mpv)
@@ -312,6 +310,8 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Janela de login não fecha mais sozinha (0.8.21):** na Kick, na Twitch e no YouTube ela entrava na primeira sessão válida do navegador e fechava sem aviso; agora lista as contas encontradas e só conecta quando você clica em uma.
+- **Login só pelo navegador instalado (0.8.21):** saíram o navegador integrado e a opção de colar token/cookies; a conta é importada do navegador em que você já entrou.
 - **Título cortado na barra lateral do YouTube (0.8.20):** “Inscrições do YouTube” não cabia ao lado do botão Atualizar; agora o título é só “Inscrições”.
 - **Congelamento da interface corrigido (0.8.19):** o app podia parar de responder enquanto o vídeo seguia tocando. Era um travamento cruzado entre a thread da interface e as que decodificam as imagens do chat; agora há um teste automático para esse caso.
 - **Botões e ícones uniformizados (0.8.19):** todas as telas usam o mesmo botão, com ícone e nome ao lado; a barra do player e as miniaturas mostram só o ícone, com o nome na dica. Em larguras estreitas, listas e cabeçalhos de canal escondem os nomes. O texto sobre o laranja ficou escuro, mais legível.
@@ -385,8 +385,6 @@ liveview/
   VODs não é exibido.
 - **Canais “marca”** são listados (um por canal de marca de cada conta Google); “Inscrever-se” no
   YouTube funciona no player e na página do vídeo (curtidas, Inscrições e Assistir mais tarde também).
-- **Login integrado (QtWebEngine)** continua sujeito aos bloqueios anti-bot; use o navegador do
-  sistema.
 
 ## Pacotes instaláveis
 
@@ -403,7 +401,7 @@ sudo pacman -U dist/liveview-0.8.12-1-any.pkg.tar.zst
 
 - Dependências declaradas: `python`, `pyside6`, `python-requests`, `python-websockets`,
   `python-pillow`, `python-cryptography`, `yt-dlp`, `mpv`, `libx11`, `libxext`; opcionais:
-  `qt6-webengine` (navegador integrado), `noto-fonts-emoji`, `libva-mesa-driver`, `xdg-utils`.
+  `noto-fonts-emoji`, `libva-mesa-driver`, `xdg-utils`.
 - Instala `/usr/bin/liveview`, o pacote Python em `/usr/lib/python<versão>/site-packages/liveview`,
   `.desktop`, ícones hicolor (SVG + 128/256/512 PNG), metainfo AppStream e licença.
 - Para reconstruir: `packaging/arch/build-package.sh`.
@@ -428,8 +426,7 @@ chmod +x dist/LiveView-0.8.12-x86_64.AppImage
   glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, Fedora 30+). Se o FUSE2 não estiver instalado:
   `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/LiveView-0.8.12-x86_64.AppImage --appimage-extract-and-run`.
 - Reconstruir: `packaging/appimage/build.sh` (baixa/cacheia as fontes em `build/appimage/cache` e
-  empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos). O navegador integrado
-  opcional (QtWebEngine) não vai no AppImage; o login padrão pelo navegador do sistema funciona.
+  empacota com `appimagetool`; testa Python/PySide6/mpv/Deno embutidos).
 
 ### Windows 11 x64 (`dist/LiveView-Setup-0.8.12-x64.exe` e `dist/LiveView-0.8.12-windows-x64-portable.zip`)
 
