@@ -312,6 +312,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Título cortado na barra lateral do YouTube (0.8.20):** “Inscrições do YouTube” não cabia ao lado do botão Atualizar; agora o título é só “Inscrições”.
 - **Congelamento da interface corrigido (0.8.19):** o app podia parar de responder enquanto o vídeo seguia tocando. Era um travamento cruzado entre a thread da interface e as que decodificam as imagens do chat; agora há um teste automático para esse caso.
 - **Botões e ícones uniformizados (0.8.19):** todas as telas usam o mesmo botão, com ícone e nome ao lado; a barra do player e as miniaturas mostram só o ícone, com o nome na dica. Em larguras estreitas, listas e cabeçalhos de canal escondem os nomes. O texto sobre o laranja ficou escuro, mais legível.
 - **Página do canal do YouTube completa (0.8.19):** ganhou **Assistir** (a live no ar ou, sem live, o vídeo mais recente), **Multiview** e **Inscrever-se**, na mesma ordem da Twitch e da Kick.
