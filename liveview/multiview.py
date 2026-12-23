@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import config
 from .icons import icon
 from .platforms.base import PlaybackPlan, StreamRequest
 from .video import VideoFrame, create_mpv_controller
@@ -476,6 +477,15 @@ class MultiViewWidget(QWidget):
         self._empty = True
         self._chat_visible = True
 
+        # Auto-hide da barra de controles inferior (opcional, lembrado nas configs).
+        self._autohide_enabled = bool(config.load_settings().get("controls_autohide", False))
+        self._autohide_idle_ms = 0
+        self._bar_shown = True
+        self._last_cursor: QPoint | None = None
+        self._autohide_timer = QTimer(self)
+        self._autohide_timer.setInterval(250)
+        self._autohide_timer.timeout.connect(self._on_autohide_tick)
+
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -600,6 +610,11 @@ class MultiViewWidget(QWidget):
         self.sidebar_btn.clicked.connect(self.sidebarToggleRequested.emit)
         cb.addWidget(self.sidebar_btn)
 
+        self.autohide_btn = self._icon_button("eye", "Auto-ocultar esta barra")
+        self.autohide_btn.setCheckable(True)
+        self.autohide_btn.clicked.connect(self._toggle_autohide)
+        cb.addWidget(self.autohide_btn)
+
         self.fullscreen_btn = self._icon_button("fullscreen", "Tela cheia (F / Esc para sair)")
         self.fullscreen_btn.clicked.connect(self.fullscreenRequested.emit)
         cb.addWidget(self.fullscreen_btn)
@@ -607,6 +622,7 @@ class MultiViewWidget(QWidget):
         root.addWidget(self.bar)
 
         self._apply_audio_routing()
+        self._apply_autohide()
         self._sync_controls()
 
     # -- helpers de UI -------------------------------------------------------
@@ -665,6 +681,8 @@ class MultiViewWidget(QWidget):
         if empty != self._empty:
             self._empty = empty
             self.emptyChanged.emit(empty)
+            # Sem telas a barra fica sempre visível; com telas, retoma o auto-hide.
+            self._apply_autohide()
 
     # -- seleção / áudio -------------------------------------------------------
     def _on_tile_activated(self, idx: int) -> None:
@@ -1316,3 +1334,72 @@ class MultiViewWidget(QWidget):
     def set_fullscreen_state(self, on: bool) -> None:
         self.fullscreen_btn.setIcon(icon("fullscreen_exit" if on else "fullscreen", "#efeff1", 20))
         self.fullscreen_btn.setToolTip("Sair da tela cheia (Esc / F)" if on else "Tela cheia (F / Esc para sair)")
+
+    # -- auto-hide da barra de controles ----------------------------------------
+    def _toggle_autohide(self) -> None:
+        self.set_autohide(not self._autohide_enabled)
+
+    def set_autohide(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._autohide_enabled and self.autohide_btn.isChecked() == enabled:
+            self._apply_autohide()
+            return
+        self._autohide_enabled = enabled
+        settings = config.load_settings()
+        settings["controls_autohide"] = enabled
+        config.save_settings(settings)
+        self._apply_autohide()
+
+    def autohide_enabled(self) -> bool:
+        return self._autohide_enabled
+
+    def _apply_autohide(self) -> None:
+        on = self._autohide_enabled
+        self.autohide_btn.setChecked(on)
+        self.autohide_btn.setIcon(icon("eye", "#ff7a1a" if on else "#efeff1", 20))
+        self.autohide_btn.setToolTip(
+            "Auto-ocultar a barra: ativado (mova o mouse para mostrar)"
+            if on else "Auto-ocultar esta barra"
+        )
+        self._autohide_idle_ms = 0
+        self._last_cursor = None
+        if on and not self._empty:
+            self._set_bar_visible(True)
+            self._autohide_timer.start()
+        else:
+            self._autohide_timer.stop()
+            self._set_bar_visible(True)
+
+    def _set_bar_visible(self, visible: bool) -> None:
+        if self._bar_shown != visible:
+            self._bar_shown = visible
+            self.bar.setVisible(visible)
+
+    def _on_autohide_tick(self) -> None:
+        from PySide6.QtGui import QCursor
+
+        try:
+            local = self.mapFromGlobal(QCursor.pos())
+        except Exception:  # noqa: BLE001
+            return
+        self._autohide_step(local)
+
+    def _autohide_step(self, local: QPoint) -> None:
+        """Decide mostrar/ocultar a barra a partir da posição local do cursor."""
+        if not self._autohide_enabled or self._empty:
+            self._autohide_timer.stop()
+            self._set_bar_visible(True)
+            return
+        inside = self.rect().contains(local)
+        moved = self._last_cursor is None or (local - self._last_cursor).manhattanLength() > 2
+        self._last_cursor = local
+        over_bar = self._bar_shown and self.bar.geometry().contains(local)
+        # Também revela ao aproximar do rodapé (faixa de 64px acima da barra).
+        near_bottom = inside and local.y() >= self.height() - (self.bar.height() + 64)
+        if inside and (moved or over_bar or near_bottom):
+            self._autohide_idle_ms = 0
+            self._set_bar_visible(True)
+        else:
+            self._autohide_idle_ms += self._autohide_timer.interval()
+            if self._autohide_idle_ms >= 2500:
+                self._set_bar_visible(False)
