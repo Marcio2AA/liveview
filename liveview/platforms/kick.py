@@ -469,6 +469,12 @@ class KickAdapter(PlatformAdapter):
     def get_featured(self, language: str = "pt") -> list[dict]:
         return self.api.get_featured(language)
 
+    def get_categories(self, limit: int = 50) -> list[dict]:
+        return self.api.get_categories(limit)
+
+    def get_category_streams(self, slug: str, limit: int = 50) -> list[dict]:
+        return self.api.get_category_streams(slug, limit)
+
     def search(self, query: str) -> list[dict]:
         return self.api.search_channels(query)
 

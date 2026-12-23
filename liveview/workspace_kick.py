@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .cards import AsyncCover, CardGrid, ChannelRow, VideoRow, chip_button, page_header
+from .cards import AsyncCover, CardGrid, CategoryGrid, ChannelRow, VideoRow, chip_button, page_header
 from .icons import icon
 from .platforms.kick import ACCENT, KickAdapter
 from .util import ellipsis, format_clock, format_count, format_datetime_pt, format_duration_ms
@@ -125,6 +125,10 @@ class KickWorkspace(PlatformWorkspace):
         self._following_dirty = True
         self._explore_loaded = False
         self._explore_gen = 0
+        self._categories_loaded = False
+        self._categories_gen = 0
+        self._cat_streams_gen = 0
+        self._current_cat: dict | None = None
         self._following_gen = 0
         self._search_gen = 0
         self._channel_gen = 0
@@ -140,10 +144,15 @@ class KickWorkspace(PlatformWorkspace):
     # Páginas
     # ======================================================================
     def nav_items(self) -> list[tuple[str, str, str]]:
-        return [("explore", "Em alta", "trending"), ("following", "Seguindo", "heart")]
+        return [
+            ("explore", "Em alta", "trending"),
+            ("categories", "Categorias", "grid"),
+            ("following", "Seguindo", "heart"),
+        ]
 
     def _build_pages(self) -> None:
         self.register_page("explore", self._build_explore_page())
+        self.register_page("categories", self._build_categories_page())
         self.register_page("following", self._build_following_page())
         self.register_page("search", self._build_search_page())
         self.register_page("channel", self._build_channel_page())
@@ -217,6 +226,150 @@ class KickWorkspace(PlatformWorkspace):
     def _on_show_explore(self) -> None:
         if not self._explore_loaded and not self.explore_grid.items():
             self._load_explore()
+
+    # ---- Categorias -----------------------------------------------------
+    def _build_categories_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 12, 20, 8)
+        lay.setSpacing(8)
+        self.cat_stack = QStackedWidget()
+
+        # view 0: grade de categorias
+        cats_host = QWidget()
+        cl = QVBoxLayout(cats_host)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(8)
+        self.cat_refresh = QPushButton("Atualizar")
+        self.cat_refresh.setIcon(icon("refresh", "#efeff1", 15))
+        self.cat_refresh.setIconSize(QSize(15, 15))
+        self.cat_refresh.setCursor(Qt.PointingHandCursor)
+        self.cat_refresh.clicked.connect(self._load_categories)
+        head, _ = page_header("Categorias", "Categorias mais vistas na Kick agora",
+                              right_widgets=[self.cat_refresh])
+        cl.addWidget(head)
+        self.cat_status = QLabel("")
+        self.cat_status.setObjectName("mutedSmall")
+        cl.addWidget(self.cat_status)
+        self.cat_grid = CategoryGrid(self.loader)
+        self.cat_grid.categoryClicked.connect(self._on_category_clicked)
+        cl.addWidget(self.cat_grid, 1)
+        self.cat_stack.addWidget(cats_host)
+
+        # view 1: lives da categoria selecionada
+        streams_host = QWidget()
+        sl = QVBoxLayout(streams_host)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(8)
+        top = QHBoxLayout()
+        self.cat_back = QPushButton("  Categorias")
+        self.cat_back.setObjectName("ghostBtn")
+        self.cat_back.setIcon(icon("chevron_left", "#efeff1", 16))
+        self.cat_back.setIconSize(QSize(16, 16))
+        self.cat_back.setCursor(Qt.PointingHandCursor)
+        self.cat_back.clicked.connect(lambda: self.cat_stack.setCurrentIndex(0))
+        top.addWidget(self.cat_back, 0, Qt.AlignLeft)
+        self.cat_title = QLabel("Categoria")
+        self.cat_title.setStyleSheet("font-size: 18px; font-weight: 800; color: #efeff1;")
+        top.addWidget(self.cat_title)
+        top.addStretch(1)
+        self.cat_streams_refresh = QPushButton("Atualizar")
+        self.cat_streams_refresh.setIcon(icon("refresh", "#efeff1", 15))
+        self.cat_streams_refresh.setIconSize(QSize(15, 15))
+        self.cat_streams_refresh.setCursor(Qt.PointingHandCursor)
+        self.cat_streams_refresh.clicked.connect(
+            lambda: self._load_category_streams(str((self._current_cat or {}).get("slug") or "")))
+        top.addWidget(self.cat_streams_refresh)
+        sl.addLayout(top)
+        self.cat_streams_status = QLabel("")
+        self.cat_streams_status.setObjectName("mutedSmall")
+        sl.addWidget(self.cat_streams_status)
+        self.cat_streams_grid = CardGrid(self.loader, show_channel_btn=True)
+        self.cat_streams_grid.playRequested.connect(lambda item: self.play_item(item))
+        self.cat_streams_grid.multiRequested.connect(lambda item: self.play_item(item, multiview=True))
+        self.cat_streams_grid.channelRequested.connect(
+            lambda item: self.open_channel(str(item.get("channel_slug") or "")))
+        sl.addWidget(self.cat_streams_grid, 1)
+        self.cat_stack.addWidget(streams_host)
+
+        lay.addWidget(self.cat_stack, 1)
+        return page
+
+    def _on_show_categories(self) -> None:
+        if not self._categories_loaded and not self.cat_grid.items():
+            self._load_categories()
+
+    def _load_categories(self) -> None:
+        self._categories_gen += 1
+        gen = self._categories_gen
+        self.cat_refresh.setEnabled(False)
+        if not self.cat_grid.items():
+            self.cat_status.setText("Carregando categorias…")
+            self.cat_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.kick.get_categories(60),
+                  on_done=lambda items, g=gen: self._on_categories(items, g),
+                  on_error=lambda msg, tb, g=gen: self._on_categories_error(msg, g))
+
+    def _on_categories(self, items: list[dict], gen: int) -> None:
+        if gen != self._categories_gen:
+            return
+        self.cat_refresh.setEnabled(True)
+        self._categories_loaded = True
+        self.cat_grid.set_items(items or [], empty_text="Nenhuma categoria encontrada.")
+        if items:
+            self.cat_status.setText(f"{len(items)} categorias mais vistas agora")
+            self.cat_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        else:
+            self.cat_status.setText("Nenhuma categoria encontrada.")
+            self.cat_status.setStyleSheet("color: #ff9a1f; font-size: 12px;")
+
+    def _on_categories_error(self, message: str, gen: int) -> None:
+        if gen != self._categories_gen:
+            return
+        self.cat_refresh.setEnabled(True)
+        self.cat_status.setText(f"Não foi possível carregar as categorias: {message}")
+        self.cat_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        self.cat_status.setWordWrap(True)
+
+    def _on_category_clicked(self, cat: dict) -> None:
+        self._current_cat = cat
+        self.cat_title.setText(str(cat.get("name") or "Categoria"))
+        self.cat_streams_grid.set_items([])
+        self.cat_stack.setCurrentIndex(1)
+        self._load_category_streams(str(cat.get("slug") or ""))
+
+    def _load_category_streams(self, slug: str) -> None:
+        if not slug:
+            return
+        self._cat_streams_gen += 1
+        gen = self._cat_streams_gen
+        self.cat_streams_refresh.setEnabled(False)
+        self.cat_streams_status.setText("Carregando lives desta categoria…")
+        self.cat_streams_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        run_async(lambda: self.kick.get_category_streams(slug, 50),
+                  on_done=lambda items, g=gen: self._on_category_streams(items, g),
+                  on_error=lambda msg, tb, g=gen: self._on_category_streams_error(msg, g))
+
+    def _on_category_streams(self, items: list[dict], gen: int) -> None:
+        if gen != self._cat_streams_gen:
+            return
+        self.cat_streams_refresh.setEnabled(True)
+        norm = [live_item_from_featured(it) for it in (items or []) if it.get("slug")]
+        self.cat_streams_grid.set_items(norm, empty_text="Nenhuma live ao vivo nesta categoria agora.")
+        if norm:
+            self.cat_streams_status.setText(f"{len(norm)} lives ao vivo")
+            self.cat_streams_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
+        else:
+            self.cat_streams_status.setText("Nenhuma live ao vivo nesta categoria agora.")
+            self.cat_streams_status.setStyleSheet("color: #ff9a1f; font-size: 12px;")
+
+    def _on_category_streams_error(self, message: str, gen: int) -> None:
+        if gen != self._cat_streams_gen:
+            return
+        self.cat_streams_refresh.setEnabled(True)
+        self.cat_streams_status.setText(f"Não foi possível carregar as lives: {message}")
+        self.cat_streams_status.setStyleSheet("color: #ff8080; font-size: 12px;")
+        self.cat_streams_status.setWordWrap(True)
 
     # ---- Seguindo -------------------------------------------------------
     def _build_following_page(self) -> QWidget:

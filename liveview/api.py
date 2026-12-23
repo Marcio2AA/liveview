@@ -342,6 +342,56 @@ def normalize_livestream(ls: dict) -> dict | None:
     }
 
 
+def normalize_category_livestream(ls: dict) -> dict | None:
+    """Live vinda de /stream/livestreams/<slug> (formato com channel.user)."""
+    if not isinstance(ls, dict):
+        return None
+    ch = ls.get("channel") if isinstance(ls.get("channel"), dict) else {}
+    user = ch.get("user") if isinstance(ch.get("user"), dict) else {}
+    slug = ch.get("slug") or ls.get("slug") or ""
+    if not slug:
+        return None
+    cats = ls.get("categories") if isinstance(ls.get("categories"), list) else []
+    cat0 = cats[0] if cats and isinstance(cats[0], dict) else {}
+    thumb = ls.get("thumbnail") if isinstance(ls.get("thumbnail"), dict) else {}
+    thumb_url = thumb.get("src") or ""
+    if not thumb_url and ch.get("id"):
+        thumb_url = f"{WEB_BASE}/api/v1/channels/{ch.get('id')}/thumbnail.jpeg?height=720"
+    return {
+        "slug": slug,
+        "username": user.get("username") or ch.get("slug") or slug,
+        "verified": bool(ch.get("verified")),
+        "avatar": user.get("profilepic") or user.get("profile_pic") or "",
+        "title": ls.get("session_title") or ls.get("title") or "",
+        "category": cat0.get("name") or "",
+        "category_slug": cat0.get("slug") or "",
+        "viewers": _as_int(ls.get("viewers") or ls.get("viewer_count")),
+        "thumbnail": thumb_url,
+        "language": ls.get("language") or "",
+        "is_live": True,
+        "start_time": ls.get("start_time") or "",
+        "channel_id": _as_int(ch.get("id")),
+    }
+
+
+def normalize_subcategory(c: dict) -> dict | None:
+    """Subcategoria (jogo/assunto) de /api/v1/subcategories."""
+    if not isinstance(c, dict):
+        return None
+    slug = str(c.get("slug") or "")
+    if not slug:
+        return None
+    banner = c.get("banner") if isinstance(c.get("banner"), dict) else {}
+    parent = c.get("category") if isinstance(c.get("category"), dict) else {}
+    return {
+        "name": str(c.get("name") or slug),
+        "slug": slug,
+        "viewers": _as_int(c.get("viewers")),
+        "box_art": str(banner.get("url") or ""),
+        "icon": str(c.get("icon") or parent.get("icon") or ""),
+    }
+
+
 def normalize_followed_item(item: dict) -> dict | None:
     if not isinstance(item, dict):
         return None
@@ -679,6 +729,27 @@ class KickAPI:
         if not any_success and errors:
             raise errors[-1]
         return []
+
+    def get_categories(self, limit: int = 50) -> list[dict]:
+        """Subcategorias (jogos/assuntos) mais vistas na Kick, como na página Categorias."""
+        data = self._call("GET", f"{KICK_BASE}/api/v1/subcategories",
+                          params={"page": 1, "limit": int(limit)})
+        rows = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            return []
+        return [x for x in (normalize_subcategory(c) for c in rows) if x]
+
+    def get_category_streams(self, slug: str, limit: int = 50) -> list[dict]:
+        """Lives ao vivo numa subcategoria (ordenadas por espectadores)."""
+        slug = (slug or "").strip()
+        if not slug:
+            return []
+        data = self._call("GET", f"{KICK_BASE}/stream/livestreams/{slug}",
+                          params={"sort": "desc", "page": 1, "limit": int(limit)})
+        rows = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            return []
+        return [x for x in (normalize_category_livestream(it) for it in rows) if x]
 
     def search_channels(self, query: str) -> list[dict]:
         query = (query or "").strip()

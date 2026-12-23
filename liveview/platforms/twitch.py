@@ -147,6 +147,33 @@ query Search($q: String!) {
 }
 """
 
+Q_TOP_CATEGORIES = """
+query TopCategories($first: Int) {
+  games(first: $first, options: {sort: VIEWER_COUNT}) {
+    edges {
+      node { id name displayName slug viewersCount boxArtURL(width: 144, height: 192) }
+    }
+  }
+}
+"""
+
+Q_CATEGORY_STREAMS = """
+query CategoryStreams($slug: String, $first: Int) {
+  game(slug: $slug) {
+    id displayName
+    streams(first: $first) {
+      edges {
+        node {
+          id title viewersCount previewImageURL(width: 640, height: 360) createdAt
+          broadcaster { id login displayName profileImageURL(width: 300) }
+          game { id name displayName slug }
+        }
+      }
+    }
+  }
+}
+"""
+
 Q_CURRENT_USER = """
 query CoreAuthCurrentUser {
   currentUser {
@@ -292,6 +319,56 @@ class TwitchClient:
                 "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
                 "avatar": str(bc.get("profileImageURL") or ""),
                 "category": str(game.get("displayName") or game.get("name") or ""),
+                "created_at": node.get("createdAt") or "",
+            })
+        return out
+
+    def top_categories(self, first: int = 48) -> list[dict]:
+        data = self.gql(Q_TOP_CATEGORIES, {"first": int(first)})
+        edges = (((data.get("data") or {}).get("games") or {}).get("edges") or [])
+        out: list[dict] = []
+        for e in edges:
+            node = e.get("node") if isinstance(e, dict) else None
+            if not isinstance(node, dict):
+                continue
+            slug = str(node.get("slug") or "")
+            if not slug:
+                continue
+            out.append({
+                "name": str(node.get("displayName") or node.get("name") or slug),
+                "slug": slug,
+                "viewers": node.get("viewersCount") or 0,
+                "box_art": str(node.get("boxArtURL") or "").replace("{width}", "144").replace("{height}", "192"),
+            })
+        return out
+
+    def category_streams(self, slug: str, first: int = 30) -> list[dict]:
+        slug = (slug or "").strip()
+        if not slug:
+            return []
+        data = self.gql(Q_CATEGORY_STREAMS, {"slug": slug, "first": int(first)})
+        game = (data.get("data") or {}).get("game") or {}
+        edges = ((game.get("streams") or {}).get("edges") or [])
+        out: list[dict] = []
+        for e in edges:
+            node = e.get("node") if isinstance(e, dict) else None
+            if not isinstance(node, dict):
+                continue
+            bc = node.get("broadcaster") if isinstance(node.get("broadcaster"), dict) else {}
+            login = bc.get("login") or ""
+            if not login:
+                continue
+            g = node.get("game") if isinstance(node.get("game"), dict) else {}
+            out.append({
+                "id": str(node.get("id") or ""),
+                "login": login,
+                "display_name": bc.get("displayName") or login,
+                "channel_id": str(bc.get("id") or ""),
+                "title": str(node.get("title") or ""),
+                "viewers": node.get("viewersCount") or 0,
+                "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
+                "avatar": str(bc.get("profileImageURL") or ""),
+                "category": str(g.get("displayName") or g.get("name") or game.get("displayName") or ""),
                 "created_at": node.get("createdAt") or "",
             })
         return out
@@ -1300,6 +1377,12 @@ class TwitchAdapter(PlatformAdapter):
     # ---- descoberta / canais ------------------------------------------------
     def top_streams(self) -> list[dict]:
         return self.client.top_streams(24)
+
+    def top_categories(self, first: int = 48) -> list[dict]:
+        return self.client.top_categories(first)
+
+    def category_streams(self, slug: str, first: int = 30) -> list[dict]:
+        return self.client.category_streams(slug, first)
 
     def search(self, query: str) -> list[dict]:
         return self.client.search_channels(query)

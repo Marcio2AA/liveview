@@ -1061,3 +1061,111 @@ def page_header(title: str, subtitle: str = "", *, right_widgets: list[QWidget] 
         row.addWidget(w, 0, Qt.AlignTop)
     outer.addLayout(row)
     return host, outer
+
+
+# ---------------------------------------------------------------------------
+# Categorias (Kick/Twitch): grade de box art clicável
+# ---------------------------------------------------------------------------
+
+class CategoryCard(ClickableFrame):
+    """Cartão de categoria: box art + nome + espectadores. Emite `clicked`."""
+
+    CARD_W = 150
+    COVER_H = 200
+
+    def __init__(self, item: dict, loader, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("categoryCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedWidth(self.CARD_W)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(5)
+        self.cover = AsyncCover(radius=10)
+        self.cover.setFixedSize(self.CARD_W, self.COVER_H)
+        self.cover.set_source(str(item.get("box_art") or ""), loader, initial=str(item.get("name") or ""))
+        lay.addWidget(self.cover)
+        name = ElidedLabel(str(item.get("name") or ""))
+        name.setStyleSheet("font-size: 13px; font-weight: 700; color: #efeff1;")
+        lay.addWidget(name)
+        viewers = item.get("viewers")
+        sub = QLabel(f"{format_count(viewers)} espectadores" if viewers else "")
+        sub.setObjectName("mutedSmall")
+        lay.addWidget(sub)
+
+
+class CategoryGrid(QWidget):
+    """Grade responsiva de `CategoryCard` numa área de rolagem (lista pequena)."""
+
+    categoryClicked = Signal(dict)
+
+    def __init__(self, loader, parent: QWidget | None = None, *, max_cols: int = 7) -> None:
+        super().__init__(parent)
+        self.loader = loader
+        self.max_cols = max_cols
+        self._items: list[dict] = []
+        self._cards: list[CategoryCard] = []
+        self._cols = 0
+        self._empty_label: QLabel | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.host = QWidget()
+        self.grid = QGridLayout(self.host)
+        self.grid.setContentsMargins(0, 6, 8, 18)
+        self.grid.setHorizontalSpacing(16)
+        self.grid.setVerticalSpacing(16)
+        self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.scroll.setWidget(self.host)
+        lay.addWidget(self.scroll, 1)
+
+    def items(self) -> list[dict]:
+        return list(self._items)
+
+    def set_items(self, items: list[dict], *, empty_text: str = "Nenhuma categoria encontrada.") -> None:
+        for c in self._cards:
+            self.grid.removeWidget(c)
+            c.setParent(None)
+            c.deleteLater()
+        self._cards = []
+        if self._empty_label is not None:
+            self.grid.removeWidget(self._empty_label)
+            self._empty_label.setParent(None)
+            self._empty_label.deleteLater()
+            self._empty_label = None
+        self._items = list(items or [])
+        self._cols = 0
+        if not self._items:
+            self._empty_label = QLabel(empty_text)
+            self._empty_label.setObjectName("muted")
+            self._empty_label.setWordWrap(True)
+            self._empty_label.setStyleSheet("padding: 28px 8px;")
+            self.grid.addWidget(self._empty_label, 0, 0)
+            return
+        for it in self._items:
+            card = CategoryCard(it, self.loader)
+            card.clicked.connect(lambda _=None, data=it: self.categoryClicked.emit(data))
+            self._cards.append(card)
+        self._relayout()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._relayout()
+
+    def _relayout(self) -> None:
+        if not self._cards:
+            return
+        step = CategoryCard.CARD_W + 16
+        width = self.scroll.viewport().width() or self.width()
+        cols = max(1, min(self.max_cols, (width + 16) // step))
+        if cols == self._cols:
+            return
+        self._cols = cols
+        for i, card in enumerate(self._cards):
+            self.grid.addWidget(card, i // cols, i % cols)
