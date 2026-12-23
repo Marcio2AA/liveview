@@ -33,7 +33,7 @@ PLATFORM_HOVER = {"twitch": "#a970ff", "kick": "#7cff4a", "youtube": "#ff3355"}
 PLATFORM_FG = {"twitch": "#ffffff", "kick": "#0e0e10", "youtube": "#ffffff"}
 APP_ACCENT = "#ff7a1a"
 APP_ACCENT_HOVER = "#ff963f"
-FOLLOWED_TITLES = {"twitch": "CANAIS SEGUIDOS", "kick": "CANAIS SEGUIDOS", "youtube": "INSCRIÇÕES DO YOUTUBE"}
+FOLLOWED_TITLES = {"twitch": "CANAIS SEGUIDOS", "kick": "CANAIS SEGUIDOS", "youtube": "INSCRIÇÕES"}
 SEARCH_PLACEHOLDERS = {"twitch": "Buscar na Twitch", "kick": "Buscar na Kick", "youtube": "Buscar no YouTube"}
 
 

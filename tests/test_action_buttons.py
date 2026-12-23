@@ -76,6 +76,19 @@ class ActionButtonTests(unittest.TestCase):
             mv.set_chat_visible(False)
             self.assertFalse(mv.chat_btn.property("active"))
 
+    def test_titulo_da_barra_lateral_cabe_ao_lado_de_atualizar(self) -> None:
+        from liveview.sidebar import FOLLOWED_TITLES, Sidebar
+        from liveview.theme import QSS
+        side = Sidebar()
+        side.setStyleSheet(QSS)
+        side.show()
+        self.addCleanup(side.deleteLater)
+        for platform, title in FOLLOWED_TITLES.items():
+            side.section_title.setText(title)
+            _APP.processEvents()
+            self.assertGreaterEqual(side.section_title.width(), side.section_title.sizeHint().width(), platform)
+        self.assertEqual(side.refresh_btn.text(), "Atualizar")
+
 
 if __name__ == "__main__":
     unittest.main()
