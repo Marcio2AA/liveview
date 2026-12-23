@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .buttons import nav_icon, refresh_button
+from .buttons import auto_fit, nav_icon, refresh_button
 from .icons import icon
 from .util import format_count
 from .widgets import AvatarWidget, ClickableFrame, ElidedLabel
@@ -326,6 +326,9 @@ class Sidebar(QFrame):
         self.refresh_btn.clicked.connect(self.refreshRequested.emit)
         sec_row.addWidget(self.refresh_btn)
         root.addLayout(sec_row)
+        # a largura do título depende da fonte do sistema: se não couber, o botão fica só com o ícone
+        margins = root.contentsMargins()
+        auto_fit(self, sec_row, [self.refresh_btn], reserve=margins.left() + margins.right())
 
         # ---- lista (ao vivo primeiro) ---------------------------------------------------
         self.scroll = QScrollArea()
