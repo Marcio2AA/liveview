@@ -9,8 +9,10 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
-from liveview import safari_cookies, win_appbound
+from liveview import browsers, safari_cookies, win_appbound
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +100,46 @@ class SafariCookieTests(unittest.TestCase):
     def test_parse_rejeita_lixo(self) -> None:
         self.assertEqual(safari_cookies.parse_binarycookies(b""), [])
         self.assertEqual(safari_cookies.parse_binarycookies(b"not a cookie file"), [])
+
+
+class MacKeychainTests(unittest.TestCase):
+    """O segredo do Chrome no macOS deve ser buscado no login keychain explícito."""
+
+    def setUp(self) -> None:
+        browsers._MAC_SECRET_CACHE.clear()
+
+    def tearDown(self) -> None:
+        browsers._MAC_SECRET_CACHE.clear()
+
+    def test_usa_login_keychain_explicito(self) -> None:
+        login_kc = "/Users/x/Library/Keychains/login.keychain-db"
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            # Só devolve o segredo quando o login keychain é passado explicitamente
+            # (reproduz o bug: a busca padrão não acha o item).
+            if login_kc in cmd and "-s" in cmd:
+                return SimpleNamespace(returncode=0, stdout="s3cr3t-base64\n", stderr="")
+            return SimpleNamespace(returncode=44, stdout="", stderr="not found")
+
+        with mock.patch.object(browsers, "_login_keychains", return_value=[login_kc]), \
+             mock.patch.object(browsers.subprocess, "run", side_effect=fake_run):
+            secret = browsers._macos_keychain_secret("chrome")
+
+        self.assertEqual(secret, "s3cr3t-base64")
+        self.assertTrue(any(login_kc in c for c in calls),
+                        "deveria ter consultado o login keychain explicitamente")
+        # O serviço correto do Chrome foi usado.
+        self.assertTrue(any("Chrome Safe Storage" in c for c in calls))
+
+    def test_sem_segredo_retorna_vazio(self) -> None:
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(returncode=44, stdout="", stderr="not found")
+
+        with mock.patch.object(browsers, "_login_keychains", return_value=[]), \
+             mock.patch.object(browsers.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(browsers._macos_keychain_secret("chrome"), "")
 
 
 class WinAppBoundTests(unittest.TestCase):
