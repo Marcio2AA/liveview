@@ -11,7 +11,10 @@ compartilhado) e continuam enxergando `self.mv` e `self.chat_hub` através do pl
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+import time
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
 from .platforms.base import PlatformAdapter, PlaybackPlan, StreamRequest
@@ -33,6 +36,8 @@ class PlatformWorkspace(QWidget):
         self.account: dict | None = adapter.account
         self._pages: dict[str, QWidget] = {}
         self._current_page = ""
+        self._pending_follow: tuple[str, bool, float] | None = None  # (canal, seguir?, prazo)
+        QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -109,6 +114,42 @@ class PlatformWorkspace(QWidget):
 
     def play_request(self, request: StreamRequest, *, multiview: bool = False, slot: int | None = None) -> None:
         self.player.play(request, multiview=multiview, slot=slot)
+
+    # -- seguir pelo navegador (quando a plataforma barra a ação pelo app) ---------------
+    def follow_in_browser(self, url: str, channel: str, do_follow: bool) -> None:
+        """Abre o canal no navegador para a pessoa seguir por lá; o app confere ao voltar o foco."""
+        action = "Seguir" if do_follow else "deixar de seguir"
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.toastRequested.emit(f"Abra {url} no navegador e clique em {action}.")
+        else:
+            self.toastRequested.emit(
+                f"{self.adapter.name} só aceita isso pelo navegador. Abri o canal: clique em {action} por lá.")
+        self._pending_follow = (channel, do_follow, time.monotonic() + 600)
+
+    def _on_app_state(self, state) -> None:
+        if state != Qt.ApplicationActive or self._pending_follow is None:
+            return
+        if time.monotonic() > self._pending_follow[2]:
+            self._pending_follow = None
+            return
+        self._load_following(force=True)
+
+    def _sync_followed_channel(self, followed: set[str]) -> None:
+        """Lista de seguidos recarregada: confirma a ação que ficou pendente no navegador."""
+        if self._pending_follow is None:
+            return
+        channel, do_follow, _deadline = self._pending_follow
+        if (channel in followed) != do_follow:
+            return
+        self._pending_follow = None
+        if channel == self._open_channel_key():
+            self._channel_following = do_follow
+        self.followedChanged.emit()
+        self.toastRequested.emit(f"Agora você segue {channel}." if do_follow else f"Você deixou de seguir {channel}.")
+
+    def _open_channel_key(self) -> str:
+        """Identificador do canal aberto na página Canal."""
+        return ""
 
     # -- hooks do player (chamados pelo MainWindow) -----------------------------------
     def on_player_stream(self, request: StreamRequest, plan: PlaybackPlan) -> None:

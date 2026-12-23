@@ -148,23 +148,38 @@ query Search($q: String!) {
 """
 
 Q_TOP_CATEGORIES = """
-query TopCategories($first: Int) {
-  games(first: $first, options: {sort: VIEWER_COUNT}) {
+query TopCategories($first: Int, $after: Cursor) {
+  games(first: $first, after: $after, options: {sort: VIEWER_COUNT}) {
+    pageInfo { hasNextPage }
     edges {
-      node { id name displayName slug viewersCount boxArtURL(width: 144, height: 192) }
+      cursor
+      node { id name displayName slug viewersCount boxArtURL(width: 285, height: 380) }
+    }
+  }
+}
+"""
+
+Q_SEARCH_CATEGORIES = """
+query SearchCategories($q: String!, $first: Int) {
+  searchCategories(query: $q, first: $first) {
+    edges {
+      node { id name displayName slug viewersCount boxArtURL(width: 285, height: 380) }
     }
   }
 }
 """
 
 Q_CATEGORY_STREAMS = """
-query CategoryStreams($slug: String, $first: Int) {
+query CategoryStreams($slug: String, $first: Int, $after: Cursor, $options: GameStreamOptions) {
   game(slug: $slug) {
     id displayName
-    streams(first: $first) {
+    streams(first: $first, after: $after, options: $options) {
+      pageInfo { hasNextPage }
       edges {
+        cursor
         node {
           id title viewersCount previewImageURL(width: 640, height: 360) createdAt
+          freeformTags { name }
           broadcaster { id login displayName profileImageURL(width: 300) }
           game { id name displayName slug }
         }
@@ -243,10 +258,12 @@ mutation UnfollowUser($input: UnfollowUserInput!) {
 
 
 class TwitchAPIError(Exception):
-    def __init__(self, message: str, status: int | None = None, auth_error: bool = False) -> None:
+    def __init__(self, message: str, status: int | None = None, auth_error: bool = False,
+                 blocked: bool = False) -> None:
         super().__init__(message)
         self.status = status
         self.auth_error = auth_error
+        self.blocked = blocked  # barrado pela verificação de integridade: só o navegador consegue
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +309,8 @@ class TwitchClient:
             if code == "IntegrityCheckFailed" and not _retry:
                 other = CLIENT_ID_FALLBACK if client_id != CLIENT_ID_FALLBACK else CLIENT_ID
                 return self.gql(query, variables, auth=auth, client_id=other, _retry=True)
-            raise TwitchAPIError(f"Twitch retornou um erro ({msg}).", status=200)
+            raise TwitchAPIError(f"Twitch retornou um erro ({msg}).", status=200,
+                                 blocked=code == "IntegrityCheckFailed")
         return data
 
     # -- leituras públicas -----------------------------------------------------
@@ -323,9 +341,18 @@ class TwitchClient:
             })
         return out
 
-    def top_categories(self, first: int = 48) -> list[dict]:
-        data = self.gql(Q_TOP_CATEGORIES, {"first": int(first)})
-        edges = (((data.get("data") or {}).get("games") or {}).get("edges") or [])
+    @staticmethod
+    def _next_cursor(connection: dict, previous: str) -> str:
+        """Cursor da próxima página de uma conexão GraphQL (vazio = acabou)."""
+        edges = connection.get("edges") or []
+        if not edges or not (connection.get("pageInfo") or {}).get("hasNextPage"):
+            return ""
+        cursor = next((str(e["cursor"]) for e in reversed(edges)
+                       if isinstance(e, dict) and e.get("cursor")), "")
+        return cursor if cursor != previous else ""
+
+    @staticmethod
+    def _categories_from_edges(edges: list) -> list[dict]:
         out: list[dict] = []
         for e in edges:
             node = e.get("node") if isinstance(e, dict) else None
@@ -335,20 +362,43 @@ class TwitchClient:
             if not slug:
                 continue
             out.append({
+                "id": str(node.get("id") or ""),
                 "name": str(node.get("displayName") or node.get("name") or slug),
                 "slug": slug,
                 "viewers": node.get("viewersCount") or 0,
-                "box_art": str(node.get("boxArtURL") or "").replace("{width}", "144").replace("{height}", "192"),
+                "box_art": str(node.get("boxArtURL") or "").replace("{width}", "285").replace("{height}", "380"),
             })
         return out
 
-    def category_streams(self, slug: str, first: int = 30) -> list[dict]:
+    def top_categories(self, *, cursor: str = "", first: int = 48) -> dict:
+        """Uma página das categorias mais vistas: {"items", "cursor"} (cursor vazio = acabou)."""
+        data = self.gql(Q_TOP_CATEGORIES, {"first": int(first), "after": cursor or None})
+        games = (data.get("data") or {}).get("games") or {}
+        return {"items": self._categories_from_edges(games.get("edges") or []),
+                "cursor": self._next_cursor(games, cursor)}
+
+    def search_categories(self, query: str, first: int = 40) -> list[dict]:
+        query = (query or "").strip()
+        if not query:
+            return []
+        data = self.gql(Q_SEARCH_CATEGORIES, {"q": query, "first": int(first)})
+        found = (data.get("data") or {}).get("searchCategories") or {}
+        return self._categories_from_edges(found.get("edges") or [])
+
+    def category_streams(self, slug: str, *, cursor: str = "", limit: int = 50,
+                         language: str = "", sort: str = "") -> dict:
+        """Uma página das lives de uma categoria: {"items", "cursor"} (cursor vazio = acabou)."""
         slug = (slug or "").strip()
         if not slug:
-            return []
-        data = self.gql(Q_CATEGORY_STREAMS, {"slug": slug, "first": int(first)})
+            return {"items": [], "cursor": ""}
+        options: dict = {"sort": sort or "VIEWER_COUNT"}
+        if language:
+            options["broadcasterLanguages"] = [language.upper()]
+        data = self.gql(Q_CATEGORY_STREAMS, {
+            "slug": slug, "first": int(limit), "after": cursor or None, "options": options})
         game = (data.get("data") or {}).get("game") or {}
-        edges = ((game.get("streams") or {}).get("edges") or [])
+        streams = game.get("streams") or {}
+        edges = streams.get("edges") or []
         out: list[dict] = []
         for e in edges:
             node = e.get("node") if isinstance(e, dict) else None
@@ -369,9 +419,11 @@ class TwitchClient:
                 "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
                 "avatar": str(bc.get("profileImageURL") or ""),
                 "category": str(g.get("displayName") or g.get("name") or game.get("displayName") or ""),
+                "tags": [str(t["name"]) for t in node.get("freeformTags") or []
+                         if isinstance(t, dict) and t.get("name")],
                 "created_at": node.get("createdAt") or "",
             })
-        return out
+        return {"items": out, "cursor": self._next_cursor(streams, cursor)}
 
     def search_channels(self, query: str) -> list[dict]:
         data = self.gql(Q_SEARCH, {"q": query})
@@ -1378,11 +1430,14 @@ class TwitchAdapter(PlatformAdapter):
     def top_streams(self) -> list[dict]:
         return self.client.top_streams(24)
 
-    def top_categories(self, first: int = 48) -> list[dict]:
-        return self.client.top_categories(first)
+    def top_categories(self, cursor: str = "") -> dict:
+        return self.client.top_categories(cursor=cursor)
 
-    def category_streams(self, slug: str, first: int = 30) -> list[dict]:
-        return self.client.category_streams(slug, first)
+    def search_categories(self, query: str) -> list[dict]:
+        return self.client.search_categories(query)
+
+    def category_streams(self, slug: str, **options) -> dict:
+        return self.client.category_streams(slug, **options)
 
     def search(self, query: str) -> list[dict]:
         return self.client.search_channels(query)

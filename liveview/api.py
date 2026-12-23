@@ -32,12 +32,14 @@ def emote_url(emote_id) -> str:
 
 
 class KickAPIError(Exception):
-    def __init__(self, message: str, status: int | None = None, auth_error: bool = False, raw: str = ""):
+    def __init__(self, message: str, status: int | None = None, auth_error: bool = False, raw: str = "",
+                 blocked: bool = False):
         super().__init__(message)
         self.message = message
         self.status = status
         self.auth_error = auth_error
         self.raw = raw or message
+        self.blocked = blocked  # barrado pela proteção antirrobô: só o navegador consegue
 
 
 # ---------------------------------------------------------------------------
@@ -336,58 +338,29 @@ def normalize_livestream(ls: dict) -> dict | None:
         "viewers": _as_int(ls.get("viewer_count")),
         "thumbnail": thumb_url,
         "language": ls.get("language") or "",
+        "tags": [str(t) for t in ls.get("tags") or [] if isinstance(t, str)],
         "is_live": True,
         "start_time": start,
         "channel_id": _as_int(ch.get("id")),
     }
 
 
-def normalize_category_livestream(ls: dict) -> dict | None:
-    """Live vinda de /stream/livestreams/<slug> (formato com channel.user)."""
-    if not isinstance(ls, dict):
-        return None
-    ch = ls.get("channel") if isinstance(ls.get("channel"), dict) else {}
-    user = ch.get("user") if isinstance(ch.get("user"), dict) else {}
-    slug = ch.get("slug") or ls.get("slug") or ""
-    if not slug:
-        return None
-    cats = ls.get("categories") if isinstance(ls.get("categories"), list) else []
-    cat0 = cats[0] if cats and isinstance(cats[0], dict) else {}
-    thumb = ls.get("thumbnail") if isinstance(ls.get("thumbnail"), dict) else {}
-    thumb_url = thumb.get("src") or ""
-    if not thumb_url and ch.get("id"):
-        thumb_url = f"{WEB_BASE}/api/v1/channels/{ch.get('id')}/thumbnail.jpeg?height=720"
-    return {
-        "slug": slug,
-        "username": user.get("username") or ch.get("slug") or slug,
-        "verified": bool(ch.get("verified")),
-        "avatar": user.get("profilepic") or user.get("profile_pic") or "",
-        "title": ls.get("session_title") or ls.get("title") or "",
-        "category": cat0.get("name") or "",
-        "category_slug": cat0.get("slug") or "",
-        "viewers": _as_int(ls.get("viewers") or ls.get("viewer_count")),
-        "thumbnail": thumb_url,
-        "language": ls.get("language") or "",
-        "is_live": True,
-        "start_time": ls.get("start_time") or "",
-        "channel_id": _as_int(ch.get("id")),
-    }
-
-
 def normalize_subcategory(c: dict) -> dict | None:
-    """Subcategoria (jogo/assunto) de /api/v1/subcategories."""
+    """Subcategoria (jogo/assunto) de /api/v1/subcategories ou da busca de categorias."""
     if not isinstance(c, dict):
         return None
     slug = str(c.get("slug") or "")
     if not slug:
         return None
     banner = c.get("banner") if isinstance(c.get("banner"), dict) else {}
+    thumb = c.get("thumbnail") if isinstance(c.get("thumbnail"), dict) else {}
     parent = c.get("category") if isinstance(c.get("category"), dict) else {}
     return {
+        "id": _as_int(c.get("id")),
         "name": str(c.get("name") or slug),
         "slug": slug,
-        "viewers": _as_int(c.get("viewers")),
-        "box_art": str(banner.get("url") or ""),
+        "viewers": _as_int(c.get("viewers") if c.get("viewers") is not None else c.get("viewer_count")),
+        "box_art": str(banner.get("url") or thumb.get("src") or ""),
         "icon": str(c.get("icon") or parent.get("icon") or ""),
     }
 
@@ -730,26 +703,53 @@ class KickAPI:
             raise errors[-1]
         return []
 
-    def get_categories(self, limit: int = 50) -> list[dict]:
-        """Subcategorias (jogos/assuntos) mais vistas na Kick, como na página Categorias."""
+    def get_categories(self, cursor: str = "") -> dict:
+        """Uma página das categorias mais vistas: {"items", "cursor"} (cursor vazio = acabou)."""
+        page = max(1, _as_int(cursor) or 1)
         data = self._call("GET", f"{KICK_BASE}/api/v1/subcategories",
-                          params={"page": 1, "limit": int(limit)})
+                          params={"page": page, "limit": 32})
+        rows = data.get("data") if isinstance(data, dict) else data
+        items = [x for x in (normalize_subcategory(c) for c in rows) if x] if isinstance(rows, list) else []
+        # além da página 20 a Kick repete a 20ª: `current_page` deixa de acompanhar o pedido
+        current = _as_int(data.get("current_page")) if isinstance(data, dict) else 0
+        if current and current != page:
+            return {"items": [], "cursor": ""}
+        more = bool(items) and isinstance(data, dict) and bool(data.get("next_page_url"))
+        return {"items": items, "cursor": str(page + 1) if more else ""}
+
+    def search_categories(self, query: str) -> list[dict]:
+        query = (query or "").strip()
+        if not query:
+            return []
+        headers = {"Referer": "https://kick.com/", "Accept": "application/json", "x-app-platform": "web"}
+        data = self._call("GET", f"{SEARCH_BASE}/api/v1/categories/search", params={"query": query}, headers=headers)
         rows = data.get("data") if isinstance(data, dict) else data
         if not isinstance(rows, list):
             return []
         return [x for x in (normalize_subcategory(c) for c in rows) if x]
 
-    def get_category_streams(self, slug: str, limit: int = 50) -> list[dict]:
-        """Lives ao vivo numa subcategoria (ordenadas por espectadores)."""
-        slug = (slug or "").strip()
-        if not slug:
-            return []
-        data = self._call("GET", f"{KICK_BASE}/stream/livestreams/{slug}",
-                          params={"sort": "desc", "page": 1, "limit": int(limit)})
-        rows = data.get("data") if isinstance(data, dict) else data
-        if not isinstance(rows, list):
-            return []
-        return [x for x in (normalize_category_livestream(it) for it in rows) if x]
+    def get_category_streams(self, category_id: int, *, cursor: str = "", limit: int = 50,
+                             language: str = "", sort: str = "") -> dict:
+        """Uma página das lives de uma categoria: {"items", "cursor"} (cursor vazio = acabou)."""
+        if not category_id:
+            raise KickAPIError("Categoria inválida.")
+        params: dict[str, Any] = {
+            "category_id": int(category_id), "limit": int(limit), "sort": sort or "viewer_count_desc",
+        }
+        if language:
+            params["language"] = language
+        if cursor:
+            params["after"] = cursor
+        data = self._call("GET", f"{WEB_BASE}/api/v1/livestreams", params=params)
+        body = data.get("data") if isinstance(data, dict) else None
+        body = body if isinstance(body, dict) else {}
+        rows = body.get("livestreams") if isinstance(body.get("livestreams"), list) else []
+        pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        next_cursor = str(pagination.get("next_cursor") or "")
+        return {
+            "items": [x for x in (normalize_livestream(it) for it in rows) if x],
+            "cursor": next_cursor if rows and next_cursor != cursor else "",
+        }
 
     def search_channels(self, query: str) -> list[dict]:
         query = (query or "").strip()
@@ -832,6 +832,8 @@ class KickAPI:
     def _follow_request(self, method: str, slug: str) -> None:
         # O corpo da resposta pode vir vazio; por isso tratamos o status manualmente.
         resp = self._http(method, f"{KICK_BASE}/api/v2/channels/{slug}/follow", auth=True)
+        if resp.status_code in (403, 429) and any(h.lower().startswith("x-kpsdk") for h in resp.headers):
+            raise KickAPIError("O Kick só aceita esta ação pelo navegador.", status=resp.status_code, blocked=True)
         data = _safe_json(resp)
         if resp.status_code >= 400:
             raise self._error_from_response(resp, data)

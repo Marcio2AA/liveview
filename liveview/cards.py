@@ -181,6 +181,17 @@ class LiveCard(ClickableFrame):
     laterToggled = Signal(dict)
 
     BODY_HEIGHT = 70
+    MAX_WIDTH = 360
+
+    @staticmethod
+    def thumb_height_for(width: int) -> int:
+        w = max(140, int(width) - 16)
+        return max(120, min(280, int(round(w * 9 / 16))))
+
+    @classmethod
+    def height_for(cls, width: int) -> int:
+        """Altura do cartão para uma largura (miniatura 16:9 + corpo + margens)."""
+        return 8 + cls.thumb_height_for(width) + 8 + cls.BODY_HEIGHT + 8
 
     def __init__(self, item: dict, loader, parent: QWidget | None = None,
                  *, show_channel_btn: bool = True, show_later: bool = False) -> None:
@@ -188,7 +199,7 @@ class LiveCard(ClickableFrame):
         self.item = item
         self.setObjectName("card")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMaximumWidth(360)
+        self.setMaximumWidth(self.MAX_WIDTH)
         self._hover = False
         self._thumb_h = 160
         self.setFixedHeight(8 + self._thumb_h + 8 + self.BODY_HEIGHT + 8)
@@ -344,12 +355,11 @@ class LiveCard(ClickableFrame):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        w = max(140, self.width() - 16)
-        th = max(120, min(280, int(round(w * 9 / 16))))
+        th = self.thumb_height_for(self.width())
         if th != self._thumb_h:
             self._thumb_h = th
             self.thumb.setFixedHeight(th)
-            self.setFixedHeight(8 + th + 8 + self.BODY_HEIGHT + 8)
+            self.setFixedHeight(self.height_for(self.width()))
 
     def set_later(self, later: bool) -> None:
         if self.later_btn is None:
@@ -555,15 +565,21 @@ class CardGrid(QWidget):
 
     Os cartões são criados sob demanda para a área visível (+ uma linha de folga),
     mantendo o custo de abrir uma lista grande proporcional à tela e não ao total.
+    Cada cartão é posicionado pelo próprio índice: num QGridLayout as linhas ainda não
+    criadas teriam altura zero e os cartões visíveis subiriam para o topo da lista.
     """
 
     playRequested = Signal(dict)
     multiRequested = Signal(dict)
     channelRequested = Signal(dict)
     laterToggled = Signal(dict)
+    nearEnd = Signal()  # a rolagem está perto do fim (hora de carregar mais)
 
-    CARD_H = 254
-    ROW_H = 280
+    MARGIN_TOP = 6
+    MARGIN_RIGHT = 8
+    MARGIN_BOTTOM = 18
+    H_SPACING = 16
+    V_SPACING = 18
 
     def __init__(self, loader, parent: QWidget | None = None, *, show_channel_btn: bool = True,
                  show_later: bool = False, later_mode: bool = False, min_col_width: int = 250,
@@ -579,6 +595,7 @@ class CardGrid(QWidget):
         self._built: dict[int, LiveCard] = {}
         self._items: list[dict] = []
         self._cols = 0
+        self._row_h = LiveCard.height_for(LiveCard.MAX_WIDTH) + self.V_SPACING
         self._empty_text = "Nada encontrado."
         self._empty_label: QLabel | None = None
         self._suppress_later = False
@@ -597,13 +614,12 @@ class CardGrid(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.host = QWidget()
         self.grid = QGridLayout(self.host)
-        self.grid.setContentsMargins(0, 6, 8, 18)
-        self.grid.setHorizontalSpacing(16)
-        self.grid.setVerticalSpacing(18)
+        self.grid.setContentsMargins(0, self.MARGIN_TOP, self.MARGIN_RIGHT, self.MARGIN_BOTTOM)
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.scroll.setWidget(self.host)
         lay.addWidget(self.scroll, 1)
-        self.scroll.verticalScrollBar().valueChanged.connect(self._sync_visible)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._on_scrolled)
+        self.scroll.viewport().installEventFilter(self)  # a barra de rolagem muda a largura útil
 
     @staticmethod
     def _item_key(item: dict):
@@ -637,7 +653,7 @@ class CardGrid(QWidget):
         self._items = new_items
         if self._empty_label is not None:
             self.grid.removeWidget(self._empty_label)
-            self._empty_label.setParent(None)
+            self._empty_label.hide()
             self._empty_label.deleteLater()
             self._empty_label = None
         if not self._items:
@@ -657,42 +673,38 @@ class CardGrid(QWidget):
         self._relayout(force=True)
         self._sync_visible(force=True)
 
+    def append_items(self, items: list[dict]) -> None:
+        """Acrescenta itens no fim sem recriar os cartões nem mexer na rolagem."""
+        new_items = list(items or [])
+        if not new_items:
+            return
+        if not self._items:
+            self.set_items(new_items, empty_text=self._empty_text)
+            return
+        self._items.extend(new_items)
+        self._relayout(force=True)
+
+    def scroll_to_top(self) -> None:
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def is_near_end(self) -> bool:
+        """True se faltam menos de duas linhas para o fim (ou se nem enche a tela)."""
+        if not self._items:
+            return True
+        bottom = self.scroll.verticalScrollBar().value() + self._visible_height()
+        return bottom >= self._content_height() - 2 * self._row_h
+
     def items(self) -> list[dict]:
         return list(self._items)
 
     def _discard_card(self, card: LiveCard) -> None:
-        self.grid.removeWidget(card)
-        card.setParent(None)
+        # hide() e não setParent(None): um cartão recém-criado tem um "mostrar" agendado e,
+        # sem pai, apareceria por um instante como janela solta
+        card.hide()
         card.deleteLater()
 
-    def _clear(self) -> None:
-        for card in list(self._built.values()):
-            self._discard_card(card)
-        self._built = {}
-        self._cards = []
-        if self._empty_label is not None:
-            self.grid.removeWidget(self._empty_label)
-            self._empty_label.setParent(None)
-            self._empty_label.deleteLater()
-            self._empty_label = None
-
-    def _rebuild(self) -> None:
-        self._clear()
-        self.host.setMinimumHeight(0)
-        if not self._items:
-            self._cols = 0
-            self._empty_label = QLabel(self._empty_text)
-            self._empty_label.setObjectName("muted")
-            self._empty_label.setWordWrap(True)
-            self._empty_label.setStyleSheet("padding: 28px 8px;")
-            self.grid.addWidget(self._empty_label, 0, 0)
-            return
-        self._cols = 0
-        self._relayout(force=True)
-        self._sync_visible(force=True)
-
     def _new_card(self, item: dict) -> LiveCard:
-        card = LiveCard(item, self.loader, show_channel_btn=self.show_channel_btn,
+        card = LiveCard(item, self.loader, self.host, show_channel_btn=self.show_channel_btn,
                         show_later=self.show_later)
         card.playRequested.connect(self.playRequested.emit)
         card.multiRequested.connect(self.multiRequested.emit)
@@ -723,26 +735,46 @@ class CardGrid(QWidget):
         w = max(300, self.scroll.viewport().width() - 10)
         return max(1, min(self.max_cols, w // self.min_col_width))
 
+    def _cell_width(self, cols: int) -> int:
+        usable = self.scroll.viewport().width() - self.MARGIN_RIGHT - self.H_SPACING * (cols - 1)
+        return max(1, usable // cols)
+
+    def _content_height(self) -> int:
+        cols = self._cols or 1
+        rows = (len(self._items) + cols - 1) // cols
+        return self.MARGIN_TOP + rows * self._row_h - self.V_SPACING + self.MARGIN_BOTTOM
+
+    def _place_card(self, idx: int, card: LiveCard) -> None:
+        r, c = divmod(idx, self._cols)
+        cell = self._cell_width(self._cols)
+        width = min(cell, LiveCard.MAX_WIDTH)
+        x = c * (cell + self.H_SPACING) + (cell - width) // 2
+        card.setGeometry(x, self.MARGIN_TOP + r * self._row_h, width, LiveCard.height_for(width))
+
     def _relayout(self, force: bool = False) -> None:
         if not self._items:
             return
         cols = self._cols_for_width()
-        if not force and cols == self._cols:
-            self._sync_visible()  # altura do viewport pode ter mudado sem mudar o nº de colunas
-            return
+        row_h = LiveCard.height_for(min(self._cell_width(cols), LiveCard.MAX_WIDTH)) + self.V_SPACING
+        bar = self.scroll.verticalScrollBar()
+        # ao redimensionar, mantém no topo da tela o mesmo item que estava lá
+        anchor = (bar.value() / self._row_h) * self._cols if self._cols else 0.0
+        changed = bool(self._cols) and (cols != self._cols or row_h != self._row_h)
         self._cols = cols
-        for c in range(self.max_cols + 1):
-            self.grid.setColumnStretch(c, 0)
-        for card in self._built.values():
-            self.grid.removeWidget(card)
+        self._row_h = row_h
+        self.host.setMinimumHeight(self._content_height())
         for idx, card in self._built.items():
-            r, c = divmod(idx, cols)
-            self.grid.addWidget(card, r, c, Qt.AlignTop)
-        for c in range(cols):
-            self.grid.setColumnStretch(c, 1)
-        rows = (len(self._items) + cols - 1) // cols
-        self.host.setMinimumHeight(rows * self.ROW_H + 12)
-        self._sync_visible(force=True)
+            self._place_card(idx, card)
+        if changed and bar.value() > 0:
+            bar.setValue(int(anchor / cols * row_h))
+        self._sync_visible(force=force)
+        if self.is_near_end():
+            self.nearEnd.emit()
+
+    def _on_scrolled(self, *_args) -> None:
+        self._sync_visible()
+        if self._items and self.is_near_end():
+            self.nearEnd.emit()
 
     def _visible_height(self) -> int:
         try:
@@ -754,14 +786,14 @@ class CardGrid(QWidget):
     def _sync_visible(self, *_args, force: bool = False) -> None:
         if not self._items:
             return
-        cols = self._cols or self._cols_for_width()
-        if cols != self._cols:
-            self._cols = cols
+        if not self._cols:
+            self._cols = self._cols_for_width()
+        cols = self._cols
         n = len(self._items)
         top = max(0, self.scroll.verticalScrollBar().value())
         h = self._visible_height()
-        first_row = max(0, top // self.ROW_H - 1)
-        last_row = (top + h) // self.ROW_H + 1
+        first_row = max(0, top // self._row_h - 1)
+        last_row = (top + h) // self._row_h + 1
         first = min(n - 1, first_row * cols)
         last = min(n - 1, (last_row + 1) * cols - 1)
         wanted = set(range(first, last + 1))
@@ -769,28 +801,35 @@ class CardGrid(QWidget):
             return
         for idx in list(self._built):
             if idx not in wanted:
-                card = self._built.pop(idx)
-                self._discard_card(card)
+                self._discard_card(self._built.pop(idx))
         for idx in sorted(wanted):
             if idx in self._built:
                 continue
-            item = self._items[idx]
-            card = self._new_card(item)
+            card = self._new_card(self._items[idx])
             self._built[idx] = card
-            r, c = divmod(idx, max(1, cols))
-            self.grid.addWidget(card, r, c, Qt.AlignTop)
+            self._place_card(idx, card)
+            card.show()
         self._cards = [self._built[i] for i in sorted(self._built)]
+
+    def _schedule_relayout(self) -> None:
+        if self._items and not self._relayout_timer.isActive():
+            self._relayout_timer.start()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Resize and obj is self.scroll.viewport():
+            self._schedule_relayout()
+        return super().eventFilter(obj, event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        if self._items:
-            if not self._relayout_timer.isActive():
-                self._relayout_timer.start()
+        self._schedule_relayout()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         if self._items:
             self._sync_visible(force=True)
+
+
 # ---------------------------------------------------------------------------
 # Shorts (cartões verticais 9:16 + prateleira horizontal)
 # ---------------------------------------------------------------------------
@@ -1079,6 +1118,7 @@ class CategoryCard(ClickableFrame):
         self.setObjectName("categoryCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedWidth(self.CARD_W)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(5)
@@ -1096,9 +1136,10 @@ class CategoryCard(ClickableFrame):
 
 
 class CategoryGrid(QWidget):
-    """Grade responsiva de `CategoryCard` numa área de rolagem (lista pequena)."""
+    """Grade responsiva de `CategoryCard` numa área de rolagem."""
 
     categoryClicked = Signal(dict)
+    nearEnd = Signal()  # a rolagem está perto do fim (hora de carregar mais)
 
     def __init__(self, loader, parent: QWidget | None = None, *, max_cols: int = 7) -> None:
         super().__init__(parent)
@@ -1124,6 +1165,26 @@ class CategoryGrid(QWidget):
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.scroll.setWidget(self.host)
         lay.addWidget(self.scroll, 1)
+        bar = self.scroll.verticalScrollBar()
+        bar.valueChanged.connect(self._check_end)
+        bar.rangeChanged.connect(self._check_end)
+
+    def is_near_end(self) -> bool:
+        if not self._cards:
+            return True
+        # altura pelo nº de linhas: o máximo da barra só atualiza depois do próximo layout
+        cols = max(1, self._cols)
+        rows = (len(self._cards) + cols - 1) // cols
+        row_h = self._cards[0].sizeHint().height() + self.grid.verticalSpacing()
+        bottom = self.scroll.verticalScrollBar().value() + self.scroll.viewport().height()
+        return bottom >= (rows - 2) * row_h
+
+    def _check_end(self, *_args) -> None:
+        if self._items and self.is_near_end():
+            self.nearEnd.emit()
+
+    def scroll_to_top(self) -> None:
+        self.scroll.verticalScrollBar().setValue(0)
 
     def items(self) -> list[dict]:
         return list(self._items)
@@ -1131,12 +1192,12 @@ class CategoryGrid(QWidget):
     def set_items(self, items: list[dict], *, empty_text: str = "Nenhuma categoria encontrada.") -> None:
         for c in self._cards:
             self.grid.removeWidget(c)
-            c.setParent(None)
+            c.hide()
             c.deleteLater()
         self._cards = []
         if self._empty_label is not None:
             self.grid.removeWidget(self._empty_label)
-            self._empty_label.setParent(None)
+            self._empty_label.hide()
             self._empty_label.deleteLater()
             self._empty_label = None
         self._items = list(items or [])
@@ -1148,11 +1209,29 @@ class CategoryGrid(QWidget):
             self._empty_label.setStyleSheet("padding: 28px 8px;")
             self.grid.addWidget(self._empty_label, 0, 0)
             return
-        for it in self._items:
+        self._add_cards(self._items)
+        self._relayout()
+
+    def append_items(self, items: list[dict]) -> None:
+        """Acrescenta categorias no fim sem recriar os cartões existentes."""
+        new_items = list(items or [])
+        if not new_items:
+            return
+        if not self._items:
+            self.set_items(new_items)
+            return
+        first = len(self._cards)
+        self._items.extend(new_items)
+        self._add_cards(new_items)
+        cols = max(1, self._cols)
+        for i in range(first, len(self._cards)):
+            self.grid.addWidget(self._cards[i], i // cols, i % cols)
+
+    def _add_cards(self, items: list[dict]) -> None:
+        for it in items:
             card = CategoryCard(it, self.loader)
             card.clicked.connect(lambda _=None, data=it: self.categoryClicked.emit(data))
             self._cards.append(card)
-        self._relayout()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
