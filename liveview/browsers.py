@@ -649,30 +649,32 @@ def _macos_keychain_secret(app_keyring: str) -> str:
         return cached
     service = _MAC_SERVICES.get(app_keyring, f"{app_keyring} Safe Storage")
     account = service.replace(" Safe Storage", "").strip()  # ex.: "Chrome", "Brave"
-    # Primeiro com o login keychain explícito (conserto do bug), depois a busca padrão.
-    keychains: list[str | None] = [*_login_keychains(), None]
+    login = _login_keychains()
+    # Cada chamada ao `security` pode abrir o diálogo de senha do Keychain. Tentamos
+    # primeiro a busca padrão (quase sempre acha, com um prompt só) e PARAMOS no
+    # primeiro sucesso — disparar vários prompts fazia o usuário desistir. O timeout
+    # é generoso porque o diálogo bloqueia até o usuário responder (clicar em
+    # "Sempre Permitir" dispensa o prompt nas próximas vezes).
+    attempts: list[list[str]] = [["-s", service]]
+    attempts += [["-s", service, kc] for kc in login]
+    attempts.append(["-a", account, "-s", service])
+    attempts += [["-a", account, "-s", service, kc] for kc in login]
     secret = ""
     seen: set[tuple] = set()
-    for kc in keychains:
-        suffix = [kc] if kc else []
-        for cmd in (
-            ["security", "find-generic-password", "-w", "-s", service, *suffix],
-            ["security", "find-generic-password", "-w", "-a", account, "-s", service, *suffix],
-        ):
-            key = tuple(cmd)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8.0)
-                out = (proc.stdout or "").strip()
-                if proc.returncode == 0 and out:
-                    secret = out
-                    break
-            except Exception:  # noqa: BLE001
-                continue
-        if secret:
-            break
+    for extra in attempts:
+        cmd = ["security", "find-generic-password", "-w", *extra]
+        key = tuple(cmd)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30.0)
+            out = (proc.stdout or "").strip()
+            if proc.returncode == 0 and out:
+                secret = out
+                break
+        except Exception:  # noqa: BLE001
+            continue
     _MAC_SECRET_CACHE[app_keyring] = secret
     return secret
 

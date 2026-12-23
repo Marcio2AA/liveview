@@ -133,6 +133,36 @@ class MacKeychainTests(unittest.TestCase):
         # O serviço correto do Chrome foi usado.
         self.assertTrue(any("Chrome Safe Storage" in c for c in calls))
 
+    def test_para_no_primeiro_sucesso(self) -> None:
+        # Se a busca padrão já acha a chave, não deve disparar mais chamadas
+        # (cada chamada pode abrir um prompt de senha do Keychain).
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="chave==\n", stderr="")
+
+        with mock.patch.object(browsers, "_login_keychains",
+                               return_value=["/x/login.keychain-db"]), \
+             mock.patch.object(browsers.subprocess, "run", side_effect=fake_run):
+            secret = browsers._macos_keychain_secret("chrome")
+
+        self.assertEqual(secret, "chave==")
+        self.assertEqual(len(calls), 1, "só a primeira busca deveria rodar")
+        self.assertNotIn("/x/login.keychain-db", calls[0])
+
+    def test_timeout_generoso(self) -> None:
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["timeout"] = kwargs.get("timeout")
+            return SimpleNamespace(returncode=0, stdout="k\n", stderr="")
+
+        with mock.patch.object(browsers, "_login_keychains", return_value=[]), \
+             mock.patch.object(browsers.subprocess, "run", side_effect=fake_run):
+            browsers._macos_keychain_secret("chrome")
+        self.assertGreaterEqual(captured.get("timeout", 0), 20)
+
     def test_sem_segredo_retorna_vazio(self) -> None:
         def fake_run(cmd, **kwargs):
             return SimpleNamespace(returncode=44, stdout="", stderr="not found")
