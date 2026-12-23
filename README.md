@@ -95,7 +95,7 @@ plataforma nas abas (Twitch roxo, Kick verde, YouTube vermelho).
 | 4. Escrever sem limite de texto e ver todo o texto | Compositor ilimitado; divisão automática em partes conforme o limite da plataforma (Kick ≈500 caracteres/2048 bytes; Twitch 500; YouTube 200); exibição completa, sem truncamento; falha devolve o texto ao compositor. |
 | 5. Ver e usar todos os emojis | **Kick e Twitch:** emotes nativos de cada plataforma + **externos 7TV, BetterTTV (BTTV) e FrankerFaceZ (FFZ)** globais e do canal, reconhecidos pelo código no texto, com **emotes animados (GIF/WebP)** no chat e seletor com abas e busca; **YouTube:** emojis customizados do chat + Unicode. O seletor também oferece os Unicode nas três plataformas. |
 | YouTube: entrar no canal, ver vídeo, curtir/não curtir | Botão **Canal** e nome do canal (inclusive na barra superior do player) abrem a página do canal; página do vídeo com título, canal, inscritos, visualizações, data, descrição, **Gostar / Não gostei** (estado + contagem sincronizados) e relacionados. |
-| YouTube: Início, Inscrições, Assistir mais tarde | **Início** (recomendações da conta), **Inscrições** (novidades dos canais inscritos), **Assistir mais tarde** (playlist `WL`: listar, salvar pelo botão **Depois** nos cartões/linhas/página do vídeo, remover). |
+| YouTube: Início, Inscrições, Assistir mais tarde | **Início** (recomendações da conta), **Inscrições** (novidades dos canais inscritos), **Assistir mais tarde** (playlist `WL`: listar, salvar pelo botão **Mais tarde** nos cartões/linhas/página do vídeo, remover). |
 | YouTube: qualidade, velocidade e tradução por IA | Qualidades até 4K+; velocidade 0,25×–2×; seletor de **faixa de áudio** com os idiomas do vídeo (original + dublagens automáticas por IA; ex.: `565uU9Y18` → English (original), Japanese, Polish, Portuguese, Russian, Turkish, Vietnamese). |
 
 ## Requisitos
@@ -194,6 +194,7 @@ liveview/
   workspace_base.py  base dos "browse controllers" de plataforma (páginas + delegação ao player)
   workspace_kick.py  páginas da Kick (Em alta, Seguindo, Buscar, Canal)
   workspace_twitch.py páginas da Twitch (Em alta, Seguindo, Buscar, Canal)
+  buttons.py         botão padrão do app (ícone + nome) e ajuste a larguras estreitas
   workspace_youtube.py páginas do YouTube (Início, Inscrições, Assistir mais tarde, Buscar, Canal, Vídeo)
   adblock.py         proxy HLS local anti-anúncio da Twitch (porte do TwitchAdSolutions/vaft)
   chathub.py         abas de chat (um ChatPanel por tela) + seleção
@@ -311,6 +312,9 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Congelamento da interface corrigido (0.8.19):** o app podia parar de responder enquanto o vídeo seguia tocando. Era um travamento cruzado entre a thread da interface e as que decodificam as imagens do chat; agora há um teste automático para esse caso.
+- **Botões e ícones uniformizados (0.8.19):** todas as telas usam o mesmo botão, com ícone e nome ao lado; a barra do player e as miniaturas mostram só o ícone, com o nome na dica. Em larguras estreitas, listas e cabeçalhos de canal escondem os nomes. O texto sobre o laranja ficou escuro, mais legível.
+- **Página do canal do YouTube completa (0.8.19):** ganhou **Assistir** (a live no ar ou, sem live, o vídeo mais recente), **Multiview** e **Inscrever-se**, na mesma ordem da Twitch e da Kick.
 - **Lista de seguidos sempre em dia na Kick e na Twitch (0.8.18):** a barra lateral se renova a cada minuto e ao voltar para o app, e a página Seguindo recarrega ao abrir, então o que você segue no site ou no celular aparece sozinho. Depois de **Seguir** pelo navegador, o app consulta o canal até a mudança aparecer. Uma falha de rede não apaga mais a lista.
 - **Busca, filtros e rolagem infinita nas Categorias (0.8.17):** dentro de uma categoria dá para procurar por canal, título ou tag, filtrar por idioma e ordenar; a lista de categorias também tem busca. Ao chegar perto do fim, as próximas lives/categorias carregam sozinhas. Como as plataformas não oferecem busca de texto dentro da categoria, o app filtra as lives carregadas e vai puxando mais páginas. Kick via `web.kick.com/api/v1/livestreams` (cursor `after`); Twitch via GraphQL (`after` + `GameStreamOptions`).
 - **Listas ficavam vazias ao rolar (0.8.17):** a grade de lives desenhava os cartões no topo em vez da posição rolada; corrigido em todas as páginas que usam a grade.
