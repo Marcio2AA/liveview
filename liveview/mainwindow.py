@@ -218,6 +218,7 @@ class MainWindow(QMainWindow):
         p.fullscreenRequested.connect(self._set_cinema)
         p.sidebarToggleRequested.connect(self._toggle_sidebar)
         p.statsRequested.connect(self._toggle_stats_popup)
+        p.pipReturned.connect(self._on_pip_returned)
         p.selectionChanged.connect(lambda _r: self._stats_popup_refresh_selection())
         p.emptyChanged.connect(lambda _e: self._stats_popup_refresh_selection())
 
@@ -404,6 +405,14 @@ class MainWindow(QMainWindow):
         self._in_player = True
         self._update_now_playing()
         self._update_title()
+
+    def _on_pip_returned(self) -> None:
+        """O vídeo voltou da janela flutuante: traz o app para a frente, já no player."""
+        self._show_player()
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
 
     def _show_browse(self) -> None:
         if self._cinema:

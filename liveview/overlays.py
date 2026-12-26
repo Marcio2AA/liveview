@@ -387,7 +387,7 @@ class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
             return None
         cursor = QCursor.pos()
         for slot in mv.slots:
-            if not slot.occupied or slot.request is None:
+            if not slot.occupied or slot.request is None or getattr(slot, "detached", False):
                 continue
             req = slot.request
             if req.platform != "youtube" or not req.id:

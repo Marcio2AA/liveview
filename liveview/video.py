@@ -246,8 +246,9 @@ class X11VideoSurface(_ClickMixin, QFrame):
         return int(self.winId())
 
     def _local_origin(self) -> tuple[int, int]:
-        """Posição desejada da VideoFrame relativa à janela de topo (sem cache global do Qt)."""
-        win = self.window()
+        """Posição desejada da VideoFrame relativa à janela nativa que a contém (em geral a de
+        topo), que é a referência do XMoveResizeWindow (sem cache global do Qt)."""
+        win = self.nativeParentWidget() or self.window()
         dx = dy = 0
         wgt = self
         while wgt is not None and wgt is not win:

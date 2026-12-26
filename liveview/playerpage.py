@@ -67,6 +67,7 @@ class PlayerController(QObject):
     fullscreenRequested = Signal(bool)
     sidebarToggleRequested = Signal()
     statsRequested = Signal()
+    pipReturned = Signal()
 
     def __init__(self, adapters: dict, loader, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -93,6 +94,8 @@ class PlayerController(QObject):
         self.mv.emptyChanged.connect(self._on_empty_changed)
         self.mv.toastRequested.connect(self.toastRequested.emit)
         self.mv.fullscreenRequested.connect(self._toggle_fullscreen)
+        self.mv.pipChanged.connect(self._on_pip_changed)
+        self.mv.pipReturned.connect(self.pipReturned.emit)
         self.mv.chatToggleRequested.connect(self._toggle_chat)
         self.mv.sidebarToggleRequested.connect(self.sidebarToggleRequested.emit)
         self.mv.statsRequested.connect(self.statsRequested.emit)
@@ -152,10 +155,16 @@ class PlayerController(QObject):
         target = not self._fullscreen
         if self.mv.is_empty():
             target = False
+        if target and self.mv.pip_active():
+            self.mv.close_pip()  # em tela cheia só sobraria o aviso no lugar do vídeo
         self._fullscreen = target
         self.mv.set_fullscreen_state(target)
         self.page.set_fullscreen(target)
         self.fullscreenRequested.emit(target)
+
+    def _on_pip_changed(self, active: bool) -> None:
+        if active and self._fullscreen:
+            self._toggle_fullscreen()
 
     def set_fullscreen(self, on: bool) -> None:
         self._fullscreen = bool(on)

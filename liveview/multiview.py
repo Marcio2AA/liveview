@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QSlider,
     QStackedWidget,
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
 from . import config
 from .buttons import ActionButton
 from .icons import icon
+from .pip import PipWindow
 from .platforms.base import PlaybackPlan, StreamRequest
 from .video import VideoFrame, create_mpv_controller
 from .util import format_count, format_duration
@@ -60,6 +62,7 @@ class StreamSlot(QFrame):
     statusChanged = Signal(int, str)
     streamEnded = Signal(int, str)
     errorRaised = Signal(int, str)
+    pipReturnRequested = Signal()
 
     def __init__(self, idx: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -133,6 +136,50 @@ class StreamSlot(QFrame):
         pp.addStretch(1)
         self.stack.addWidget(self.placeholder_page)
 
+        # aviso no lugar do vídeo enquanto ele está no picture-in-picture
+        self.detached = False
+        self.pip_page = QWidget()
+        self.pip_page.setObjectName("slotPlaceholder")
+        self.pip_page.setAttribute(Qt.WA_StyledBackground, True)
+        dp = QVBoxLayout(self.pip_page)
+        dp.setSpacing(10)
+        dp.addStretch(1)
+        note = QLabel("Reproduzindo em picture-in-picture")
+        note.setAlignment(Qt.AlignCenter)
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size: 15px; font-weight: 700; color: #efeff1;")
+        dp.addWidget(note)
+        back = QPushButton("Trazer de volta")
+        back.setCursor(Qt.PointingHandCursor)
+        back.clicked.connect(lambda *_a: self.pipReturnRequested.emit())
+        dp.addWidget(back, 0, Qt.AlignHCenter)
+        dp.addStretch(1)
+        self.pip_page.hide()
+        self._layout.addWidget(self.pip_page)
+
+    # -- picture-in-picture ----------------------------------------------------
+    def detach_to(self, window: PipWindow) -> None:
+        """Empresta a pilha de vídeo para a janela flutuante."""
+        self.detached = True
+        self._layout.removeWidget(self.stack)
+        window.attach(self.stack, self.video_frame)
+        self.pip_page.show()
+
+    def attach_from(self, window: PipWindow) -> None:
+        window.detach()
+        self.pip_page.hide()
+        self._layout.insertWidget(0, self.stack)
+        self.stack.show()
+        self.detached = False
+        self.sync_layout()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if self.detached and event.button() == Qt.LeftButton:
+            self.activated.emit(self.idx)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     # -- aparência -----------------------------------------------------------
     def set_focused(self, focused: bool, multi: bool) -> None:
         """Borda na cor do app (laranja) na tela selecionada quando há várias telas."""
@@ -150,6 +197,9 @@ class StreamSlot(QFrame):
         """Força o layout interno ( pilha -> página -> VideoFrame ) a acompanhar o tamanho da tela."""
         try:
             self._layout.activate()
+            if self.detached:  # quem dimensiona o vídeo é a janela flutuante
+                self.video_frame.sync_native_children()
+                return
             m = self._layout.contentsMargins()
             r = self.rect().adjusted(m.left(), m.top(), -m.right(), -m.bottom())
             if r.width() < 1 or r.height() < 1:
@@ -465,6 +515,8 @@ class MultiViewWidget(QWidget):
     chatToggleRequested = Signal()
     sidebarToggleRequested = Signal()
     statsRequested = Signal()
+    pipChanged = Signal(bool)
+    pipReturned = Signal()                        # o usuário pediu o vídeo de volta no app
 
     def __init__(self, adapter, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -476,6 +528,8 @@ class MultiViewWidget(QWidget):
         self._dragging = False
         self._empty = True
         self._chat_visible = True
+        self._pip: PipWindow | None = None
+        self._pip_idx = -1
         self._dividers: list[QFrame] = []
 
         # Auto-hide da barra de controles inferior (opcional, lembrado nas configs).
@@ -500,6 +554,7 @@ class MultiViewWidget(QWidget):
             slot.doubleClicked.connect(lambda _idx: self.fullscreenRequested.emit())
             slot.statusChanged.connect(self._on_slot_status)
             slot.streamEnded.connect(self._on_slot_stream_ended)
+            slot.pipReturnRequested.connect(self._return_from_pip)
             slot.errorRaised.connect(self._on_slot_error)
             slot.player.positionChanged.connect(lambda pos, dur, s=slot: self._on_slot_position(s, pos, dur))
             slot.player.durationChanged.connect(lambda dur, s=slot: self._on_slot_duration(s, dur))
@@ -614,6 +669,10 @@ class MultiViewWidget(QWidget):
         self.autohide_btn.clicked.connect(self._toggle_autohide)
         cb.addWidget(self.autohide_btn)
 
+        self.pip_btn = self._bar_button("pip", "PiP", "Picture-in-picture: vídeo numa janela flutuante (P)")
+        self.pip_btn.clicked.connect(self.toggle_pip)
+        cb.addWidget(self.pip_btn)
+
         self.fullscreen_btn = self._bar_button("fullscreen", "Tela cheia", "Tela cheia (F / Esc para sair)")
         self.fullscreen_btn.clicked.connect(self.fullscreenRequested.emit)
         cb.addWidget(self.fullscreen_btn)
@@ -725,6 +784,81 @@ class MultiViewWidget(QWidget):
                 s.player.set_mute(bool(self._muted))
             else:
                 s.player.set_mute(True)
+
+    # -- picture-in-picture ----------------------------------------------------
+    def pip_active(self) -> bool:
+        return self._pip is not None
+
+    def toggle_pip(self) -> None:
+        if self._pip is not None:
+            self._return_from_pip()
+        elif self.selected_slot().occupied:
+            self._open_pip(self._selected)
+
+    def _open_pip(self, idx: int) -> None:
+        s = self.slots[idx]
+        win = PipWindow()
+        win.returnRequested.connect(self._return_from_pip)
+        win.closeRequested.connect(lambda: self.close_slot(self._pip_idx))
+        win.playRequested.connect(self._pip_toggle_play)
+        win.muteRequested.connect(self._pip_toggle_mute)
+        self._pip, self._pip_idx = win, idx
+        self._move_surface(s, lambda: s.detach_to(win))
+        win.open_near(self.window())
+        self._sync_controls()
+        self.pipChanged.emit(True)
+
+    def close_pip(self) -> None:
+        """Devolve o vídeo para a tela de origem e fecha a janela flutuante."""
+        win = self._pip
+        if win is None:
+            return
+        s = self.slots[self._pip_idx]
+        self._pip, self._pip_idx = None, -1
+        self._move_surface(s, lambda: s.attach_from(win))
+        win.finish()
+        self.video_area.relayout()
+        self._sync_controls()
+        self.pipChanged.emit(False)
+
+    def _move_surface(self, s: StreamSlot, move) -> None:
+        """Troca a superfície de janela; se o sistema a recriar, religa o player nela."""
+        before = s.video_frame.prepare_for_player()
+        move()
+        if s._started and s.video_frame.prepare_for_player() != before:
+            self.reload_slot(s.idx, variant_id=s.variant_id, audio_id=s.audio_id)
+
+    def _return_from_pip(self) -> None:
+        if self._pip is None:
+            return
+        idx = self._pip_idx
+        self.close_pip()
+        self.select_slot(idx)
+        self.pipReturned.emit()
+
+    def _pip_toggle_play(self) -> None:
+        self._play_or_pause(self.slots[self._pip_idx])
+
+    def _pip_toggle_mute(self) -> None:
+        if self._pip_idx != self._selected:  # muda por não ser a selecionada: passa o som para ela
+            self._muted = False
+            self.select_slot(self._pip_idx)
+            return
+        self._toggle_mute()
+
+    def _sync_pip(self) -> None:
+        self.pip_btn.setEnabled(self._pip is not None or self.selected_slot().occupied)
+        self.pip_btn.set_state(
+            active=self._pip is not None,
+            tip="Trazer o vídeo de volta para o app (P)" if self._pip is not None
+            else "Picture-in-picture: vídeo numa janela flutuante (P)")
+        if self._pip is None:
+            return
+        s = self.slots[self._pip_idx]
+        req = s.request
+        title = (s.plan.title if s.plan else "") or (req and (req.title or req.channel or req.channel_slug)) or ""
+        self._pip.set_state(paused=bool(s.player.paused or self._slot_is_ended(s)),
+                            muted=bool(self._muted or self._pip_idx != self._selected), title=title)
 
     # -- carregar / fechar streams ---------------------------------------------
     def load_stream(self, request: StreamRequest, slot: int | None = None) -> int | None:
@@ -875,6 +1009,8 @@ class MultiViewWidget(QWidget):
         was_occupied = s.occupied
         req = s.watched_request
         watched = float(getattr(s, "_watched", 0.0) or 0.0)
+        if idx == self._pip_idx:
+            self.close_pip()
         s.reset()
         if was_occupied and req is not None:
             try:
@@ -905,6 +1041,7 @@ class MultiViewWidget(QWidget):
             self.close_slot(idx, reason="ended", end_reason=reason)
 
     def close_all(self) -> None:
+        self.close_pip()
         for s in self.slots:
             s.reset()
         self._selected = 0
@@ -913,6 +1050,8 @@ class MultiViewWidget(QWidget):
         self._sync_controls()
 
     def _on_slot_status(self, idx: int, status: str) -> None:
+        if idx == self._pip_idx:
+            self._sync_pip()
         if status == "ended" and 0 <= idx < MAX_SLOTS:
             self._on_slot_ended_tracked(self.slots[idx])
         if idx == self._selected:
@@ -961,6 +1100,7 @@ class MultiViewWidget(QWidget):
                     pass
 
     def shutdown(self) -> None:
+        self.close_pip()
         for s in self.slots:
             s.shutdown()
 
@@ -970,6 +1110,8 @@ class MultiViewWidget(QWidget):
             self._on_slot_video_finished(s)
 
     def _on_slot_pause(self, s: StreamSlot) -> None:
+        if s.idx == self._pip_idx:
+            self._sync_pip()
         if s.idx != self._selected:
             return
         self._sync_play_button()
@@ -1084,6 +1226,7 @@ class MultiViewWidget(QWidget):
         self._sync_quality_combo(s)
         self._sync_audio_combo(s)
         self._apply_audio_routing()
+        self._sync_pip()
 
     def _sync_controls_labels(self) -> None:
         s = self.selected_slot()
@@ -1138,6 +1281,8 @@ class MultiViewWidget(QWidget):
         self.mute_btn.set_state(
             icon_name="mute" if muted else "volume", label="Mudo" if muted else "Som", color="#ff8080" if muted else "",
             tip="Reativar som da tela selecionada (M)" if muted else "Silenciar a tela selecionada (M)")
+        if self._pip is not None:
+            self._sync_pip()
 
     def _sync_quality_combo(self, s: StreamSlot) -> None:
         plan = s.plan
@@ -1192,11 +1337,14 @@ class MultiViewWidget(QWidget):
             self.close_slot(self._selected)
 
     def _toggle_play(self) -> None:
-        s = self.selected_slot()
+        self._play_or_pause(self.selected_slot())
+
+    def _play_or_pause(self, s: StreamSlot) -> None:
         if not s.occupied or not s._started:
             return
         if self._slot_is_ended(s):
-            self._replay_selected()
+            s.replay()
+            self._sync_controls()
             return
         s.player.toggle_pause()
 
@@ -1300,6 +1448,9 @@ class MultiViewWidget(QWidget):
             return True
         if key == Qt.Key_F:
             self.fullscreenRequested.emit()
+            return True
+        if key == Qt.Key_P:
+            self.toggle_pip()
             return True
         if key == Qt.Key_C:
             self.chatToggleRequested.emit()
