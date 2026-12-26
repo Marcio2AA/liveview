@@ -70,6 +70,7 @@ class StreamSlot(QFrame):
         self.setObjectName("slotFrame")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
 
         # estado
         self.request: StreamRequest | None = None
@@ -174,7 +175,9 @@ class StreamSlot(QFrame):
         self.sync_layout()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if self.detached and event.button() == Qt.LeftButton:
+        # O vídeo trata os próprios cliques; aqui chegam os dos avisos que ficam no lugar dele
+        # (vídeo concluído, carregando, erro e picture-in-picture).
+        if self.occupied and event.button() == Qt.LeftButton:
             self.activated.emit(self.idx)
             event.accept()
             return
