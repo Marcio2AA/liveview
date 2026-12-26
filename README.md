@@ -313,6 +313,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Som e imagem começam juntos (0.8.26):** ao abrir um vídeo ou live, o som tocava por alguns segundos com a tela ainda em "Carregando…", porque o painel de emojis do chat era montado várias vezes mesmo fechado. Agora ele só é montado ao abrir, e o som espera a imagem; os vídeos também aparecem mais rápido.
 - **Fechar um vídeo concluído com outra tela aberta (0.8.25):** clicar no aviso "Vídeo concluído" não selecionava a tela, e o botão de fechar agia sobre a outra. Agora o clique seleciona também as telas concluídas, com erro ou carregando.
 - **Vídeo com escala de tela no Linux (0.8.24):** com o monitor em uma escala diferente de 100% (115%, 125%, 150%…), a janela do vídeo encolhia até sumir e ficava só a tela preta. Agora ela acompanha a escala do sistema, inclusive em tela cheia e no picture-in-picture.
 - **Picture-in-picture (0.8.23):** um botão novo na barra do player (ou a tecla **P**) leva o vídeo ou a live para uma janela flutuante sempre no topo, que continua tocando com o app minimizado ou na navegação. Arraste para mover, use as bordas para redimensionar e dê um clique duplo para trazer de volta.

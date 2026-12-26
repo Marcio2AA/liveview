@@ -72,7 +72,6 @@ class MpvController(QObject):
         self._sock_path = ""
         self._log_path = ""
         self._pending_start_reset = False
-        self._pending_unpause = False
         self._audio_url = ""
         self._cfg = ("Mozilla/5.0", "", ())   # user_agent, referrer, headers
         self._aid = None
@@ -448,12 +447,6 @@ class MpvController(QObject):
                     self._send_raw({"command": ["set_property", "start", "none"]})
                 except RuntimeError:
                     pass
-            if self._pending_unpause:
-                self._pending_unpause = False
-                try:
-                    self._send_raw({"command": ["set_property", "pause", False]})
-                except RuntimeError:
-                    pass
             try:
                 self.fileLoaded.emit()
             except RuntimeError:
@@ -525,7 +518,6 @@ class MpvController(QObject):
         if not url:
             raise RuntimeError("URL de reprodução vazia.")
         self._pending_start_reset = bool(start and start > 0.5)
-        self._pending_unpause = bool(pause)
         if start and start > 0.5:
             self.set_property("start", f"{start:.3f}")
         else:

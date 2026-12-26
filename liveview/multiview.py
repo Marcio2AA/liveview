@@ -322,7 +322,8 @@ class StreamSlot(QFrame):
         try:
             self.player.set_volume(100)
             self.player.set_speed(self.speed)
-            self.player.load(plan.url, start=float(start_pos or 0.0), audio_url=plan.audio_url or "")
+            # carrega pausado: o som só começa quando a imagem já está na tela (_on_file_loaded)
+            self.player.load(plan.url, start=float(start_pos or 0.0), pause=True, audio_url=plan.audio_url or "")
         except Exception as exc:  # noqa: BLE001
             self._fail(str(exc))
 
@@ -343,6 +344,7 @@ class StreamSlot(QFrame):
         self.set_status("playing", "")
         self._show_video()
         self.sync_layout()
+        self.player.set_pause(False)
         QTimer.singleShot(120, self.video_frame.sync_native_children)
         QTimer.singleShot(400, self.video_frame.sync_native_children)
 
@@ -1269,7 +1271,9 @@ class MultiViewWidget(QWidget):
         ended = self._slot_is_ended(s)
         # No fim do vídeo o botão de play continua sendo play/pause; o botão
         # externo de "rever do início" é o único com o ícone de replay.
-        paused = bool(s.plan is not None and (s.player.paused or s.status == "paused"))
+        # Enquanto carrega, o player fica pausado só à espera da imagem: não é uma pausa do usuário.
+        paused = bool(s.plan is not None and s.status not in ("resolving", "loading")
+                      and (s.player.paused or s.status == "paused"))
         if ended:
             self.play_btn.set_state(icon_name="play", label="Reproduzir", tip="Reproduzir do início (espaço)")
             self.play_btn.setEnabled(True)

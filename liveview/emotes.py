@@ -282,6 +282,8 @@ class EmotesPanel(QWidget):
         self._columns = 0
         self._grid_widget: QWidget | None = None
         self._shown_limit: dict[str, int] = {}
+        self._message = ""
+        self._dirty = False  # grade por montar (o painel está oculto)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 8, 8)
@@ -343,6 +345,7 @@ class EmotesPanel(QWidget):
         sections.append({"key": "unicode", "title": _SECTION_TITLES["unicode"], "emotes": unicode_emotes()})
         sections.sort(key=lambda s: _SECTION_ORDER.get(s["key"], 9))
         self._sections = sections
+        self._message = extra_message
         keys = [s["key"] for s in sections]
         if self._current not in keys:
             self._current = "emoji" if "emoji" in keys else keys[0]
@@ -353,7 +356,7 @@ class EmotesPanel(QWidget):
                     self._current = k
                     break
         self._rebuild_tabs()
-        self._rebuild_grid(extra_message=extra_message)
+        self._rebuild_grid()
 
     def _rebuild_tabs(self) -> None:
         for btn in self._tab_buttons.values():
@@ -409,10 +412,21 @@ class EmotesPanel(QWidget):
         self._shown_limit[key] = self._shown_limit.get(key, _PAGE_SIZE) + _PAGE_SIZE
         self._rebuild_grid()
 
-    def _rebuild_grid(self, extra_message: str = "") -> None:
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._dirty:
+            self._rebuild_grid()
+
+    def _rebuild_grid(self) -> None:
         cols = self._columns_for_width()
         self._columns = cols
         self._clear_grid()
+        # São centenas de widgets: montá-los com o painel fechado travava a interface por
+        # segundos ao abrir o chat, com o vídeo já tocando por trás do "Carregando…".
+        self._dirty = not self.isVisible()
+        if self._dirty:
+            return
+        extra_message = self._message
         host = QWidget()
         vbox = QVBoxLayout(host)
         vbox.setContentsMargins(0, 2, 0, 2)

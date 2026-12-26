@@ -339,7 +339,6 @@ class LibMpvController(QObject):
         self._frame_event = threading.Event()
         self._update_cb = None
         self._pending_start_reset = False
-        self._pending_unpause = False
         self._audio_url = ""
         self._cfg = ("Mozilla/5.0", "", ())
         self._aid = None
@@ -610,9 +609,6 @@ class LibMpvController(QObject):
             if self._pending_start_reset:
                 self._pending_start_reset = False
                 self.set_property("start", "none")
-            if self._pending_unpause:
-                self._pending_unpause = False
-                self.set_property("pause", False)
             self._safe_emit(self.fileLoaded)
             return
         if event_id == MPV_EVENT_END_FILE:
@@ -890,7 +886,6 @@ class LibMpvController(QObject):
         if not url:
             raise RuntimeError("URL de reprodução vazia.")
         self._pending_start_reset = bool(start and start > 0.5)
-        self._pending_unpause = bool(pause)
         if start and start > 0.5:
             self.set_property("start", f"{start:.3f}")
         else:
