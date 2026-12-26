@@ -248,7 +248,7 @@ class EmoteButton(ClickableFrame):
                 self._set_image(img)
             elif loader is not None:
                 loader.loaded.connect(self._on_loaded)
-            self.clicked.connect(self._emit_picked)
+        self.clicked.connect(self._emit_picked)
 
     def _emit_picked(self) -> None:
         self.picked.emit(self.emote)
