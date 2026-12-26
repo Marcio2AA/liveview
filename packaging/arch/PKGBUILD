@@ -5,7 +5,7 @@
 #   ./make-source.sh
 #   makepkg -si
 pkgname=liveview
-pkgver=0.8.21
+pkgver=0.8.22
 pkgrel=1
 pkgdesc="Lives, vídeos e chats da Kick, Twitch e YouTube em um só player com multiview (Linux)"
 arch=('any')
@@ -30,7 +30,7 @@ optdepends=(
 )
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('4d93b79cf0a5c6d0665aeb504e5f2cb09aa640231812ae9c6e51fa00bdd4cfe8')
+sha256sums=('3dd1c2f7b8eb101c749f5bb6af946f5896c790430e66ef084f72c9bf98f206a5')
 
 build() {
   cd "$pkgname-$pkgver"

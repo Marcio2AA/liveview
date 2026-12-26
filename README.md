@@ -160,8 +160,9 @@ Equivalente sem o script: `.venv/bin/python -m liveview [canal]`.
   `%APPDATA%\LiveView\auth.json` no Windows e `~/Library/Application Support/LiveView/auth.json`
   no macOS, uma entrada por plataforma (`kick`, `twitch`, `youtube`). Sessões antigas do KickView
   (`~/.config/kickview/auth.json`) são migradas automaticamente na primeira execução no Linux.
-- **Cookies por sistema:** no Linux os cookies Chromium usam o chaveiro do sistema (ou o fallback
-  `peanuts`) e o formato OSCrypt v10/v11; no Windows usam DPAPI + AES-GCM com a chave do `Local
+- **Cookies por sistema:** no Linux os cookies Chromium usam o chaveiro do sistema — **GNOME
+  Keyring** (via Secret Service) ou **KWallet** (KDE), com o fallback `peanuts` para as lojas
+  básicas/Flatpak — no formato OSCrypt v10/v11; no Windows usam DPAPI + AES-GCM com a chave do `Local
   State` do navegador; no macOS usam a senha do Keychain (`Chrome/Chromium/Brave/Microsoft Edge Safe
   Storage`) com PBKDF2 (1003 iterações). Cookies Firefox/Zen/LibreWolf funcionam sem criptografia em
   todos os sistemas. No Windows, cookies `v20` do Chrome recente (criptografia vinculada ao app)
@@ -310,6 +311,9 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Login pelo Chrome/Chromium/Brave no KDE (0.8.22):** nesses navegadores a chave que cifra os cookies fica no **KWallet**; o LiveView agora a lê de lá, além do chaveiro do GNOME e das lojas básicas/Flatpak. Assim o login pelo navegador passa a funcionar no KDE. No Windows (inclusive os cookies App-Bound `v20`) e no macOS já funcionava.
+- **Mais navegadores reconhecidos (0.8.22):** o LiveView descobre também navegadores Chromium/Firefox instalados por Flatpak/Snap que não estavam na lista fixa (ungoogled-chromium, Chrome Dev/Beta/for Testing, Vivaldi/Opera em Flatpak…).
+- **Copiar o link para compartilhar (0.8.22):** um botão novo na barra do player copia o endereço do vídeo ou da live.
 - **Janela de login não fecha mais sozinha (0.8.21):** na Kick, na Twitch e no YouTube ela entrava na primeira sessão válida do navegador e fechava sem aviso; agora lista as contas encontradas e só conecta quando você clica em uma.
 - **Login só pelo navegador instalado (0.8.21):** saíram o navegador integrado e a opção de colar token/cookies; a conta é importada do navegador em que você já entrou.
 - **Título cortado na barra lateral do YouTube (0.8.20):** “Inscrições do YouTube” não cabia ao lado do botão Atualizar; agora o título é só “Inscrições”.
