@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from .icons import icon
+from .libmpv_backend import MPV_CACHE_OPTIONS
 from .util import format_duration
 from .video import VideoFrame, create_mpv_controller
 
@@ -156,6 +157,7 @@ class MpvController(QObject):
             "--msg-level=all=warn",
             f"--user-agent={ua}",
             "--network-timeout=20",
+            *(f"--{name}={value}" for name, value in MPV_CACHE_OPTIONS.items()),
             # Nada de UI própria do mpv: somente a UI do LiveView controla a live.
             "--load-context-menu=no",
             "--input-default-bindings=no",
@@ -223,12 +225,15 @@ class MpvController(QObject):
         self._stopping = True
         sock = self._sock
         proc = self._proc
-        self._connected = False
         if sock is not None:
+            # antes de marcar como desconectado: _send_raw não envia nada depois disso, e sem o
+            # "quit" o mpv só saía à força, travando a interface por 1,5 s
             try:
                 self._send_raw(["quit"], fire_and_forget=True)
             except Exception:  # noqa: BLE001
                 pass
+        self._connected = False
+        if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:

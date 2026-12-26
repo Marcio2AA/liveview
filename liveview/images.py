@@ -35,7 +35,8 @@ MAX_ANIM_FRAMES = 300       # quadros mantidos por emote animado (subamostra se 
 MAX_READ_FRAMES = 2000      # limite absoluto ao ler o arquivo
 MAX_ANIM_DIM = 56           # maior dimensão dos quadros em cache (px) para poupar memória
 MAX_IMAGE_DIM = 720         # maior lado da imagem estática guardada (miniaturas de exibição)
-MAX_IMAGE_BYTES = 160 * 1024 * 1024
+MAX_IMAGE_BYTES = 64 * 1024 * 1024      # imagens decodificadas (~90 capas); as que saem voltam do disco
+MAX_RAW_BYTES = 16 * 1024 * 1024        # arquivos originais dos emotes animados
 MAX_DISK_CACHE_BYTES = 160 * 1024 * 1024
 MAX_DISK_ENTRY_BYTES = 20 * 1024 * 1024
 DISK_PRUNE_INTERVAL = 10.0
@@ -140,7 +141,7 @@ class ImageLoader(QObject):
     animationLoaded = Signal(str)      # url (animation pronta em get_animation)
 
     def __init__(self, parent: QObject | None = None, max_cache: int = 800,
-                 max_anim_cache: int = 48, max_raw_bytes: int = 64 * 1024 * 1024, *,
+                 max_anim_cache: int = 48, max_raw_bytes: int = MAX_RAW_BYTES, *,
                  max_image_bytes: int = MAX_IMAGE_BYTES, disk_cache: bool = True,
                  pool_size: int = 6, disk_dir: str | os.PathLike | None = None) -> None:
         super().__init__(parent)

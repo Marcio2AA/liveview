@@ -41,6 +41,14 @@ from PySide6.QtGui import QImage, QPainter
 
 from .platform_support import IS_MACOS, IS_WINDOWS, bundle_dirs, find_bundled_file
 
+# Cache de rede por tela, usado também pelo mpv externo (player.py). O padrão do mpv é
+# 150 + 50 MiB, e com 4 telas passaria de 800 MB. Em 4K (~25 Mb/s) sobram uns 20 s à frente
+# e 10 s para trás, o bastante para a tecla ← voltar sem baixar de novo.
+MPV_CACHE_OPTIONS = {
+    "demuxer-max-bytes": "64MiB",
+    "demuxer-max-back-bytes": "32MiB",
+}
+
 # ---------------------------------------------------------------------------
 # Tipos da API C do libmpv (client.h / render.h)
 # ---------------------------------------------------------------------------
@@ -415,6 +423,8 @@ class LibMpvController(QObject):
             opt("terminal", "no")
             opt("msg-level", "all=warn")
             opt("network-timeout", "20")
+            for name, value in MPV_CACHE_OPTIONS.items():
+                opt(name, value)
             opt("user-agent", cfg[0])
             if cfg[1]:
                 opt("referrer", cfg[1])

@@ -43,6 +43,7 @@ from .util import format_count, format_duration
 from .workers import run_async
 
 MAX_SLOTS = 4
+RELEASE_DELAY_MS = 15_000  # tela fechada: espera antes de encerrar o player (trocar de vídeo logo em seguida reaproveita)
 SPEED_OPTIONS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0033"}
@@ -97,6 +98,10 @@ class StreamSlot(QFrame):
         self.player.errorOccurred.connect(self._on_player_error)
         self.player.processDied.connect(self._on_process_died)
         self.player.pauseChanged.connect(self._on_pause)
+        self._release_timer = QTimer(self)
+        self._release_timer.setSingleShot(True)
+        self._release_timer.setInterval(RELEASE_DELAY_MS)
+        self._release_timer.timeout.connect(self._release_player)
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -273,10 +278,18 @@ class StreamSlot(QFrame):
         self.set_status("empty", "")
         self._show_placeholder("", "")
         self.set_focused(False, False)
+        if self._started:
+            self._release_timer.start()
+
+    def _release_player(self) -> None:
+        """Encerra o player da tela fechada: parado ele ainda segura mais de 100 MB."""
+        if not self.occupied and self._started:
+            self.shutdown()
 
     def begin_resolve(self, request: StreamRequest, *, initial: bool) -> None:
         if initial:
             self.reset()
+            self._release_timer.stop()
             self.request = request
             self.occupied = True
         self.set_status("resolving", "")
@@ -392,6 +405,7 @@ class StreamSlot(QFrame):
             self.set_status("playing", "")
 
     def shutdown(self) -> None:
+        self._release_timer.stop()
         try:
             self.player.shutdown()
         except Exception:  # noqa: BLE001
