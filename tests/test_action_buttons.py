@@ -95,6 +95,32 @@ class ActionButtonTests(unittest.TestCase):
         _APP.processEvents()
         self.assertEqual(side.refresh_btn.text(), "Atualizar")
 
+    def test_ajuste_automatico_nao_entra_em_laco(self) -> None:
+        # um LayoutRequest não pode gerar outro sem fim: isso prendia um núcleo em 100% com o app parado
+        from PySide6.QtCore import QEvent, QObject
+        from liveview.sidebar import Sidebar
+
+        class Counter(QObject):
+            total = 0
+
+            def eventFilter(self, obj, event) -> bool:  # noqa: N802
+                self.total += event.type() == QEvent.LayoutRequest
+                return False
+
+        side = Sidebar()
+        side.show()
+        self.addCleanup(side.deleteLater)
+        for title in ("OK", "INSCRIÇÕES DO YOUTUBE"):  # com o nome no botão e só com o ícone
+            side.section_title.setText(title)
+            for _ in range(20):
+                _APP.processEvents()
+            counter = Counter()
+            side.installEventFilter(counter)
+            for _ in range(50):
+                _APP.processEvents()
+            side.removeEventFilter(counter)
+            self.assertEqual(counter.total, 0, title)
+
 
 if __name__ == "__main__":
     unittest.main()

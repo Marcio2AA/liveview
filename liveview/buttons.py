@@ -137,7 +137,6 @@ def set_follow_state(btn: ActionButton, following: bool, *, logged: bool, busy: 
 def fit_buttons(layout: QLayout, buttons: Iterable[ActionButton], width: int) -> bool:
     """Esconde os nomes se ``layout`` não couber em ``width``. Retorna se ficaram só os ícones."""
     shown = [b for b in buttons if not b.isHidden()]
-    layout.invalidate()
     full = layout.minimumSize().width() + sum(b.full_width - b.width() for b in shown)
     for b in buttons:
         b.set_icon_only(full > width)
