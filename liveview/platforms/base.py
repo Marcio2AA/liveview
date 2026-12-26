@@ -33,6 +33,25 @@ class StreamRequest:
     def key(self) -> str:
         return f"{self.platform}:{self.kind}:{self.id or self.channel_slug}"
 
+    def share_url(self) -> str:
+        """URL pública (página) do vídeo/live para copiar e compartilhar."""
+        if self.url and self.url.startswith("http"):
+            return self.url
+        slug = self.channel_slug or ""
+        if self.platform == "kick":
+            if self.kind in ("vod", "video") and self.id and slug:
+                return f"https://kick.com/{slug}?video={self.id}"
+            if slug:
+                return f"https://kick.com/{slug}"
+        elif self.platform == "twitch":
+            if self.kind in ("vod", "video") and self.id:
+                return f"https://www.twitch.tv/videos/{self.id}"
+            if slug:
+                return f"https://www.twitch.tv/{slug}"
+        elif self.platform == "youtube" and self.id:
+            return f"https://www.youtube.com/watch?v={self.id}"
+        return self.channel_url or ""
+
     def copy(self) -> "StreamRequest":
         return StreamRequest(
             platform=self.platform, kind=self.kind, id=self.id, url=self.url, title=self.title,

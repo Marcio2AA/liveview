@@ -5,6 +5,7 @@ com o chat à direita. As plataformas se misturam nas telas; o chat mostrado é 
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -431,6 +432,15 @@ class PlayerPage(QWidget):
         self.title_label.setStyleSheet("color: #adadb8; font-size: 12px;")
         col.addWidget(self.title_label)
         tb.addLayout(col, 1)
+        self.copy_btn = QPushButton()
+        self.copy_btn.setObjectName("iconBtn")
+        self.copy_btn.setIcon(icon("link", "#efeff1", 20))
+        self.copy_btn.setIconSize(QSize(20, 20))
+        self.copy_btn.setFixedSize(34, 34)
+        self.copy_btn.setToolTip("Copiar o link para compartilhar")
+        self.copy_btn.setCursor(Qt.PointingHandCursor)
+        self.copy_btn.clicked.connect(self._on_copy_link)
+        tb.addWidget(self.copy_btn)
         self.sub_btn = SubscribeButton()
         self.sub_btn.setVisible(False)
         self.sub_btn.clicked.connect(self._on_sub_clicked)
@@ -581,6 +591,22 @@ class PlayerPage(QWidget):
             self._apply_sub_btn()
 
         run_async(work, on_done=done, on_error=fail)
+
+    def _on_copy_link(self) -> None:
+        req = self.controller.selected_request()
+        if req is None:
+            return
+        url = req.share_url()
+        if not url:
+            self.controller.toastRequested.emit("Este conteúdo não tem um link para compartilhar.")
+            return
+        clip = QGuiApplication.clipboard()
+        if clip is None:
+            self.controller.toastRequested.emit("Não foi possível acessar a área de transferência.")
+            return
+        clip.setText(url)
+        what = "Link da live copiado" if (req.kind == "live" and req.live) else "Link do vídeo copiado"
+        self.controller.toastRequested.emit(f"{what}: {url}")
 
     def _on_sub_clicked(self) -> None:
         req = self.controller.selected_request()

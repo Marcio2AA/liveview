@@ -151,7 +151,7 @@ def _firefox_roots() -> list[tuple[Path, str]]:
         return _firefox_roots_windows()
     if IS_MACOS:
         return _firefox_roots_macos()
-    return _firefox_roots_linux()
+    return _firefox_roots_linux() + _discover_firefox_roots_linux()
 
 
 def _chromium_roots_linux() -> list[tuple[Path, str, str]]:
@@ -170,6 +170,109 @@ def _chromium_roots_linux() -> list[tuple[Path, str, str]]:
         (h / ".var" / "app" / "com.microsoft.Edge" / "config" / "microsoft-edge", "Microsoft Edge (Flatpak)", "microsoft-edge"),
         (h / "snap" / "chromium" / "common" / "chromium", "Chromium (Snap)", "chromium"),
     ]
+
+
+# Identidade de um navegador Chromium a partir do nome da pasta / id Flatpak.
+# (nome exibido, app do chaveiro). Serve para navegadores fora da lista fixa.
+_CHROMIUM_IDENTITY = (
+    ("brave", "Brave", "brave"),
+    ("edge", "Microsoft Edge", "microsoft-edge"),
+    ("vivaldi", "Vivaldi", "vivaldi"),
+    ("opera", "Opera", "opera"),
+    ("yandex", "Yandex Browser", "yandex"),
+    ("ungoogled", "ungoogled-chromium", "chromium"),
+    ("chromium", "Chromium", "chromium"),
+    ("chrome", "Google Chrome", "chrome"),
+)
+
+
+def _chromium_identity(dir_name: str, flatpak_id: str = "") -> tuple[str, str]:
+    low = f"{dir_name} {flatpak_id}".lower()
+    for needle, name, app in _CHROMIUM_IDENTITY:
+        if needle in low:
+            suffix = " (Flatpak)" if flatpak_id else ""
+            return name + suffix, app
+    nice = (flatpak_id.split(".")[-1] or dir_name).replace("_", " ").replace("-", " ").strip().title()
+    return (nice or "Navegador") + (" (Flatpak)" if flatpak_id else ""), "chromium"
+
+
+def _has_chromium_cookies(root: Path) -> bool:
+    """True se a pasta parece um navegador Chromium (tem banco de cookies), e não
+    um app Electron qualquer (que também guarda um 'Local State')."""
+    for rel in ("Default/Cookies", "Default/Network/Cookies"):
+        try:
+            if (root / rel).is_file():
+                return True
+        except OSError:
+            pass
+    for pat in ("Profile */Cookies", "Profile */Network/Cookies"):
+        try:
+            if next(iter(root.glob(pat)), None) is not None:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _discover_chromium_roots_linux() -> list[tuple[Path, str, str]]:
+    """Acha navegadores Chromium instalados como Flatpak/Snap fora da lista fixa
+    (ungoogled-chromium, Chrome Dev/Beta/for Testing, Vivaldi/Opera em Flatpak...)."""
+    h = _home()
+    bases: list[tuple[Path, str]] = []
+    var = h / ".var" / "app"
+    try:
+        for app_dir in var.iterdir():
+            cfg = app_dir / "config"
+            if cfg.is_dir():
+                bases.append((cfg, app_dir.name))
+    except OSError:
+        pass
+    snap = h / "snap"
+    try:
+        for app_dir in snap.iterdir():
+            for leaf in ("common", "common/.config", "current/.config"):
+                cfg = app_dir / leaf
+                if cfg.is_dir():
+                    bases.append((cfg, app_dir.name))
+    except OSError:
+        pass
+    out: list[tuple[Path, str, str]] = []
+    for cfg, flatpak_id in bases:
+        try:
+            subdirs = list(cfg.iterdir())
+        except OSError:
+            continue
+        for sub in subdirs:
+            try:
+                if not sub.is_dir() or not _has_chromium_cookies(sub):
+                    continue
+            except OSError:
+                continue
+            name, app = _chromium_identity(sub.name, flatpak_id)
+            out.append((sub, name, app))
+    return out
+
+
+def _discover_firefox_roots_linux() -> list[tuple[Path, str]]:
+    """Acha navegadores baseados no Firefox instalados como Flatpak fora da lista fixa."""
+    h = _home()
+    out: list[tuple[Path, str]] = []
+    var = h / ".var" / "app"
+    hints = ((".mozilla/firefox", "Firefox"), (".zen", "Zen Browser"),
+             (".librewolf", "LibreWolf"), (".waterfox", "Waterfox"), (".floorp", "Floorp"))
+    try:
+        app_dirs = list(var.iterdir())
+    except OSError:
+        app_dirs = []
+    for app_dir in app_dirs:
+        for rel, base_name in hints:
+            root = app_dir / rel
+            try:
+                if root.is_dir():
+                    out.append((root, f"{base_name} (Flatpak)"))
+            except OSError:
+                continue
+    return out
 
 
 def _chromium_roots_windows() -> list[tuple[Path, str, str]]:
@@ -206,7 +309,7 @@ def _chromium_roots() -> list[tuple[Path, str, str]]:
         return _chromium_roots_windows()
     if IS_MACOS:
         return _chromium_roots_macos()
-    return _chromium_roots_linux()
+    return _chromium_roots_linux() + _discover_chromium_roots_linux()
 
 
 def _profile_names(root: Path) -> dict[str, str]:
@@ -450,6 +553,82 @@ def _rows_from_moz(db_path: Path, domains: tuple[str, ...], names: set[str] | No
 
 _SECRETS_CACHE: dict[str, list[str]] = {}
 
+# Nome do produto no "<Produto> Safe Storage"/"<Produto> Keys" do Chromium.
+_SAFE_STORAGE_NAMES = {
+    "chrome": "Chrome", "chromium": "Chromium", "brave": "Brave",
+    "microsoft-edge": "Microsoft Edge", "vivaldi": "Vivaldi",
+    "opera": "Opera", "yandex": "Yandex",
+}
+
+_KWALLET_SECRET_CACHE: dict[str, list[str]] = {}
+_KWALLET_NAME: list[str] | None = None
+
+
+def _kwallet_wallet_name() -> str:
+    """Carteira local do usuário (quase sempre 'kdewallet'); perguntada ao kwalletd via D-Bus."""
+    global _KWALLET_NAME
+    if _KWALLET_NAME is not None:
+        return _KWALLET_NAME[0] if _KWALLET_NAME else "kdewallet"
+    name = ""
+    qdbus = next((q for q in ("qdbus6", "qdbus-qt6", "qdbus") if shutil.which(q)), "")
+    if qdbus:
+        for svc in ("org.kde.kwalletd6", "org.kde.kwalletd5"):
+            obj = "/modules/" + svc.rsplit(".", 1)[-1]
+            try:
+                proc = subprocess.run([qdbus, svc, obj, "org.kde.KWallet.networkWallet"],
+                                      capture_output=True, text=True, timeout=3.0)
+                out = (proc.stdout or "").strip()
+                if proc.returncode == 0 and out:
+                    name = out
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    _KWALLET_NAME = [name] if name else []
+    return name or "kdewallet"
+
+
+def _kwallet_products(app_keyring: str) -> list[str]:
+    """Nomes de produto a tentar no KWallet: o do navegador primeiro, depois os
+    comuns (um navegador Chromium desconhecido pode guardar sob 'Chromium')."""
+    names: list[str] = []
+    primary = _SAFE_STORAGE_NAMES.get(app_keyring)
+    if primary:
+        names.append(primary)
+    for n in ("Chromium", "Chrome", "Brave", "Microsoft Edge", "Vivaldi", "Opera"):
+        if n not in names:
+            names.append(n)
+    return names
+
+
+def _kwallet_secret_candidates(app_keyring: str) -> list[str]:
+    """Chaves de 'Safe Storage' guardadas no KWallet (KDE). Vazio fora do KDE ou
+    sem a ferramenta kwallet-query. A carteira pode pedir desbloqueio uma vez."""
+    if not IS_LINUX or not shutil.which("kwallet-query"):
+        return []
+    cached = _KWALLET_SECRET_CACHE.get(app_keyring)
+    if cached is not None:
+        return cached
+    wallet = _kwallet_wallet_name()
+    out: list[str] = []
+    seen: set[str] = set()
+    for product in _kwallet_products(app_keyring):
+        folder = f"{product} Keys"
+        entry = f"{product} Safe Storage"
+        try:
+            proc = subprocess.run(["kwallet-query", "-f", folder, "-r", entry, wallet],
+                                  capture_output=True, text=True, timeout=8.0)
+        except Exception:  # noqa: BLE001
+            continue
+        if proc.returncode != 0:
+            continue
+        secret = (proc.stdout or "").rstrip("\n")
+        if secret and secret not in seen:
+            seen.add(secret)
+            out.append(secret)
+    _KWALLET_SECRET_CACHE[app_keyring] = out
+    return out
+
+
 
 def _keyring_secret_candidates(app_keyring: str) -> list[str]:
     """Senhas candidatas para o OSCrypt do Chromium no Linux (chaveiro + fallback)."""
@@ -472,6 +651,9 @@ def _keyring_secret_candidates(app_keyring: str) -> list[str]:
                 candidates.append(secret)
         except Exception:  # noqa: BLE001
             pass
+    for secret in _kwallet_secret_candidates(app_keyring):  # KDE/KWallet
+        if secret not in candidates:
+            candidates.append(secret)
     candidates.append("peanuts")  # fallback histórico do Chromium no Linux
     _SECRETS_CACHE[app_keyring] = candidates
     return candidates
