@@ -313,6 +313,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Vídeo com escala de tela no Linux (0.8.24):** com o monitor em uma escala diferente de 100% (115%, 125%, 150%…), a janela do vídeo encolhia até sumir e ficava só a tela preta. Agora ela acompanha a escala do sistema, inclusive em tela cheia e no picture-in-picture.
 - **Picture-in-picture (0.8.23):** um botão novo na barra do player (ou a tecla **P**) leva o vídeo ou a live para uma janela flutuante sempre no topo, que continua tocando com o app minimizado ou na navegação. Arraste para mover, use as bordas para redimensionar e dê um clique duplo para trazer de volta.
 - **Login pelo Chrome/Chromium/Brave no KDE (0.8.22):** nesses navegadores a chave que cifra os cookies fica no **KWallet**; o LiveView agora a lê de lá, além do chaveiro do GNOME e das lojas básicas/Flatpak. Assim o login pelo navegador passa a funcionar no KDE. No Windows (inclusive os cookies App-Bound `v20`) e no macOS já funcionava.
 - **Mais navegadores reconhecidos (0.8.22):** o LiveView descobre também navegadores Chromium/Firefox instalados por Flatpak/Snap que não estavam na lista fixa (ungoogled-chromium, Chrome Dev/Beta/for Testing, Vivaldi/Opera em Flatpak…).

@@ -109,6 +109,22 @@ def _x11_children(x, dpy, wid: int) -> list[int]:
     return out
 
 
+def to_native_rect(x: int, y: int, width: int, height: int, ratio: float) -> tuple[int, int, int, int]:
+    """Converte medidas do Qt (lógicas) nos pixels físicos que o X11 usa.
+
+    Com escala de tela diferente de 100%, mandar a medida lógica ao X11 encolhia a janela; o Qt
+    lia o novo tamanho, dividia de novo pela escala, e o vídeo sumia num ciclo até 3x3 px.
+    O arredondamento é o mesmo do Qt (metade para longe do zero), para um não corrigir o outro.
+    """
+    ratio = float(ratio or 1.0)
+
+    def px(value: int) -> int:
+        scaled = abs(value) * ratio
+        return int(scaled + 0.5) * (1 if value >= 0 else -1)
+
+    return px(x), px(y), px(width), px(height)
+
+
 def _x11_move_window_local(wid: int, rel_x: int, rel_y: int, width: int, height: int) -> None:
     """Posiciona a janela X11 nativa em coordenadas relativas à janela de topo.
 
@@ -317,10 +333,11 @@ class X11VideoSurface(_ClickMixin, QFrame):
             if win is not None and win.isMinimized():
                 return
             wid = int(self.winId())
-            rx, ry = self._local_origin()
+            rx, ry, w, h = to_native_rect(*self._local_origin(), self.width(), self.height(),
+                                          self.devicePixelRatioF())
             # o Qt às vezes não move a janela nativa quando só o pai alienígena se move
-            _x11_move_window_local(wid, rx, ry, self.width(), self.height())
-            _x11_sync_mpv_children(wid, self.width(), self.height())
+            _x11_move_window_local(wid, rx, ry, w, h)
+            _x11_sync_mpv_children(wid, w, h)
         except Exception:  # noqa: BLE001
             pass
 
