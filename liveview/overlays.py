@@ -332,6 +332,8 @@ class YouTubeLikeOverlay(QWidget):
 class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
     """Mostra o overlay de curtir/não gostar enquanto o mouse está sobre um vídeo/live do YouTube."""
 
+    rated = Signal(str, str, str)        # vídeo, situação, contagem
+
     def __init__(self, controller) -> None:
         QObject.__init__(self, controller)
         self.controller = controller
@@ -511,6 +513,7 @@ class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
         # atualização otimista: o botão confirma a ação imediatamente, sem esperar a rede
         st["like_status"] = expected
         self._apply_overlay(vid)
+        self.rated.emit(vid, expected, st["like_count"])
         if action == "like":
             msg = "Você marcou “Gostei” neste vídeo."
         elif action == "dislike":
@@ -551,6 +554,7 @@ class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
                     st["like_status"] = str(info.get("like_status"))
                 if info.get("like_count") not in (None, ""):
                     st["like_count"] = str(info.get("like_count"))
+            self.rated.emit(vid, st["like_status"], st["like_count"])
             if self._current_vid == vid:
                 self._apply_overlay(vid)
 
@@ -559,6 +563,7 @@ class YouTubeLikeOverlayManager(_OverlayWatchMixin, QObject):
             if self._rating_seq.get(vid) == seq:
                 st2 = self._states.setdefault(vid, {"like_status": "INDIFFERENT", "like_count": ""})
                 st2["like_status"] = prev_status
+                self.rated.emit(vid, prev_status, st2["like_count"])
                 if self._current_vid == vid:
                     self._apply_overlay(vid)
             self.controller.toastRequested.emit(f"Não foi possível avaliar o vídeo: {message}")

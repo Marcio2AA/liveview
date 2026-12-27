@@ -49,6 +49,8 @@ class Janela(QWidget):
         self.setPalette(cores)
         self.cheia = False
         self.barra_visivel = True
+        self.some = bool(config.load_settings().get("controls_autohide"))   # a barra some também em janela
+        self._no_player = False
         self._max = False
         self._parado = 0
         self._cursor = QPoint()
@@ -156,7 +158,7 @@ class Janela(QWidget):
             self.cheia, self.barra_visivel, self._parado = True, True, 0
             self._max = self.isMaximized()
             self.showFullScreen()
-            self._vigia.start()
+            self.vigia_barra()
             self.ponte.agenda_estado()
 
     def sai_da_cheia(self) -> None:
@@ -167,16 +169,34 @@ class Janela(QWidget):
 
     def _fim_da_cheia(self) -> None:
         self.cheia, self.barra_visivel = False, True
-        self._vigia.stop()
+        self.vigia_barra()
         self.ponte.agenda_estado()
+
+    def vigia_barra(self, no_player: bool | None = None) -> None:
+        """Acompanha o ponteiro só quando a barra pode sumir: tela cheia, ou a opção ligada com o player aberto."""
+        if no_player is not None:
+            self._no_player = no_player
+        if self.cheia or (self.some and self._no_player):
+            if not self._vigia.isActive():
+                self._parado = 0
+                self._vigia.start()
+        else:
+            self._vigia.stop()
+            if not self.barra_visivel:
+                self.barra_visivel = True
+                self.ponte.agenda_estado()
 
     def _mouse(self) -> None:
         p = QCursor.pos()
         mexeu = (p - self._cursor).manhattanLength() > 3
         self._cursor = p
+        if not self.cheia:           # em janela, mexer no chat ou no topo não traz a barra de volta
+            local, mv = self.mapFromGlobal(p), self.ponte.mv
+            mexeu = mexeu and mv.x() <= local.x() <= mv.x() + mv.width() and mv.y() <= local.y() <= self.height()
         self._parado = 0 if mexeu else self._parado + self._vigia.interval()
         # com o ponteiro sobre a barra ela não some
-        na_barra = self.mapFromGlobal(p).y() > self.height() - 90 and self.barra_visivel
+        q = self.mapFromGlobal(p)
+        na_barra = self.barra_visivel and self.height() - 100 < q.y() <= self.height() and (self.cheia or 0 <= q.x() <= self.ponte.mv.x() + self.ponte.mv.width())
         visivel = na_barra or self._parado < SOME_BARRA_MS
         if visivel != self.barra_visivel:
             self.barra_visivel = visivel
@@ -192,6 +212,8 @@ class Janela(QWidget):
         nome = TECLAS.get(ev.key())
         if nome and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
             self.ponte.emite("tecla", nome)
+        elif ev.key() == Qt.Key_B and ev.modifiers() & Qt.ControlModifier:
+            self.ponte.emite("tecla", "topo")
         else:
             super().keyPressEvent(ev)
 

@@ -129,7 +129,9 @@ class NovaInterfaceTests(unittest.TestCase):
 
 
 class JanelaFalsa(QWidget):
-    cheia, barra_visivel, loader = False, True, None
+    cheia, barra_visivel, some, loader = False, True, False, None
+
+    def vigia_barra(self, no_player=None): pass
 
     def titulo(self, canal): self.canal = canal
     def sai_da_cheia(self): pass
@@ -364,6 +366,58 @@ class ContasTests(unittest.TestCase):
             tela.player.duration = dur
             self.ponte.mv.seek_slot(tela, alvo)
             tela.player.seek.assert_called_with(certo)
+
+    def abre(self, tela, canal="canal"):
+        mv, s = self.ponte.mv, self.ponte.mv.slots[tela]
+        s.request = StreamRequest(platform="kick", kind="live", channel_slug=canal, live=True, extra={"viewers": 1500})
+        s.plan = PlaybackPlan(url="x", title="Live", is_live=True)
+        s.occupied, s.status = True, "playing"
+        self.ad.create_chat.side_effect = lambda _r: ChatFalso()
+        mv.streamStarted.emit(tela, s.request, s.plan)
+        return s.request
+
+    def telas(self):
+        self.ponte._envia_estado()
+        return [d for n, d in self.eventos if n == "estado"][-1]["telas"]
+
+    def test_fechar_so_o_chat_deixa_a_tela_tocando(self):
+        req = self.abre(0)
+        self.assertEqual([(t["chat"], t["publico"]) for t in self.telas()], [("aberto", "1,5 mil assistindo")])
+        self.ponte.m_fechar_chat(0, 0)
+        self.assertEqual([t["chat"] for t in self.telas()], ["fechado"])
+        self.ponte.mv.streamStarted.emit(0, req, None)            # recarregar não traz o chat de volta
+        self.assertNotIn(0, self.ponte.conversas)
+        self.ponte.m_abrir_chat(0, 0)
+        self.assertEqual([t["chat"] for t in self.telas()], ["aberto"])
+        self.ponte.m_fechar_chat(0, 0)
+        self.abre(0, "outro")                                     # outra live mostra o chat dela
+        self.assertIn(0, self.ponte.conversas)
+
+    def test_fechar_todas(self):
+        self.abre(0)
+        self.abre(1, "outro")
+        self.assertEqual(len(self.telas()), 2)
+        self.ponte.m_fechar_todas(0)
+        self.assertEqual((self.telas(), self.ponte.conversas), ([], {}))
+
+    def test_escolhas_de_aparencia_ficam_salvas(self):
+        self.ponte.m_some_barra(0, True)
+        self.ponte.m_sem_topo(0, True)
+        s = modulo_ponte.config.load_settings()
+        self.assertEqual((s["controls_autohide"], s["nova_sem_topo"], self.ponte.janela.some), (True, True, True))
+
+    def test_gostei_sobre_o_video_e_na_aba_andam_juntos(self):
+        gostei = self.ponte.sobre.gostei
+        gostei.anota("v", "INDIFFERENT", "10")
+        yt = self.ponte.adaptadores["youtube"] = mock.Mock()
+        yt.client.logged_in = True
+        gostei._current_vid = "v"
+        with mock.patch("liveview.overlays.run_async") as tarefa:
+            gostei._on_like()
+        self.assertIn(("avaliou", {"id": "v", "gostei": "LIKE", "curtidas": "10"}), self.eventos)
+        tarefa.call_args.kwargs["on_error"]("sem rede", "")
+        self.assertEqual(self.eventos[-2][0] if self.eventos[-1][0] == "aviso" else self.eventos[-1][0], "avaliou")
+        self.assertEqual(gostei._states["v"]["like_status"], "INDIFFERENT")
 
     def test_comando_desconhecido_nao_derruba(self):
         self.ponte.canal.chamar("nao_existe", "[]", 7)

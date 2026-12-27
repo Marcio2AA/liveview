@@ -19,6 +19,7 @@ from ..platforms.kick import KickAdapter
 from ..platforms.twitch import TwitchAdapter
 from ..platforms.youtube import YouTubeAdapter
 from ..playerpage import LIVE_CHECK_INTERVAL_MS, GlobalAdapter
+from ..util import format_count
 from ..updater import PreparedUpdate, ReleaseInfo, check_for_update, prepare_update
 from ..workers import run_async
 from ..workspace_kick import LANG_OPTIONS
@@ -29,6 +30,7 @@ from . import itens, youtube
 from .conversa import Conversa
 from .historico import HistoricoYouTube
 from .seguir import SeguirNoNavegador
+from .sobre_video import SobreVideo
 
 ERRO_SESSAO = re.compile(r"sess[aã]o.*expirou|unauth|forbidden|autenticad", re.I)
 
@@ -55,6 +57,8 @@ class Canal(QObject):
 class Ponte(QObject):
     _baixou = Signal(int, str)      # vem da tarefa que baixa a atualização
     _abre_navegador = Signal(str, str, bool)      # vem da tarefa que segue o canal
+    toastRequested = Signal(str)                  # os botões sobre o vídeo falam com a ponte por estes dois
+    loginRequested = Signal(str)
 
     def __init__(self, janela, abrir: str = "") -> None:
         super().__init__(janela)
@@ -74,6 +78,7 @@ class Ponte(QObject):
             self.adaptadores[ad.id] = ad
         self.conversas: dict[int, Conversa] = {}
         self._no_chat: dict[int, tuple] = {}               # tela -> live ou vídeo que já mostrou o chat
+        self._chats_fechados: set[int] = set()             # telas em que a pessoa fechou só o chat
         self._ocupadas: set[int] = set()
         self._pedidas: dict[int, tuple[str, int]] = {}     # tela -> qualidade pedida que ainda carrega
         self._estado_ant = self._tempo_ant = ""
@@ -120,7 +125,7 @@ class Ponte(QObject):
 
         mv._on_resolve_error = troca_falhou
         mv.loadStarted.connect(self._carregando)
-        mv.streamStarted.connect(lambda i, req, _p: (self._abre_conversa(i, req), self._chat_novo(i, req)))
+        mv.streamStarted.connect(lambda i, req, _p: self._comecou(i, req))
         mv.slotClosed.connect(self._fechou)
         mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
         mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
@@ -138,6 +143,11 @@ class Ponte(QObject):
             s.statusChanged.connect(lambda i, _s: QTimer.singleShot(0, lambda: self._so_audio(i)))
             for sinal in (s.statusChanged, s.player.pauseChanged, s.player.volumeChanged, s.player.muteChanged):
                 sinal.connect(self.agenda_estado)
+
+        self.toastRequested.connect(self.aviso)
+        self.loginRequested.connect(lambda p: self.m_entrar(0, p))
+        self.sobre = SobreVideo(self)
+        self.sobre.gostei.rated.connect(lambda v, g, n: self.emite("avaliou", {"id": v, "gostei": g, "curtidas": n}))
 
         self._junta = QTimer(self)
         self._junta.setSingleShot(True)
@@ -195,13 +205,15 @@ class Ponte(QObject):
                 "id": str(r.id or ""), "titulo": r.title, "canal": r.channel or r.channel_slug, "plataforma": r.platform,
                 "ref": r.channel_slug or r.channel_id, "avatar": r.avatar, "categoria": str(r.extra.get("category") or ""),
                 "aovivo": bool(s.plan.is_live) if s.plan else r.live, "link": r.share_url(),
+                "publico": f"{format_count(r.extra['viewers'])} assistindo" if r.kind == "live" and r.live and r.extra.get("viewers") else "",
+                "chat": "aberto" if s.idx in self.conversas else "fechado" if s.idx in self._chats_fechados else "",
                 "pronta": bool(s._started and s.plan and s.status not in ("error", "resolving", "loading")),
             })
         s = mv.selected_slot()
         plano = s.plan if s.occupied else None
         dados = {
             "telas": telas, "volume": mv._volume, "mudo": mv._muted, "destaque": mv.video_area.mode == "focus",
-            "pip": mv.pip_active(), "cheia": self.janela.cheia, "barra": self.janela.barra_visivel,
+            "pip": mv.pip_active(), "cheia": self.janela.cheia, "barra": self.janela.barra_visivel, "some": self.janela.some,
             "qualidades": ([{"id": "", "nome": "Automática"}] + [{"id": v.id, "nome": v.label} for v in plano.variants]) if plano else [],
             "qualidade": self._qualidade(s) if plano else "", "trocando": bool(plano) and self._pendente(s),
             "audios": [{"id": a.id, "nome": a.label} for a in plano.audio_tracks] if plano else [],
@@ -252,7 +264,7 @@ class Ponte(QObject):
         if ident:
             self.emite("resposta", {"id": ident, "ok": False, "erro": str(erro)[:300] or "Não foi possível carregar."})
 
-    def _busca(self, ident: int, plataforma: str, fn) -> None:
+    def _busca(self, ident: int, plataforma: str, fn, depois=None) -> None:
         ad = self.adaptadores[plataforma]
 
         def falhou(msg, _tb) -> None:
@@ -260,7 +272,12 @@ class Ponte(QObject):
                 self._sessao_invalida(plataforma)
             self._falha(ident, msg)
 
-        run_async(lambda: fn(ad), on_done=lambda d: self._responde(ident, d), on_error=falhou)
+        def feito(dados) -> None:
+            if depois is not None:
+                depois(dados)
+            self._responde(ident, dados)
+
+        run_async(lambda: fn(ad), on_done=feito, on_error=falhou)
 
     # navegação
     def m_iniciar(self, ident) -> None:
@@ -270,7 +287,7 @@ class Ponte(QObject):
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
             "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
-            "largura": config.load_settings().get("nova_chat_largura"),
+            "largura": s.get("nova_chat_largura"), "semTopo": bool(s.get("nova_sem_topo")),
             "contas": self._contas(), "ordens": itens.ORDENS,
             "idiomas": [[v, n] for n, v in LANGUAGES], "idiomasDestaque": [[v, n] for n, v in LANG_OPTIONS],
         })
@@ -316,10 +333,12 @@ class Ponte(QObject):
         self._busca(ident, "youtube", lambda ad: youtube.assunto(ad, self.registro, token))
 
     def m_detalhes(self, ident, vid: str) -> None:
-        self._busca(ident, "youtube", lambda ad: youtube.detalhes(ad, self.registro, vid))
+        self._busca(ident, "youtube", lambda ad: youtube.detalhes(ad, self.registro, vid),
+                    lambda d: self.sobre.gostei.anota(vid, d["gostei"], d["curtidas"]))
 
     def m_avaliar(self, ident, vid: str, acao: str) -> None:
-        self._busca(ident, "youtube", lambda ad: youtube.avalia(ad, vid, acao))
+        self._busca(ident, "youtube", lambda ad: youtube.avalia(ad, vid, acao),
+                    lambda d: self.sobre.gostei.anota(vid, d["gostei"], d["curtidas"]))
 
     def m_salvar(self, ident, vid: str, salvar: bool) -> None:
         def faz(ad) -> list[str]:
@@ -390,6 +409,11 @@ class Ponte(QObject):
 
     def m_fechar(self, _id, tela: int) -> None:
         self.mv.close_slot(int(tela))
+
+    def m_fechar_todas(self, _id) -> None:
+        for s in self.mv.slots:
+            if s.occupied:
+                self.mv.close_slot(s.idx)
 
     def m_recarregar(self, _id, tela: int) -> None:
         s = self.mv.slots[int(tela)]
@@ -503,8 +527,19 @@ class Ponte(QObject):
             self.mv.close_pip()
         self.janela.alterna_cheia()
 
-    def m_video(self, _id, x: float, y: float, w: float, h: float, visivel: bool) -> None:
+    def m_video(self, _id, x: float, y: float, w: float, h: float, visivel: bool, no_player: bool = True) -> None:
         self.janela.posiciona_video(x, y, w, h, visivel)
+        self.janela.vigia_barra(visivel and no_player)
+        self.sobre.acompanha(self.mv.isVisible())
+
+    def m_some_barra(self, _id, sim: bool) -> None:
+        config.save_settings({**config.load_settings(), "controls_autohide": bool(sim)})     # a mesma escolha da interface atual
+        self.janela.some = bool(sim)
+        self.janela.vigia_barra()
+        self.agenda_estado()
+
+    def m_sem_topo(self, _id, sim: bool) -> None:
+        config.save_settings({**config.load_settings(), "nova_sem_topo": bool(sim)})
 
     def m_link(self, _id, url: str) -> None:
         if str(url).startswith(("https://", "http://")):
@@ -677,6 +712,7 @@ class Ponte(QObject):
         if plataforma == "youtube":
             self.historico.limpa()
             self._le_salvos()
+            self.sobre.gostei.invalidate()
         self.emite("conta", {"plataforma": plataforma})
 
     # ---- chat --------------------------------------------------------------------
@@ -692,9 +728,34 @@ class Ponte(QObject):
         self._mostra_conversa()
         self.agenda_estado()
 
+    def _comecou(self, tela: int, req: StreamRequest) -> None:
+        if tela in self._chats_fechados and self._no_chat.get(tela) == self._chave(req):
+            return                       # recarregou: o chat que a pessoa fechou continua fechado
+        self._chats_fechados.discard(tela)
+        self._abre_conversa(tela, req)
+        self._chat_novo(tela, req)
+
+    @staticmethod
+    def _chave(req: StreamRequest) -> tuple:
+        return req.platform, req.kind, req.id or req.channel_slug
+
+    def m_fechar_chat(self, _ident, tela: int) -> None:
+        if tela in self.conversas:
+            self._chats_fechados.add(tela)
+            self._fecha_conversa(tela)
+            self._mostra_conversa()
+            self.agenda_estado()
+
+    def m_abrir_chat(self, _ident, tela: int) -> None:
+        s = self.mv.slots[tela]
+        self._chats_fechados.discard(tela)
+        if s.occupied and s.request is not None:
+            self._abre_conversa(tela, s.request)
+        self.agenda_estado()
+
     def _chat_novo(self, tela: int, req: StreamRequest) -> None:
         """Uma live nova sempre mostra o chat; recarregar a mesma respeita o chat oculto."""
-        chave = (req.platform, req.kind, req.id or req.channel_slug)
+        chave = self._chave(req)
         if self._no_chat.get(tela) != chave:
             self._no_chat[tela] = chave
             if tela in self.conversas:
@@ -702,6 +763,7 @@ class Ponte(QObject):
 
     def _fechou(self, tela: int) -> None:
         self._no_chat.pop(tela, None)
+        self._chats_fechados.discard(tela)
         self._fecha_conversa(tela)
         self._mostra_conversa()
         if self.mv.is_empty():
@@ -819,6 +881,7 @@ class Ponte(QObject):
         for t in (self._junta, self._relogio, self._vivas, self._rele):
             t.stop()
         self._navegador.para()
+        self.sobre.encerrar()
         if self._stats is not None:
             self._stats.hide()
         config.save_settings({**config.load_settings(), "volume": self.mv._volume})

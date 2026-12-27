@@ -1,6 +1,7 @@
 """O chat precisa conectar mesmo quando o Python não encontra os certificados do sistema (macOS)."""
 import os
 import ssl
+import sys
 import unittest
 from unittest import mock
 
@@ -14,7 +15,8 @@ class TlsTests(unittest.TestCase):
 
     def test_sem_certificados_do_sistema_usa_os_do_app(self):
         with mock.patch.dict(os.environ, {"SSL_CERT_FILE": "/nao/existe", "SSL_CERT_DIR": "/nao/existe"}):
-            self.assertEqual(len(ssl.create_default_context().get_ca_certs()), 0)
+            if sys.platform != "win32":          # o Windows sempre entrega os certificados do sistema
+                self.assertEqual(len(ssl.create_default_context().get_ca_certs()), 0)
             ctx = tls_context()
         self.assertGreater(len(ctx.get_ca_certs()), 50)
         self.assertTrue(ctx.check_hostname)

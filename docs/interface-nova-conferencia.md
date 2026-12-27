@@ -2,23 +2,23 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**188 funções: 172 sim, 5 parcial, 11 não.**
+**188 funções: 188 sim, 0 parcial, 0 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
-| App e janela | 12 | 3 | 4 | 19 |
+| App e janela | 19 | 0 | 0 | 19 |
 | Contas | 12 | 0 | 0 | 12 |
 | Navegação Kick | 28 | 0 | 0 | 28 |
-| Twitch | 15 | 0 | 1 | 16 |
+| Twitch | 16 | 0 | 0 | 16 |
 | YouTube | 22 | 0 | 0 | 22 |
-| Player | 19 | 1 | 4 | 24 |
-| Várias telas | 8 | 1 | 2 | 11 |
+| Player | 24 | 0 | 0 | 24 |
+| Várias telas | 11 | 0 | 0 | 11 |
 | PiP | 6 | 0 | 0 | 6 |
 | Chat | 27 | 0 | 0 | 27 |
 | Emotes | 10 | 0 | 0 | 10 |
 | Enquetes | 7 | 0 | 0 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **172** | **5** | **11** | **188** |
+| **Total** | **188** | **0** | **0** | **188** |
 
 ## Como usar
 
@@ -38,18 +38,18 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Última plataforma usada salva (`last_platform`) | `mainwindow.py:322` | sim |
 | Título da janela com o canal que está tocando | `mainwindow.py:517` | sim |
 | Trocar de plataforma sem parar o vídeo | `mainwindow.py:335` | sim |
-| Voltar à navegação com o vídeo tocando, e "Tocando agora" (nome, foto, nº de lives; clique volta ao player) | `mainwindow.py:791`, `sidebar.py:353` | parcial: o mini player no canto cobre isso, mas sem a foto do canal |
-| Fechar todas as transmissões de uma vez | `sidebar.py:379` | não |
-| Ocultar a barra lateral por botão, menu ou Ctrl+B, com a escolha salva (`sidebar_visible`) | `mainwindow.py:803`, `mainwindow.py:1212` | não: a interface nova não tem barra lateral; decidir se vale ocultar outra parte |
+| Voltar à navegação com o vídeo tocando, e "Tocando agora" (nome, foto, nº de lives; clique volta ao player) | `mainwindow.py:791`, `sidebar.py:353` | sim |
+| Fechar todas as transmissões de uma vez | `sidebar.py:379` | sim |
+| Ocultar a barra lateral por botão, menu ou Ctrl+B, com a escolha salva (`sidebar_visible`) | `mainwindow.py:803`, `mainwindow.py:1212` | sim: Ctrl+B ou Ajustes ocultam a barra do topo no player, com a escolha salva (`nova_sem_topo`) |
 | Tela cheia (F, botão, clique duplo no vídeo), saída por Esc/F e volta ao tamanho anterior | `mainwindow.py:834`, `multiview.py:574` | sim |
 | Avisos curtos na tela | `mainwindow.py:1227` | sim |
 | "Relatar problema" no menu e aviso quando o app encontra uma falha; a pessoa confere o texto e envia pelo GitHub | `relatorio.py` | sim |
-| Busca com botão de limpar o texto | `sidebar.py:301` | parcial: a busca existe; falta o botão de limpar |
+| Busca com botão de limpar o texto | `sidebar.py:301` | sim |
 | Atualizar a página atual | `workspace_kick.py:174` | sim |
 | Atalhos não disparam enquanto a pessoa digita | `mainwindow.py:1217` | sim |
-| Dica ao passar o mouse com título e detalhes do item | `cards.py:134` | parcial: mostra só o título |
-| Páginas voltam com o conteúdo já carregado, sem buscar tudo de novo | `workspace_base.py:87` | não: cada volta recarrega a lista e perde a rolagem |
-| Lista longa sem criar todos os cartões de uma vez (cartões só na área visível) | `cards.py:758` | não: a página desenha todos os cartões recebidos |
+| Dica ao passar o mouse com título e detalhes do item | `cards.py:134` | sim |
+| Páginas voltam com o conteúdo já carregado, sem buscar tudo de novo | `workspace_base.py:87` | sim |
+| Lista longa sem criar todos os cartões de uma vez (cartões só na área visível) | `cards.py:758` | sim: o motor web só monta os cartões perto da área visível |
 
 ## Contas
 
@@ -120,7 +120,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Seguir e deixar de seguir na página do canal | `workspace_twitch.py:695` | sim |
 | Quando a Twitch bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_twitch.py:724`, `workspace_base.py:142` | sim |
 | Desvio de anúncios da live | `adblock.py:1` | sim |
-| Escudo no vídeo enquanto um anúncio é desviado | `overlays.py:53`, `overlays.py:218` | não |
+| Escudo no vídeo enquanto um anúncio é desviado | `overlays.py:53`, `overlays.py:218` | sim |
 
 ## YouTube
 
@@ -161,15 +161,15 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Qualidade, até 2160p e só áudio | `multiview.py:651` | sim |
 | Velocidade | `multiview.py:657` | sim |
 | Faixa de áudio e dublagem | `multiview.py:666` | sim |
-| Dados da mídia ao vivo no topo: foto, nome, título, categoria | `playerpage.py:497` | parcial: falta a foto do canal |
-| Espectadores da live no player | `playerpage.py:516` | não |
+| Dados da mídia ao vivo no topo: foto, nome, título, categoria | `playerpage.py:497` | sim |
+| Espectadores da live no player | `playerpage.py:516` | sim |
 | Abrir a página do canal | `playerpage.py:428` | sim |
 | Copiar o link da live ou do vídeo | `playerpage.py:604` | sim |
 | Aviso quando o item não tem link para copiar | `playerpage.py:610` | sim |
-| Inscrever-se direto no player (YouTube) | `playerpage.py:620` | não |
-| Gostei e Não gostei sobre o vídeo do YouTube | `overlays.py:302` | não |
+| Inscrever-se direto no player (YouTube) | `playerpage.py:620` | sim |
+| Gostei e Não gostei sobre o vídeo do YouTube | `overlays.py:302` | sim |
 | Estatísticas da tela (botão, N) | `statspopup.py:142`, `mainwindow.py:815` | sim |
-| Auto-ocultar a barra em janela, com a escolha salva (`controls_autohide`) | `multiview.py:1522` | não: a barra só some em tela cheia |
+| Auto-ocultar a barra em janela, com a escolha salva (`controls_autohide`) | `multiview.py:1522` | sim: em Ajustes, com a mesma escolha salva |
 | Barra some sozinha em tela cheia | `multiview.py:1561` | sim |
 | Mostrar e ocultar o chat (botão, C) | `multiview.py:673` | sim |
 | Mensagens de carregando, erro, fim da live e vídeo concluído na tela | `multiview.py:344`, `multiview.py:365` | sim |
@@ -190,9 +190,9 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Som só da tela selecionada | `multiview.py:797` | sim |
 | Grade e destaque | `multiview.py:1086` | sim |
 | Abrir em outra tela pelos cartões, busca e canal | `cards.py:233` | sim |
-| Título de cada tela ao passar o mouse | `overlays.py:669` | não |
-| Um chat por tela, com abas para trocar | `chathub.py:102` | parcial: o chat muda junto com a tela; faltam as abas |
-| Fechar só o chat e deixar a tela tocando | `chathub.py:71` | não |
+| Título de cada tela ao passar o mouse | `overlays.py:669` | sim |
+| Um chat por tela, com abas para trocar | `chathub.py:102` | sim |
+| Fechar só o chat e deixar a tela tocando | `chathub.py:71` | sim |
 
 ## PiP
 
@@ -315,19 +315,13 @@ As listas e os detalhes do vídeo ficam em `nova/youtube.py`. A página do víde
 
 A regra de voto e de envio fica em `nova/conversa.py`; a página só desenha. Falta conferir o voto com uma conta real do YouTube.
 
-### 6. Player e PiP
+### 6. Player e PiP (pronta)
 
-PiP e estatísticas já estão prontos. Faltam inscrição e Gostei no player, espectadores, escudo de anúncio, título de cada tela, auto-ocultar a barra e fechar todas.
+O escudo, o Gostei e o título continuam em janelas sobre o vídeo (`nova/sobre_video.py`), porque a página não desenha por cima do vídeo nativo. Lá o ponteiro é acompanhado por um relógio: o filtro de eventos do app inteiro, usado na interface atual, derruba o QtWebEngine.
 
-- **Reaproveita:** `close_all`, que já existe.
-- **Preso a Widgets:** o escudo, o título e o Gostei são janelas sobre o vídeo (`overlays.py`) e esperam um `PlayerController`. A página HTML não consegue desenhar por cima do vídeo nativo; ou essas janelas continuam em Widgets, ou a informação vai para a barra e para o painel.
+### 7. Acabamento (pronta)
 
-### 7. Acabamento
+## Antes de virar a padrão
 
-Dicas ao passar o mouse, status com contagem e hora, canal ativo marcado, limpar a busca, textos de lista vazia e desenho só dos cartões visíveis.
-
-## Decidir antes
-
-- Ctrl+B: a interface nova não tem barra lateral. Dispensar, ou usar o atalho para outra coisa?
-- Seguindo e Inscrições: página própria, fila horizontal ou as duas?
-- Gostei, título e escudo: continuar em janelas sobre o vídeo ou ir para a barra?
+- Teste de uso no Windows e no macOS, com contas reais das três plataformas (login, envio, voto, Gostei e inscrição).
+- Decidir o que fazer com a interface atual: manter como opção por algumas versões ou remover.
