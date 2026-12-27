@@ -2,23 +2,23 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 77 sim, 25 parcial, 85 não.**
+**187 funções: 86 sim, 23 parcial, 78 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
 | App e janela | 11 | 3 | 4 | 18 |
 | Contas | 8 | 2 | 2 | 12 |
-| Navegação Kick | 7 | 5 | 16 | 28 |
+| Navegação Kick | 8 | 4 | 16 | 28 |
 | Twitch | 7 | 1 | 8 | 16 |
-| YouTube | 5 | 4 | 13 | 22 |
-| Player | 16 | 1 | 7 | 24 |
+| YouTube | 8 | 4 | 10 | 22 |
+| Player | 18 | 1 | 5 | 24 |
 | Várias telas | 8 | 1 | 2 | 11 |
 | PiP | 0 | 0 | 6 | 6 |
-| Chat | 11 | 6 | 10 | 27 |
+| Chat | 14 | 5 | 8 | 27 |
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
 | Atualização | 0 | 0 | 6 | 6 |
-| **Total** | **77** | **25** | **85** | **187** |
+| **Total** | **86** | **23** | **78** | **187** |
 
 ## Como usar
 
@@ -95,7 +95,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Detalhes da live: início, idioma e tags | `workspace_kick.py:709` | não |
 | Aba Sobre: regras do chat e redes sociais | `workspace_kick.py:735`, `workspace_kick.py:748` | não |
 | Gravações (VODs) do canal | `workspace_kick.py:763` | sim |
-| Aviso quando os VODs falham ao carregar | `workspace_kick.py:779` | parcial: o erro aparece como "Nenhum vídeo publicado" |
+| Aviso quando os VODs falham ao carregar | `workspace_kick.py:779` | sim |
 | Seguir e deixar de seguir na página do canal | `workspace_kick.py:813` | sim |
 | Sem conta, o botão Seguir leva ao login | `workspace_kick.py:818` | não: o botão não aparece sem conta |
 | Quando a Kick bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_kick.py:841`, `workspace_base.py:127` | não: mostra só o erro |
@@ -131,22 +131,22 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Inscrições: vídeos e lives recentes dos canais | `workspace_youtube.py:404` | parcial: a fila mostra um item por canal; faltam os vídeos recentes |
 | Inscrições renovadas sozinhas e quando uma live começa ou termina | `workspace_youtube.py:420`, `workspace_youtube.py:433` | parcial: só a renovação a cada 90 s |
 | Histórico da conta, com Shorts | `workspace_youtube.py:497` | não |
-| Registrar no histórico do YouTube o que foi assistido | `workspace_youtube.py:1596`, `workspace_youtube.py:1655` | não: assistir pela interface nova não entra no histórico |
+| Registrar no histórico do YouTube o que foi assistido | `workspace_youtube.py:1596`, `workspace_youtube.py:1655` | sim |
 | Página Assistir mais tarde | `workspace_youtube.py:591` | não |
 | Salvar e remover de Assistir mais tarde (cartão e página do vídeo) | `workspace_youtube.py:693`, `cards.py:239` | não |
 | Buscar canais e vídeos | `workspace_youtube.py:751` | sim |
 | Filtro Só ao vivo na busca | `workspace_youtube.py:766` | não |
 | Página do canal: foto, inscritos, descrição | `workspace_youtube.py:865` | sim |
-| Abas do canal (Vídeos, Ao Vivo, Sobre) com contagem | `workspace_youtube.py:914`, `workspace_youtube.py:957` | parcial: só a lista de vídeos; a aba Ao Vivo do canal nem é buscada |
-| Botão Assistir do canal: live no ar ou vídeo mais recente | `workspace_youtube.py:1060` | parcial: a live só aparece se vier na lista de vídeos; falta buscar a aba Ao Vivo e o botão para o vídeo mais recente |
-| Inscrever-se e cancelar na página do canal | `workspace_youtube.py:902`, `workspace_youtube.py:1072` | não: o código existe, mas o botão não aparece: `get_channel` não informa a inscrição; é preciso consultar os detalhes de um vídeo do canal |
+| Abas do canal (Vídeos, Ao Vivo, Sobre) com contagem | `workspace_youtube.py:914`, `workspace_youtube.py:957` | parcial: a live no ar aparece no topo; faltam as abas e a contagem |
+| Botão Assistir do canal: live no ar ou vídeo mais recente | `workspace_youtube.py:1060` | parcial: a live no ar aparece no topo; falta o botão para o vídeo mais recente |
+| Inscrever-se e cancelar na página do canal | `workspace_youtube.py:902`, `workspace_youtube.py:1072` | sim |
 | Página do vídeo com descrição e dados | `workspace_youtube.py:1120` | não |
 | Próximos vídeos | `workspace_youtube.py:1191`, `workspace_youtube.py:1268` | não |
 | Gostei e Não gostei na página do vídeo, com contagem | `workspace_youtube.py:1168`, `workspace_youtube.py:1445` | não |
 | Colar link de vídeo e abrir direto | `workspace_youtube.py:1715` | sim |
 | Comentários do vídeo no lugar do chat, com envio | `platforms/youtube.py:3146` | sim |
 | Data e curtidas de cada comentário | `chat_utils.py:389`, `platforms/youtube.py:3236` | não |
-| Texto "comentários desativados", "nenhum comentário" ou motivo da falha | `chat.py:745`, `platforms/youtube.py:3258` | não: o painel fica vazio |
+| Texto "comentários desativados", "nenhum comentário" ou motivo da falha | `chat.py:745`, `platforms/youtube.py:3258` | sim |
 
 ## Player
 
@@ -154,7 +154,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 |---|---|---|
 | Pausar e reproduzir (botão, espaço) | `multiview.py:597`, `multiview.py:1460` | sim |
 | Rever do início pelo botão | `multiview.py:601` | sim |
-| Rever do início pela tecla R | `multiview.py:1463` | não |
+| Rever do início pela tecla R | `multiview.py:1463` | sim |
 | Barra de tempo e pular 10 s com ←/→ | `multiview.py:1395`, `multiview.py:1481` | sim |
 | Mudo (botão, M) e volume (barra, ↑/↓) | `multiview.py:606`, `multiview.py:1487` | sim |
 | Qualidade, até 2160p e só áudio | `multiview.py:651` | sim |
@@ -164,7 +164,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Espectadores da live no player | `playerpage.py:516` | não |
 | Abrir a página do canal | `playerpage.py:428` | sim |
 | Copiar o link da live ou do vídeo | `playerpage.py:604` | sim |
-| Aviso quando o item não tem link para copiar | `playerpage.py:610` | não: diz "Link copiado" mesmo sem link |
+| Aviso quando o item não tem link para copiar | `playerpage.py:610` | sim |
 | Inscrever-se direto no player (YouTube) | `playerpage.py:620` | não |
 | Gostei e Não gostei sobre o vídeo do YouTube | `overlays.py:302` | não |
 | Estatísticas da tela (botão, N) | `statspopup.py:142`, `mainwindow.py:815` | não |
@@ -209,7 +209,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
 | Histórico e mensagens em tempo real | `chat.py:725`, `chat.py:754` | sim |
-| Hora de cada mensagem | `chat_utils.py:349` | não: o Python já envia a hora; a página não mostra |
+| Hora de cada mensagem | `chat_utils.py:349` | sim |
 | Respostas com a mensagem original | `chat_utils.py:351` | sim |
 | Destaques (mensagens pagas, avisos) com selo | `chat_utils.py:376` | sim |
 | Mensagem fixada | `chat.py:832` | parcial: falta o botão para esconder |
@@ -225,12 +225,12 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Enviar com Enter | `chat.py:294` | sim |
 | Shift+Enter quebra linha | `chat.py:295` | não: o campo tem uma linha só |
 | Mensagem longa dividida em partes | `chat.py:1399`, `chat_utils.py:472` | sim |
-| Intervalo entre as partes e uma parte por vez | `chat.py:59`, `chat.py:1418` | não: envia todas juntas; a plataforma pode recusar ou trocar a ordem |
+| Intervalo entre as partes e uma parte por vez | `chat.py:59`, `chat.py:1418` | sim |
 | Contador de caracteres e aviso de quantas partes serão enviadas | `chat.py:1366` | não |
 | Botão Enviar com progresso | `chat.py:524`, `chat.py:1391` | não: só pelo Enter |
 | Mensagem aparece como pendente até a confirmação | `chat.py:1637` | sim |
 | Aviso de envio lento (3 s) e cancelamento sem resposta (60 s) | `chat.py:1438`, `chat.py:1451` | não: sem resposta, fica pendente para sempre |
-| Texto que falhou volta para o campo | `chat.py:1557` | parcial: a falha aparece na mensagem; o texto não volta |
+| Texto que falhou volta para o campo | `chat.py:1557` | sim |
 | Entrar na conta pelo chat | `chat.py:517` | sim |
 | Largura do chat ajustável arrastando (300–460 px) | `playerpage.py:380`, `playerpage.py:482` | não: largura fixa |
 | Chat novo reaparece se estava oculto | `playerpage.py:306` | não |
@@ -287,7 +287,7 @@ Os blocos vão do que causa perda de dados ou de função ao que é acabamento. 
 
 ### 1. Correções no que já existe
 
-Histórico do YouTube, envio do chat (uma parte por vez, prazo de resposta, texto devolvido, Shift+Enter), hora das mensagens, texto de comentários vazios ou desativados, botão Inscrever-se do canal do YouTube, aviso quando não há link para copiar, erro ao carregar VODs e tecla R.
+Feito (falta só o Shift+Enter no chat): histórico do YouTube, envio do chat, hora das mensagens, texto de comentários vazios ou desativados, botão Inscrever-se, aviso sem link, erro ao carregar VODs e tecla R.
 
 - **Reaproveita:** os sinais `playbackProgress`, `slotClosedByUser` e `slotVideoFinished` do `MultiViewWidget`; `record_playback_start` do cliente do YouTube; `split_message` e `plan_chunks`; a hora, que `nova/conversa.py` já envia.
 - **Preso a Widgets:** a fila de envio (`ChatPanel`) e o registro do histórico (`YouTubeWorkspace`). A lógica precisa ir para uma classe sem tela.
