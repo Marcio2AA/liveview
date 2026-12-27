@@ -153,6 +153,7 @@ class ContasTests(unittest.TestCase):
         self.ad = mock.Mock(id="kick", account={"username": "eu"})
         self.ad.name, self.ad.color = "Kick", "#53fc18"
         self.ad.display_name.return_value = "eu"
+        self.ad.account_subtitle.return_value = "Conta conectada"
         self.ponte.adaptadores["kick"] = self.ad
         self.eventos = []
         self.ponte.canal.evento.connect(lambda n, d: self.eventos.append((n, json.loads(d))))
@@ -218,6 +219,63 @@ class ContasTests(unittest.TestCase):
         self.assertTrue(self.ponte._pendente(s))
         mv._on_resolve_error(0, s.generation, s.request, "falhou", initial=False)
         self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("", False))
+
+    def fase(self):
+        return (self.ponte._atualizacao or {}).get("fase")
+
+    def test_atualizacao_baixa_reinicia_e_fecha(self):
+        versao, plano = updater.ReleaseInfo("9.9.9", "v9.9.9"), updater.PreparedUpdate("9.9.9", "teste", mock.Mock())
+        self.ponte._procura_versao(False)
+        self.ponte._procura_versao(False)                      # uma procura por vez
+        self.assertEqual(len(self.tarefas), 1)
+        self.termina(versao)
+        self.assertEqual(self.ponte._atualizacao, {"fase": "nova", "versao": "9.9.9"})
+        self.ponte.canal.chamar("atualizar_app", "[]", 0)
+        self.ponte.canal.chamar("atualizar_app", "[]", 0)      # clique repetido não baixa duas vezes
+        self.assertEqual(len(self.tarefas), 1)
+        self.ponte._baixou.emit(43, "Baixando… 43%")
+        self.assertEqual((self.fase(), self.ponte._atualizacao["pct"]), ("baixando", 43))
+        self.ponte.canal.chamar("dispensar_versao", "[]", 0)
+        self.assertEqual(self.fase(), "baixando")
+        with mock.patch.object(modulo_ponte.QTimer, "singleShot") as depois:
+            self.termina(plano)
+        self.assertEqual(self.fase(), "pronta")
+        self.ponte.janela.close = mock.Mock()
+        with mock.patch.object(modulo_ponte, "QCoreApplication") as app:
+            depois.call_args[0][1]()
+        plano.launch.assert_called_once()
+        self.ponte.janela.close.assert_called_once()
+        app.instance.return_value.quit.assert_called_once()
+
+    def test_atualizacao_que_falha_pode_ser_repetida_e_dispensada(self):
+        self.ponte._procura_versao(True)
+        self.termina(updater.ReleaseInfo("9.9.9", "v9.9.9"))
+        for _ in range(2):
+            self.ponte.canal.chamar("atualizar_app", "[]", 0)
+            self.tarefas.pop()[1]["on_error"]("sem rede", "")
+            self.assertEqual(self.fase(), "erro")
+        plano = updater.PreparedUpdate("9.9.9", "teste", mock.Mock())
+        plano.launch.side_effect = OSError("bloqueado")
+        self.ponte.janela.close = mock.Mock()
+        self.ponte._reinicia(plano)
+        self.assertEqual(self.fase(), "erro")
+        self.ponte.janela.close.assert_not_called()            # sem versão nova aberta, o app continua
+        self.ponte.canal.chamar("dispensar_versao", "[]", 0)
+        self.assertIsNone(self.fase())
+
+    def test_sem_versao_nova_avisa_so_quando_pedido(self):
+        self.ponte._procura_versao(False)
+        self.termina(None)
+        self.assertEqual(self.eventos, [])
+        self.ponte.canal.chamar("procurar_versao", "[]", 0)
+        self.termina(None)
+        self.assertIn("última versão", self.eventos[-1][1]["texto"])
+
+    def test_contas_das_tres_plataformas(self):
+        self.ad.account_subtitle.return_value = "Kick · @canal"
+        contas = self.ponte._contas()
+        self.assertEqual(contas["kick"], {"nome": "eu", "avatar": "", "detalhe": "@canal"})
+        self.assertEqual((contas["twitch"], contas["youtube"]), (None, None))
 
     def test_pip_e_estatisticas_usam_as_janelas_da_interface_atual(self):
         janela = self.ponte.janela

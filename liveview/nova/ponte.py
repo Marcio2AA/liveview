@@ -17,8 +17,9 @@ from ..platforms.kick import KickAdapter
 from ..platforms.twitch import TwitchAdapter
 from ..platforms.youtube import YouTubeAdapter
 from ..playerpage import LIVE_CHECK_INTERVAL_MS, GlobalAdapter
+from ..updater import PreparedUpdate, ReleaseInfo, check_for_update, prepare_update
 from ..workers import run_async
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from . import itens
@@ -48,6 +49,8 @@ class Canal(QObject):
 
 
 class Ponte(QObject):
+    _baixou = Signal(int, str)      # vem da tarefa que baixa a atualização
+
     def __init__(self, janela, abrir: str = "") -> None:
         super().__init__(janela)
         self.canal = Canal(self)
@@ -70,6 +73,10 @@ class Ponte(QObject):
         self._estado_ant = self._tempo_ant = ""
         self._login_aberto = False
         self._stats = None
+        self._versao: ReleaseInfo | None = None
+        self._atualizacao: dict | None = None     # o que o botão do topo mostra
+        self._procurando = self._procurou = False
+        self._baixou.connect(self._progresso)
 
         mv = self.mv = MultiViewWidget(GlobalAdapter(self.adaptadores), janela)
         mv._autohide_enabled = False
@@ -154,7 +161,14 @@ class Ponte(QObject):
             self._junta.start()
 
     def _conta(self, ad) -> dict | None:
-        return {"nome": ad.display_name(), "avatar": str((ad.account or {}).get("avatar") or "")} if ad.account else None
+        if not ad.account:
+            return None
+        detalhe = str(ad.account_subtitle() or "").partition(" · ")[2]      # "YouTube · @canal" -> "@canal"
+        return {"nome": ad.display_name(), "avatar": str(ad.account.get("avatar") or ""),
+                "detalhe": detalhe}
+
+    def _contas(self) -> dict:
+        return {k: self._conta(ad) for k, ad in self.adaptadores.items()}
 
     def _envia_estado(self) -> None:
         mv, telas = self.mv, []
@@ -180,7 +194,7 @@ class Ponte(QObject):
             "audios": [{"id": a.id, "nome": a.label} for a in plano.audio_tracks] if plano else [],
             "audio": (s.audio_id or plano.selected_audio or "") if plano else "",
             "velocidades": list(SPEED_OPTIONS), "velocidade": float(s.speed or 1),
-            "contas": {k: self._conta(ad) for k, ad in self.adaptadores.items()},
+            "contas": self._contas(), "atualizacao": self._atualizacao,
         }
         r = s.request if s.occupied else None
         self.janela.titulo((r.channel or r.channel_slug or r.title) if r else "")
@@ -241,7 +255,11 @@ class Ponte(QObject):
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
             "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
+            "contas": self._contas(),
         })
+        if not self._procurou:
+            self._procurou = True
+            QTimer.singleShot(1800, lambda: self._procura_versao(False))
         self._estado_ant = ""
         self.agenda_estado()
         self._mostra_conversa()          # a página pode ter sido recarregada com uma live aberta
@@ -429,6 +447,76 @@ class Ponte(QObject):
             QApplication.clipboard().setText(str(texto))
         self.aviso("Link copiado." if texto else "Esta tela não tem link para copiar.")
 
+    # atualização
+    def m_procurar_versao(self, _id) -> None:
+        self._procura_versao(True)
+
+    def _procura_versao(self, pedida: bool) -> None:
+        if self._procurando or (self._atualizacao or {}).get("fase") in ("baixando", "pronta"):
+            return
+        self._procurando = True
+        if pedida:
+            self.aviso("Buscando atualizações…")
+
+        def feito(versao) -> None:
+            self._procurando = False
+            self._versao = versao if isinstance(versao, ReleaseInfo) else None
+            self._atualizacao = {"fase": "nova", "versao": self._versao.version} if self._versao else None
+            self.agenda_estado()
+            if pedida:
+                self.aviso(f"Nova versão disponível: v{self._versao.version}" if self._versao
+                           else f"O LiveView está na última versão! (v{__version__})")
+
+        def falhou(msg, _tb) -> None:
+            self._procurando = False
+            if pedida:
+                self.aviso(f"Não foi possível verificar atualizações: {msg}", "erro")
+
+        run_async(lambda: check_for_update(__version__), on_done=feito, on_error=falhou)
+
+    def m_atualizar_app(self, _id) -> None:
+        versao = self._versao
+        if versao is None or (self._atualizacao or {}).get("fase") in ("baixando", "pronta"):
+            return
+        self._progresso(0, "Preparando atualização…")
+        run_async(lambda: prepare_update(versao, progress=self._baixou.emit),
+                  on_done=self._atualizacao_pronta, on_error=lambda msg, _tb: self._atualizacao_falhou(msg))
+
+    def m_dispensar_versao(self, _id) -> None:
+        if (self._atualizacao or {}).get("fase") in ("nova", "erro"):
+            self._atualizacao = None
+            self.agenda_estado()
+
+    def _progresso(self, pct: int, texto: str) -> None:
+        if (self._atualizacao or {}).get("fase") != "pronta" and self._versao is not None:
+            self._atualizacao = {"fase": "baixando", "versao": self._versao.version, "pct": max(0, min(100, pct)), "texto": texto}
+            self.agenda_estado()
+
+    def _atualizacao_falhou(self, msg: str) -> None:
+        self._atualizacao = {"fase": "erro", "versao": self._versao.version if self._versao else "", "texto": str(msg)}
+        self.agenda_estado()
+        self.aviso(f"Falha ao atualizar: {msg}", "erro")
+
+    def _atualizacao_pronta(self, plano) -> None:
+        if not isinstance(plano, PreparedUpdate):
+            self._atualizacao_falhou("Falha inesperada ao preparar a atualização.")
+            return
+        self._atualizacao = {"fase": "pronta", "versao": plano.version}
+        self.agenda_estado()
+        self.aviso("Atualização baixada. O LiveView vai reiniciar na nova versão…")
+        QTimer.singleShot(450, lambda: self._reinicia(plano))
+
+    def _reinicia(self, plano) -> None:
+        try:
+            plano.launch()
+        except Exception as exc:  # noqa: BLE001
+            self._atualizacao_falhou(str(exc))
+            return
+        self.janela.close()
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.quit()
+
     # contas
     def m_entrar(self, _id, plataforma: str) -> None:
         QTimer.singleShot(0, lambda: self._login(plataforma))   # exec() fora da chamada da interface
@@ -455,11 +543,13 @@ class Ponte(QObject):
         except Exception as exc:  # noqa: BLE001
             self.aviso(f"Login aceito, mas a sessão não foi salva: {exc}", "erro")
         self._conta_mudou(plataforma)
-        self.aviso(f"Conectado ao {ad.name} como {ad.display_name()}")
+        detalhe = (self._conta(ad) or {}).get("detalhe")
+        self.aviso(f"Conectado ao {ad.name} como {ad.display_name()}" + (f" · {detalhe}" if detalhe else ""))
 
     def m_sair(self, _id, plataforma: str) -> None:
         self.adaptadores[plataforma].logout()
         self._conta_mudou(plataforma)
+        self.aviso(f"Você saiu da conta {self.adaptadores[plataforma].name}.")
 
     def _valida_sessao(self, plataforma: str) -> None:
         """Confere uma vez por execução se a conta salva ainda vale (igual à interface atual)."""

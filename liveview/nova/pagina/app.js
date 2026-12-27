@@ -10,6 +10,7 @@ const ICONES = {
   ajustes: "M4 6h9v2.5H4zM17 6h3v2.5h-3zM13.5 4H16v6.5h-2.5zM4 15.5h3V18H4zM11 15.5h9V18h-9zM7.5 13.5H10V20H7.5z",
   emoji: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM15.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM7.5 14h9a4.7 4.7 0 01-9 0z",
   pip: "M3 4h18v7h-2.5V6.5h-13v11H11V20H3zM13 13h8v7h-8z", stats: "M4 11h4v9H4zM10 4h4v16h-4zM16 14h4v6h-4z",
+  baixar: "M10.7 3h2.6v9l3.3-3.3 1.9 1.9L12 17.1l-6.5-6.5 1.9-1.9 3.3 3.3zM5 18.5h14V21H5z",
   buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
 };
 function icone(alvo, nome) {
@@ -102,8 +103,7 @@ function pinta() {
   $("inicio").hidden = noPlayer; $("fundo").hidden = noPlayer; $("player").hidden = !noPlayer;
   $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1); $("inicio").classList.toggle("comMini", st.telas.length > 0);
   $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
-  const conta = logado();
-  $("conta").replaceChildren(ic("conta"), conta ? "Sair" : "Entrar"); $("conta").title = conta ? `Sair de ${conta.nome}` : `Entrar: ${nomePlat()}`;
+  pintaConta(); pintaVersao(st.atualizacao);
   $("plataformas").replaceChildren(...A.plataformas.map(p => e("button" + (p.id === A.plataforma ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === A.plataforma ? "true" : null }, p.nome)));
   if (sel) {
     const video = !sel.aovivo, parado = sel.estado === "paused" || sel.estado === "ended", abrindo = sel.estado === "resolving" || sel.estado === "loading";
@@ -219,6 +219,30 @@ function pintaCanal(d) {
   $("corpo").replaceChildren(...(d.aovivo ? [e("h2", {}, "Ao vivo agora"), grade([d.aovivo])] : []), e("h2", {}, d.itens.length ? "Vídeos" : d.falhou ? "Os vídeos deste canal não carregaram. Atualize a página para tentar de novo." : "Nenhum vídeo publicado neste canal."), grade(d.itens));
 }
 
+let contaAnt = "";
+function pintaConta() {
+  const c = logado(), chave = JSON.stringify([A.plataforma, c]);
+  if (chave === contaAnt) return;                    // refazer a cada estado faria a foto piscar
+  contaAnt = chave;
+  $("conta").replaceChildren(c ? avatar(c.avatar, c.nome, ".m") : ic("conta"), e("span", {}, c ? c.nome : "Entrar"));
+  $("conta").title = c ? `${nomePlat()}: ${c.nome}` : "Contas da Kick, Twitch e YouTube"; $("conta").classList.toggle("com", !!c);
+}
+function pintaVersao(v) {
+  $("versao").hidden = !v; if (!v) return;
+  const b = $("versaoBt"), t = { nova: "", baixando: `Baixando ${v.pct}%`, pronta: "Reiniciando…", erro: "Tentar novamente" }[v.fase];
+  b.lastElementChild.replaceChildren(...(t ? [t] : [e("em", {}, "Atualizar para "), "v" + v.versao]));
+  b.title = v.texto || `Nova versão disponível: v${v.versao}`; b.disabled = v.fase === "baixando" || v.fase === "pronta"; $("versaoX").hidden = b.disabled;
+}
+function menuContas() {
+  const acao = (nome, dica, faz) => e("button.bt", { role: "menuitem", title: dica, onclick: () => { fechaMenu(); faz(); } }, nome);
+  abreMenu($("conta"), [
+    ...A.plataformas.map(p => {
+      const c = A.st.contas[p.id];
+      return e("div.conta", {}, avatar(c && c.avatar, c ? c.nome : p.nome, ".m"), e("div.txt", {}, e("b", {}, c ? c.nome : p.nome), e("small", { title: c && c.detalhe }, c ? [p.nome, c.detalhe].filter(Boolean).join(" · ") : "Sem conta conectada")),
+        c ? [acao("Trocar", p.id === "youtube" ? "Trocar de conta ou canal" : `Trocar de conta: ${p.nome}`, () => manda("entrar", p.id)), acao("Sair", `Sair da conta: ${p.nome}`, () => manda("sair", p.id))] : acao("Entrar", `Entrar: ${p.nome}`, () => manda("entrar", p.id)));
+    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }], true);
+}
+
 // com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
 function abreSeguido(c, botao) {
   if (!c.aovivo) return abreCanal(c.plataforma, c.ref);
@@ -231,21 +255,23 @@ function abreSeguido(c, botao) {
     { icone: "conta", nome: "Ver canal", faz: () => abreCanal(c.plataforma, c.ref) }]);
 }
 let donoMenu = null;
-function abreMenu(botao, opcoes) {
+function abreMenu(botao, opcoes, contas) {
   const m = $("menu");
   if (donoMenu === botao) return fechaMenu();
   donoMenu = botao;
-  m.replaceChildren(...opcoes.map(o => e("button", { role: "menuitem", disabled: o.fora, onclick: () => { fechaMenu(); o.faz(); } }, ic(o.icone), e("span", {}, o.nome))));
+  m.classList.toggle("contas", !!contas); document.body.classList.toggle("menuContas", !!contas);
+  m.replaceChildren(...opcoes.map(o => o instanceof Node ? o : e("button", { role: "menuitem", disabled: o.fora, onclick: () => { fechaMenu(); o.faz(); } }, ic(o.icone), e("span", {}, o.nome))));
   m.hidden = false;
   const b = botao.getBoundingClientRect(), r = m.getBoundingClientRect(), v = $("mini").getBoundingClientRect();
   let x = Math.max(12, Math.min(b.x + b.width / 2 - r.width / 2, innerWidth - r.width - 12));
   let y = b.bottom + 4 + r.height > innerHeight - 8 ? Math.max(8, b.y - r.height - 4) : b.bottom + 4;
+  if (contas) { x = innerWidth - r.width - 16; y = 70; }
   // o minivídeo é nativo e ficaria por cima do menu
   if (v.width && x + r.width > v.x && y + r.height > v.y && y < v.bottom) x = Math.max(12, v.x - r.width - 8);
   m.style.left = x + "px"; m.style.top = y + "px";
   m.querySelector("button:enabled").focus({ focusVisible: false });
 }
-function fechaMenu() { donoMenu = null; $("menu").hidden = true; }
+function fechaMenu() { donoMenu = null; $("menu").hidden = true; document.body.classList.remove("menuContas"); }
 
 async function carregaSeguidos(limpa) {
   const p = A.plataforma, alvo = $("seguidos");
@@ -254,6 +280,8 @@ async function carregaSeguidos(limpa) {
   try { lista = await pede("seguidos", p); } catch (x) { erro = x.message; }
   if (p !== A.plataforma) return;
   if (erro) return alvo.replaceChildren(e("div.faixa", {}, e("span", {}, `Os canais seguidos não carregaram. ${erro}`), e("button.bt", { onclick: () => carregaSeguidos() }, "Tentar de novo")));
+  // no YouTube, o convite para entrar já vem com a vitrine
+  if (!logado() && p !== "youtube") return alvo.replaceChildren(e("div.faixa", {}, e("span", {}, `Sem conta conectada: ${nomePlat(p)}. Entre para ver os canais que você segue e conversar no chat.`), e("button.bt.forte", { onclick: () => manda("entrar", p) }, "Conectar")));
   const rolagem = alvo.querySelector(".fila")?.scrollLeft || 0;
   alvo.replaceChildren(...(lista.length ? [e("h2", {}, p === "youtube" ? "Inscrições" : "Canais seguidos"), e("div.fila", {}, lista.map(c => e("button.pessoa" + (c.aovivo ? ".on" : ".off"), { title: c.titulo || c.canal, "aria-haspopup": c.aovivo ? "menu" : null, onclick: ev => abreSeguido(c, ev.currentTarget) }, avatar(c.avatar, c.canal), e("b", {}, c.canal), e("small", {}, c.aovivo ? c.numero || "ao vivo" : "offline"))))] : []));
   if (rolagem) alvo.querySelector(".fila").scrollLeft = rolagem;
@@ -329,14 +357,9 @@ function liga() {
     pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
-    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => $("aviso").hidden = true };
+    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => $("aviso").hidden = true,
+    conta: menuContas, versaoBt: () => manda("atualizar_app"), versaoX: () => manda("dispensar_versao") };
   for (const [id, fn] of Object.entries(clique)) $(id).onclick = fn;
-  let confirma = 0;
-  $("conta").onclick = () => {
-    if (!logado()) return manda("entrar", A.plataforma);
-    if (Date.now() - confirma < 5000) { confirma = 0; return manda("sair", A.plataforma); }
-    confirma = Date.now(); avisa(`Clique em “Sair” de novo para sair de ${logado().nome}.`);
-  };
   document.querySelectorAll(".abas button").forEach(b => b.onclick = () => { A.aba = b.dataset.aba; pinta(); });
   $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (t) entra({ tipo: "busca", plataforma: A.plataforma, termo: t }); };
   $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; $("emotes").hidden = true; grudado = true; tenta(pede("enviar", t)); } };
@@ -346,7 +369,7 @@ function liga() {
   cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
   $("inicio").onscroll = () => { const y = $("inicio").scrollTop; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
   addEventListener("pointerdown", ev => { if (donoMenu && !$("menu").contains(ev.target) && !donoMenu.contains(ev.target)) fechaMenu(); });
-  addEventListener("scroll", () => { if (donoMenu) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
+  addEventListener("scroll", ev => { if (donoMenu && ev.target !== $("mensagens")) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
   $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
   new ResizeObserver(() => { if (grudado) cx.scrollTop = cx.scrollHeight; }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
@@ -357,7 +380,7 @@ new QWebChannel(qt.webChannelTransport, async canal => {
   ponte.evento.connect((nome, json) => eventos[nome] && eventos[nome](JSON.parse(json)));
   liga();
   const d = await pede("iniciar");
-  A.plataformas = d.plataformas;
+  A.plataformas = d.plataformas; A.st.contas = d.contas;
   const a = d.abrir;                                  // canal ou vídeo pedido na linha de comando
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);

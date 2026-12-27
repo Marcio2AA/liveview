@@ -2,12 +2,12 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 94 sim, 22 parcial, 71 não.**
+**187 funções: 104 sim, 20 parcial, 63 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
 | App e janela | 11 | 3 | 4 | 18 |
-| Contas | 8 | 2 | 2 | 12 |
+| Contas | 12 | 0 | 0 | 12 |
 | Navegação Kick | 9 | 3 | 16 | 28 |
 | Twitch | 7 | 1 | 8 | 16 |
 | YouTube | 8 | 4 | 10 | 22 |
@@ -17,8 +17,8 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Chat | 14 | 5 | 8 | 27 |
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
-| Atualização | 0 | 0 | 6 | 6 |
-| **Total** | **94** | **22** | **71** | **187** |
+| Atualização | 6 | 0 | 0 | 6 |
+| **Total** | **104** | **20** | **63** | **187** |
 
 ## Como usar
 
@@ -58,11 +58,11 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Entrar pelo navegador da pessoa, com detecção automática da sessão | `auth.py:73` | sim |
 | Orientação para cookies protegidos (Chrome, Safari, Keychain) | `auth.py:262` | sim |
 | Escolher a conta ou o canal quando há mais de um | `auth.py:36` | sim |
-| Trocar de conta ou canal sem sair antes | `mainwindow.py:1001` | não |
+| Trocar de conta ou canal sem sair antes | `mainwindow.py:1001` | sim |
 | Sair da conta | `mainwindow.py:1079` | sim |
-| Ver e gerenciar as três contas no mesmo menu | `mainwindow.py:986` | não: só aparece a conta da plataforma aberta |
-| Foto e nome da conta sempre visíveis | `sidebar.py:66`, `sidebar.py:431` | parcial: o nome só aparece na dica do botão Sair; falta a foto |
-| Aviso "Sem conta conectada" com botão Conectar | `sidebar.py:446` | parcial: há o botão Entrar no topo; a faixa explicativa só existe no YouTube |
+| Ver e gerenciar as três contas no mesmo menu | `mainwindow.py:986` | sim |
+| Foto e nome da conta sempre visíveis | `sidebar.py:66`, `sidebar.py:431` | sim |
+| Aviso "Sem conta conectada" com botão Conectar | `sidebar.py:446` | sim |
 | Conferir as sessões salvas ao abrir o app | `mainwindow.py:1150` | sim |
 | Renovar a sessão recusada antes de pedir novo login | `mainwindow.py:1088` | sim |
 | Chats abertos se religam ao entrar ou sair da conta | `playerpage.py:180` | sim |
@@ -267,12 +267,12 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
-| Procurar versão nova ao abrir | `mainwindow.py:113`, `updater.py:164` | não |
-| Aviso de versão nova, que pode ser dispensado | `updatebanner.py:11`, `mainwindow.py:877` | não |
-| "Buscar atualização" no menu | `mainwindow.py:1020` | não |
-| Baixar com progresso e conferência do arquivo | `mainwindow.py:915`, `updater.py:294` | não |
-| "Tentar novamente" quando falha | `updatebanner.py:102` | não |
-| Instalar e reabrir na versão nova | `mainwindow.py:957`, `mainwindow.py:970` | não |
+| Procurar versão nova ao abrir | `mainwindow.py:113`, `updater.py:164` | sim |
+| Aviso de versão nova, que pode ser dispensado | `updatebanner.py:11`, `mainwindow.py:877` | sim |
+| "Buscar atualização" no menu | `mainwindow.py:1020` | sim |
+| Baixar com progresso e conferência do arquivo | `mainwindow.py:915`, `updater.py:294` | sim |
+| "Tentar novamente" quando falha | `updatebanner.py:102` | sim |
+| Instalar e reabrir na versão nova | `mainwindow.py:957`, `mainwindow.py:970` | sim |
 
 ## O que a interface nova já tem a mais
 
@@ -292,13 +292,11 @@ Feito (falta só o Shift+Enter no chat): histórico do YouTube, envio do chat, h
 - **Reaproveita:** os sinais `playbackProgress`, `slotClosedByUser` e `slotVideoFinished` do `MultiViewWidget`; `record_playback_start` do cliente do YouTube; `split_message` e `plan_chunks`; a hora, que `nova/conversa.py` já envia.
 - **Preso a Widgets:** a fila de envio (`ChatPanel`) e o registro do histórico (`YouTubeWorkspace`). A lógica precisa ir para uma classe sem tela.
 
-### 2. Atualização e contas
+### 2. Atualização e contas (pronta)
 
-Aviso de versão nova, buscar, baixar, reiniciar; menu com as três contas, foto e troca de conta.
+O botão de versão nova fica na barra do topo, porque o vídeo nativo cobriria um aviso flutuante. No Windows e no macOS, o app atualizado reabre na interface que estava em uso.
 
-- **Reaproveita:** `updater.py` inteiro (não depende de tela) e `LoginDialog`, que já abre na interface nova.
-- **Preso a Widgets:** `UpdateBanner` e o fluxo de atualização em `mainwindow.py:883-985`.
-- Deve ficar pronto antes de a interface nova virar a padrão: sem isso, quem usar só ela não recebe versões novas.
+- **Falta conferir:** uma atualização de verdade pela interface nova, a partir da versão que a trouxer.
 
 ### 3. Navegação da Kick e da Twitch
 
