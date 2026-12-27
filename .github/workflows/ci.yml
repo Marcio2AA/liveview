@@ -85,6 +85,10 @@ jobs:
 
       - name: Chat da Twitch e da Kick no app montado
         if: ${{ !cancelled() }}
+        env:
+          # o runner tem os certificados do Python em /Library; o Mac de quem usa o app, não
+          SSL_CERT_FILE: /nao/existe
+          SSL_CERT_DIR: /nao/existe
         run: |
           mkdir -p saida
           build/macos/dist/LiveView.app/Contents/MacOS/LiveView --self-test-chat --self-test-out saida/chat.json
