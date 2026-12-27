@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import config
+from . import config, keep_awake
 from .buttons import ActionButton
 from .icons import icon
 from .pip import PipWindow
@@ -1067,7 +1067,11 @@ class MultiViewWidget(QWidget):
         self._update_empty_state()
         self._sync_controls()
 
+    def _sync_keep_awake(self) -> None:
+        keep_awake.set_active(any(s.occupied and s.status == "playing" and not s.player.paused for s in self.slots))
+
     def _on_slot_status(self, idx: int, status: str) -> None:
+        self._sync_keep_awake()
         if idx == self._pip_idx:
             self._sync_pip()
         if status == "ended" and 0 <= idx < MAX_SLOTS:
@@ -1121,6 +1125,7 @@ class MultiViewWidget(QWidget):
         self.close_pip()
         for s in self.slots:
             s.shutdown()
+        keep_awake.set_active(False)
 
     # -- notificações internas dos slots ---------------------------------------
     def _on_slot_ended_tracked(self, s: StreamSlot) -> None:
@@ -1128,6 +1133,7 @@ class MultiViewWidget(QWidget):
             self._on_slot_video_finished(s)
 
     def _on_slot_pause(self, s: StreamSlot) -> None:
+        self._sync_keep_awake()
         if s.idx == self._pip_idx:
             self._sync_pip()
         if s.idx != self._selected:

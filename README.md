@@ -202,6 +202,7 @@ liveview/
   chat.py            ChatPanel genérico (histórico, renderização completa, emotes, envio em partes)
   chat_utils.py      HTML de mensagens/emotes/badges/links, divisão de mensagens longas (grafemas/bytes)
   auth.py            LoginDialog genérico (navegador do sistema, escolha de contas/canais)
+  keep_awake.py      impede o protetor de tela durante a reprodução (macOS e Windows)
   yt_live.py         lives do YouTube em 1440p/2160p (servidor local que emenda os segmentos)
   browsers.py        leitura de cookies dos navegadores reais (Firefox/Zen/LibreWolf…, Chrome/Chromium/Brave/Edge…)
   config.py          diretórios, auth.json por plataforma (0600) e preferências (migra dados do KickView)
@@ -314,6 +315,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Som nas lives acima de 1080p e protetor de tela (0.8.31):** lives do YouTube em 1440p e 2160p tocavam sem som; agora o som acompanha a imagem. No macOS e no Windows, o protetor de tela não liga mais enquanto uma live ou vídeo está tocando (com tudo pausado ou parado, volta ao normal).
 - **Escolha do navegador e lives em 4K (0.8.30):** a janela de login da Kick, da Twitch e do YouTube tem agora uma lista dos navegadores encontrados no computador, para escolher de qual ler a sessão. Lives do YouTube transmitidas em 1440p ou 2160p mostram essas qualidades no menu (no automático continuam até 1080p). A busca de navegadores fora da lista conhecida também melhorou no Windows e no macOS.
 - **Interface única (0.8.29):** a interface em página HTML virou a única do LiveView e a antiga (widgets Qt) foi removida. As contas, preferências e funções continuam as mesmas; a opção `--nova-interface` deixou de existir, porque o app já abre nela.
 - **Interface nova completa, ainda opcional (0.8.28):** no menu da conta (ou com `liveview --nova-interface`) dá para abrir a interface nova, com as mesmas contas, preferências e funções da atual. A atual continua sendo a padrão, e abrir o app normalmente volta para ela. A lista de conferência está em `docs/interface-nova-conferencia.md`.
