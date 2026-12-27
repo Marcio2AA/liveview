@@ -69,7 +69,18 @@ jobs:
           path: build/appimage/cache
           key: appimage-${{ hashFiles('packaging/appimage/build.sh') }}
 
+      - name: Bibliotecas do sistema para testar o WebEngine do pacote
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 \
+            libnss3 libasound2t64 libgbm1 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
+            libxkbfile1 libxshmfence1 libxcb-dri3-0
+
       - name: Gerar AppImage
+        env:
+          # o Ubuntu 24.04 do runner bloqueia os namespaces que o sandbox do WebEngine usa
+          # (só na máquina de teste; o app distribuído continua com o sandbox ligado)
+          QTWEBENGINE_DISABLE_SANDBOX: '1'
         run: packaging/appimage/build.sh
 
       - uses: actions/upload-artifact@v4

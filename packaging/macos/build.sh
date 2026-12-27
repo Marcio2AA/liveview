@@ -28,7 +28,7 @@ fetch() { # url destino
 echo "== dependências Python"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 python3 -m pip install --upgrade --no-cache-dir \
-  "PySide6-Essentials==6.9.3" "requests==2.34.2" "websockets==17.4" \
+  "PySide6-Essentials==6.9.3" "PySide6-Addons==6.9.3" "requests==2.34.2" "websockets==17.4" \
   "Pillow==13.0.0" "cryptography==51.0.1" "yt-dlp==2026.12.12" "yt-dlp-ejs==0.9.0" \
   "pyinstaller==6.22.3"
 
@@ -80,6 +80,18 @@ if [ ! -d "$APP" ]; then
   exit 1
 fi
 BIN="$APP/Contents/MacOS/LiveView"
+
+echo "== arquivos da interface nova (WebEngine + página)"
+for nome in QtWebEngineProcess QtWebEngineCore qtwebengine_resources.pak icudtl.dat pt-BR.pak en-US.pak; do
+  if [ -z "$(find "$APP" -type f -name "$nome" -print -quit)" ]; then
+    echo "ERRO: $nome não está no app" >&2
+    exit 1
+  fi
+done
+if [ -z "$(find "$APP" -type f -path '*/liveview/nova/pagina/index.html' -print -quit)" ]; then
+  echo "ERRO: a página da interface nova não está no app" >&2
+  exit 1
+fi
 
 echo "== empacotando libmpv e dependências no .app"
 FRAMEWORKS="$APP/Contents/Frameworks"

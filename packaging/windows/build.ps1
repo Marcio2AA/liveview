@@ -29,7 +29,7 @@ function Get-Cached([string]$Url, [string]$Dest) {
 Write-Host "== dependências Python"
 $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
 & python -m pip install --upgrade --no-cache-dir `
-    "PySide6-Essentials==6.9.3" "requests==2.34.2" "websockets==17.4" `
+    "PySide6-Essentials==6.9.3" "PySide6-Addons==6.9.3" "requests==2.34.2" "websockets==17.4" `
     "Pillow==13.0.0" "cryptography==51.0.1" "yt-dlp==2026.12.12" "yt-dlp-ejs==0.9.0" `
     "pyinstaller==6.22.3"
 if ($LASTEXITCODE -ne 0) { throw "pip install falhou" }
@@ -97,6 +97,14 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller falhou" }
 $AppDir = Join-Path $Work "dist\LiveView"
 $Exe = Join-Path $AppDir "LiveView.exe"
 if (-not (Test-Path $Exe)) { throw "LiveView.exe não foi gerado" }
+
+Write-Host "== arquivos da interface nova (WebEngine + página)"
+foreach ($nome in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "qtwebengine_resources.pak", "icudtl.dat", "pt-BR.pak", "en-US.pak")) {
+    if (-not (Get-ChildItem -Path $AppDir -Recurse -File -Filter $nome | Select-Object -First 1)) { throw "$nome não está no pacote" }
+}
+if (-not (Get-ChildItem -Path $AppDir -Recurse -File -Filter "index.html" | Where-Object { $_.FullName -like "*\liveview\nova\pagina\index.html" })) {
+    throw "a página da interface nova não está no pacote"
+}
 
 Write-Host "== autoteste do pacote (libmpv + render + vídeo local)"
 $SelfOut = Join-Path $Work "selftest.json"

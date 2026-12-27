@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Gera LiveView-<versão>-x86_64.AppImage totalmente autocontido:
 #   * Python 3.12 portátil (python-build-standalone, glibc 2.17)
-#   * PySide6-Essentials 6.9.3 (manylinux_2_28) + requests/websockets/Pillow/cryptography/yt-dlp
+#   * PySide6-Essentials + Addons 6.9.3 (manylinux_2_28; do Addons fica só o WebEngine, usado
+#     pela interface nova: liveview --nova-interface) + requests/websockets/Pillow/cryptography/yt-dlp
 #   * mpv 0.42.0 (build AppImage pkgforge-dev "anylinux", com as libs do próprio mpv)
 #   * Deno (runtime JS exigido pelo yt-dlp para desafios do YouTube)
 #   * libs auxiliares xcb (libxcb-cursor etc. do Debian buster, glibc <= 2.28)
 # As bibliotecas de sistema que devem casar com o hardware ficam de fora: glibc, driver de
 # vídeo (GL/EGL/DRM/VA-API/Vulkan), X11/XWayland e servidor de áudio do host.
+# O WebEngine também usa do host: NSS/NSPR, ALSA, libgbm, libxkbfile, libxshmfence e afins.
 # Uso: packaging/appimage/build.sh
 set -euo pipefail
 
@@ -46,7 +48,7 @@ tar -xzf "$CACHE/python.tar.gz" -C "$APPDIR/usr/lib/liveview"
 PY="$APPDIR/usr/lib/liveview/python/bin/python3.12"
 SITE="$APPDIR/usr/lib/liveview/python/lib/python3.12/site-packages"
 "$PY" -m pip install --no-cache-dir --no-compile --only-binary=:all: \
-  "PySide6-Essentials==6.9.3" "requests==2.34.2" "websockets==17.4" \
+  "PySide6-Essentials==6.9.3" "PySide6-Addons==6.9.3" "requests==2.34.2" "websockets==17.4" \
   "Pillow==13.0.0" "cryptography==51.0.1" "yt-dlp==2026.12.12" "yt-dlp-ejs==0.9.0" >/dev/null
 # força o wheel manylinux_2_28 da cryptography (pip no Arch pegaria o 2_34)
 CRYPT_DIR="$CACHE/cryptography"
@@ -64,43 +66,38 @@ rm -rf "$APPDIR/usr/lib/liveview/python/lib/python3.12/test" \
        "$SITE"/pip "$SITE"/pip-*.dist-info "$SITE"/setuptools "$SITE"/setuptools-*.dist-info \
        "$SITE"/pkg_resources "$SITE"/wheel "$SITE"/wheel-*.dist-info \
        "$APPDIR/usr/lib/liveview/python/include" "$APPDIR/usr/lib/liveview/python/share"
-PS="$SITE/PySide6"
-rm -rf "$PS/include" "$PS/typesystems" "$PS/scripts" "$PS/support" "$PS/doc" "$PS/glue" \
-       "$PS/Qt/qml" "$PS/Qt/translations" "$PS/Qt/metatypes" "$PS/Qt/libexec" \
-       "$PS/__pycache__" "$PS/support"
+PS="$SITE/PySide6"; QT="$PS/Qt"
+rm -rf "$PS"/{include,typesystems,scripts,support,doc,glue,examples,__pycache__} "$QT"/{qml,metatypes}
 find "$PS" -maxdepth 1 -type f -executable ! -name "*.so" ! -name "libpyside6*.so.*" -delete
-find "$PS" -maxdepth 1 -type f \( -name "*.pyi" -o -name "*.json" \) -delete
+find "$PS" -maxdepth 1 -type f -name "*.json" -delete
 find "$PS" -name "*.pyi" -delete
-find "$PS" -name "__pycache__" -type d -exec rm -rf {} +
-# módulos/plugins que não usamos (Quick/Qml/Designer/3D etc.)
-rm -f "$PS"/QtQuick*.abi3.so "$PS"/QtQml*.abi3.so "$PS"/Qt3D*.abi3.so \
-      "$PS"/QtDesigner*.abi3.so "$PS"/QtUiTools.abi3.so "$PS"/QtCharts*.abi3.so \
-      "$PS"/QtDataVisualization*.abi3.so "$PS"/QtGraphs*.abi3.so "$PS"/QtGraphsWidgets.abi3.so \
-      "$PS"/QtMultimedia*.abi3.so "$PS"/QtSql.abi3.so "$PS"/QtTest*.abi3.so \
-      "$PS"/QtHelp.abi3.so "$PS"/QtConcurrent.abi3.so "$PS"/QtXml.abi3.so \
-      "$PS"/QtPrintSupport*.abi3.so "$PS"/QtOpenGL*.abi3.so "$PS"/QtOpenGLWidgets*.abi3.so \
-      "$PS"/QtWebChannel*.abi3.so "$PS"/QtWebSockets*.abi3.so "$PS"/QtPositioning*.abi3.so \
-      "$PS"/QtLocation*.abi3.so "$PS"/QtBluetooth*.abi3.so "$PS"/QtNfc*.abi3.so \
-      "$PS"/QtRemoteObjects*.abi3.so "$PS"/QtScxml*.abi3.so "$PS"/QtSensors*.abi3.so \
-      "$PS"/QtSerialBus*.abi3.so "$PS"/QtSerialPort*.abi3.so "$PS"/QtSpatialAudio*.abi3.so \
-      "$PS"/QtStateMachine*.abi3.so "$PS"/QtHttpServer*.abi3.so "$PS"/QtPdf*.abi3.so \
-      "$PS"/QtPdfWidgets*.abi3.so "$PS"/QtTextToSpeech*.abi3.so "$PS"/QtNetworkAuth*.abi3.so
-rm -f "$PS"/libpyside6qml.abi3.so.6.9
-rm -rf "$PS/Qt/plugins/designer" "$PS/Qt/plugins/qmllint" "$PS/Qt/plugins/qmltooling" \
-       "$PS/Qt/plugins/wayland-decoration-client" "$PS/Qt/plugins/wayland-graphics-integration-client" \
-       "$PS/Qt/plugins/wayland-graphics-integration-server" "$PS/Qt/plugins/wayland-shell-integration" \
-       "$PS/Qt/plugins/printsupport" "$PS/Qt/plugins/sqldrivers" "$PS/Qt/plugins/tls" \
-       "$PS/Qt/plugins/networkinformation" "$PS/Qt/plugins/generic"
-for p in libqeglfs.so libqlinuxfb.so libqminimalegl.so libqvkkhrdisplay.so libqvnc.so libqwayland-egl.so libqwayland-generic.so; do
-  rm -f "$PS/Qt/plugins/platforms/$p"
+find "$PS" -name "__pycache__" -type d -prune -exec rm -rf {} +
+# O Addons traz dezenas de módulos: em vez de listar o que sai, listamos o que fica.
+# Módulos Python que as duas interfaces importam (WebEngineWidgets puxa Network e PrintSupport):
+MODS="Core Gui Widgets Svg SvgWidgets DBus Network PrintSupport WebChannel WebEngineCore WebEngineWidgets"
+# Bibliotecas: as dos módulos acima + as que o libQt6WebEngineCore/Widgets carrega (Quick, Qml...):
+LIBS="$MODS XcbQpa OpenGL OpenGLWidgets Positioning Qml QmlMeta QmlModels QmlWorkerScript Quick QuickWidgets"
+for m in "$PS"/Qt*.abi3.so; do
+  n="${m##*/Qt}"; n="${n%%.*}"; [[ " $MODS " == *" $n "* ]] || rm -f "$m"
 done
-# libs Qt não usadas (Quick/Qml/Designer/3D/Wayland/Network...)
-for l in libQt6Quick* libQt6Qml* libQt6Designer* libQt6Wayland* libQt6WlShell* libQt6WlSeat* \
-         libQt6ShaderTools* libQt6Concurrent* libQt6Sql* libQt6PrintSupport* libQt6OpenGL* \
-         libQt6Network* libQt6Xml* libQt6Test* libQt6Help* libQt6Multimedia* libQt6Charts* \
-         libQt6WebSockets* libQt6WebChannel* libQt6Positioning* libQt6Location* libQt6Graphs*; do
-  rm -f "$PS/Qt/lib"/$l
+for l in "$QT"/lib/libQt6*.so*; do
+  n="${l##*/libQt6}"; n="${n%%.so*}"; [[ " $LIBS " == *" $n "* ]] || rm -f "$l"
 done
+rm -f "$PS"/libpyside6qml.abi3.so* "$QT"/lib/libav* "$QT"/lib/libsw*   # QML do Python e FFmpeg do QtMultimedia
+# WebEngine: processo auxiliar, recursos e só os idiomas pt-BR/en-US (sem as ferramentas de dev)
+find "$QT/libexec" -type f ! -name QtWebEngineProcess -delete
+find "$QT/translations" -mindepth 1 -maxdepth 1 ! -name qtwebengine_locales -exec rm -rf {} +
+find "$QT/translations/qtwebengine_locales" -type f ! -name "pt-BR.pak" ! -name "en-US.pak" -delete
+rm -f "$QT"/resources/*devtools* "$QT"/resources/*.debug.*
+for d in "$QT"/plugins/*; do
+  case "${d##*/}" in
+    platforms|platformthemes|platforminputcontexts|xcbglintegrations|imageformats|iconengines) ;;
+    *) rm -rf "$d" ;;
+  esac
+done
+find "$QT/plugins/platforms" -type f ! -name libqxcb.so ! -name libqoffscreen.so ! -name libqminimal.so -delete
+# plugins cujas bibliotecas (QtPdf, QtVirtualKeyboard) não vão no pacote
+rm -f "$QT/plugins/imageformats/libqpdf.so" "$QT/plugins/platforminputcontexts/libqtvirtualkeyboardplugin.so"
 
 # código do LiveView
 cp -a "$ROOT/liveview" "$SITE/liveview"
@@ -173,6 +170,16 @@ echo "== smoke test do AppDir"
 "$APPDIR/AppRun" --version
 "$APPDIR/usr/lib/liveview/mpv/AppRun" --version | head -1
 "$APPDIR/usr/lib/liveview/deno/deno" --version | head -1
+# nenhuma biblioteca do Qt que ficou pode apontar para outra que foi removida
+FALTAM=$(find "$PS" -type f \( -name "*.so*" -o -name QtWebEngineProcess \) -exec ldd {} + 2>/dev/null \
+  | awk '/not found/ {print $1}' | sort -u || true)
+if grep -E '^lib(Qt6|pyside6|shiboken6|icu)' <<<"$FALTAM"; then
+  echo "ERRO: bibliotecas do Qt acima são usadas, mas foram removidas do pacote" >&2; exit 1
+fi
+[ -z "$FALTAM" ] || echo "  aviso: faltam neste sistema (não vão no pacote):" $FALTAM
+QT_QPA_PLATFORM=offscreen PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 timeout 90 \
+  "$PY" -P "$ROOT/packaging/appimage/testa_webengine.py" "$SITE/liveview/nova/pagina/index.html" || {
+  echo "ERRO: o WebEngine do pacote não abriu a página de teste (veja as mensagens acima)" >&2; exit 1; }
 
 echo "== empacotando AppImage"
 # o empacotador recusa arquivos que outros usuários não conseguem ler (umask restritivo)

@@ -14,6 +14,9 @@ license=('MIT')
 depends=(
   'python'
   'pyside6'
+  'qt6-svg'
+  'qt6-webengine'
+  'qt6-webchannel'
   'python-requests'
   'python-websockets'
   'python-pillow'
