@@ -187,7 +187,7 @@ class PlanReconciliationTests(unittest.TestCase):
                             title="", live=live, channel="Canal")
         plan = PlaybackPlan(url="https://cdn/video", title="Título real", is_live=plan_is_live)
         MultiViewWidget._on_plan(mv, 0, 1, req, plan, initial=True, start_pos=0.0,
-                                 variant_id=None, audio_id=None)
+                                 audio_id=None)
         self.assertEqual(len(mv.streamStarted.emitted), 1)
         return req
 

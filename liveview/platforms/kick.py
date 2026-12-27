@@ -207,8 +207,18 @@ class KickChatAdapter(ChatAdapter):
                 pass
         pinned = res.get("pinned") if isinstance(res, dict) else None
         if initial:
-            self.pinnedChanged.emit(pinned if pinned else None)
+            self.pinnedChanged.emit(self._pinned_message(pinned))
         self._history_loaded = True
+
+    @staticmethod
+    def _pinned_message(pinned) -> dict | None:
+        """A Kick embrulha a mensagem fixada em ``message``, no histórico e em tempo real."""
+        if not isinstance(pinned, dict) or not pinned:
+            return None
+        msg = pinned.get("message") if isinstance(pinned.get("message"), dict) else pinned
+        if msg:
+            msg.setdefault("platform", "kick")
+        return msg or None
 
     def _on_history_error(self, gen: int, *, initial: bool) -> None:
         if gen != self._gen:
@@ -264,9 +274,8 @@ class KickChatAdapter(ChatAdapter):
             elif event == "ChatroomClearEvent":
                 self.chatCleared.emit()
             elif event == "PinnedMessageCreatedEvent":
-                msg = payload.get("message") if isinstance(payload.get("message"), dict) else payload
+                msg = self._pinned_message(payload)
                 if msg:
-                    msg.setdefault("platform", "kick")
                     self.pinnedChanged.emit(msg)
             elif event == "PinnedMessageDeletedEvent":
                 self.pinnedChanged.emit(None)

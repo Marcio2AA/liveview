@@ -136,6 +136,11 @@ for url in \
   find "$tmp" -name "*.so*" -type f -exec cp -a {} "$XCB/" \;
   rm -rf "$tmp"
 done
+# o carregador procura pelo SONAME (libxcb-cursor.so.0), não pelo nome completo do arquivo
+for lib in "$XCB"/*.so.*.*.*; do
+  name="$(basename "$lib")"
+  ln -sf "$name" "$XCB/${name%.*.*}"
+done
 
 # ---- AppRun, .desktop, ícones, metainfo -------------------------------------
 cat > "$APPDIR/AppRun" <<'RUN'

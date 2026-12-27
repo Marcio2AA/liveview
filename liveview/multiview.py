@@ -270,6 +270,7 @@ class StreamSlot(QFrame):
         self.occupied = False
         self.variant_id = None
         self.audio_id = None
+        self.speed = 1.0  # a velocidade é da mídia, não da tela: a próxima (talvez uma live) abre em 1x
         self.last_error = ""
         self.watched_request = None
         self._watched = 0.0
@@ -933,8 +934,8 @@ class MultiViewWidget(QWidget):
         def work() -> PlaybackPlan:
             return adapter.resolve(request, variant_id=variant_id, audio_id=audio_id)
 
-        def done(plan, g=gen, i=idx, init=initial, pos=start_pos, req=request, vid=variant_id, aid=audio_id) -> None:
-            self._on_plan(i, g, req, plan, initial=init, start_pos=pos, variant_id=vid, audio_id=aid)
+        def done(plan, g=gen, i=idx, init=initial, pos=start_pos, req=request, aid=audio_id) -> None:
+            self._on_plan(i, g, req, plan, initial=init, start_pos=pos, audio_id=aid)
 
         def fail(message: str, _tb: str, g=gen, i=idx, init=initial, req=request) -> None:
             self._on_resolve_error(i, g, req, message, initial=init)
@@ -942,21 +943,19 @@ class MultiViewWidget(QWidget):
         run_async(work, on_done=done, on_error=fail)
 
     def _on_plan(self, idx: int, gen: int, request: StreamRequest, plan: PlaybackPlan, *,
-                 initial: bool, start_pos: float, variant_id, audio_id) -> None:
+                 initial: bool, start_pos: float, audio_id) -> None:
         s = self.slots[idx]
         if gen != s.generation or not s.occupied:
             return
         if not isinstance(plan, PlaybackPlan) or not plan.url:
             self._on_resolve_error(idx, gen, request, "A plataforma não retornou um link de reprodução.", initial=initial)
             return
+        # o plano diz a qualidade que vai tocar de fato; vazio = Automática
+        s.variant_id = plan.selected_variant or None
         if initial:
-            s.variant_id = plan.selected_variant or None
             s.audio_id = plan.selected_audio or None
-        else:
-            if variant_id is not None:
-                s.variant_id = variant_id
-            if audio_id is not None:
-                s.audio_id = audio_id
+        elif audio_id is not None:
+            s.audio_id = audio_id
         if plan.title and not request.title:
             request.title = plan.title
         # No YouTube o yt-dlp é quem confirma se o vídeo é uma live agora. A lista pode estar
