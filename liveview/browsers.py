@@ -148,10 +148,10 @@ def _firefox_roots_macos() -> list[tuple[Path, str]]:
 
 def _firefox_roots() -> list[tuple[Path, str]]:
     if IS_WINDOWS:
-        return _firefox_roots_windows()
+        return _firefox_roots_windows() + _cached_discovery("firefox", _discover_firefox_roots_windows)
     if IS_MACOS:
-        return _firefox_roots_macos()
-    return _firefox_roots_linux() + _discover_firefox_roots_linux()
+        return _firefox_roots_macos() + _cached_discovery("firefox", _discover_firefox_roots_macos)
+    return _firefox_roots_linux() + _cached_discovery("firefox", _discover_firefox_roots_linux)
 
 
 def _chromium_roots_linux() -> list[tuple[Path, str, str]]:
@@ -214,49 +214,169 @@ def _has_chromium_cookies(root: Path) -> bool:
     return False
 
 
-def _discover_chromium_roots_linux() -> list[tuple[Path, str, str]]:
-    """Acha navegadores Chromium instalados como Flatpak/Snap fora da lista fixa
-    (ungoogled-chromium, Chrome Dev/Beta/for Testing, Vivaldi/Opera em Flatpak...)."""
-    h = _home()
-    bases: list[tuple[Path, str]] = []
-    var = h / ".var" / "app"
-    try:
-        for app_dir in var.iterdir():
-            cfg = app_dir / "config"
-            if cfg.is_dir():
-                bases.append((cfg, app_dir.name))
-    except OSError:
-        pass
-    snap = h / "snap"
-    try:
-        for app_dir in snap.iterdir():
-            for leaf in ("common", "common/.config", "current/.config"):
-                cfg = app_dir / leaf
-                if cfg.is_dir():
-                    bases.append((cfg, app_dir.name))
-    except OSError:
-        pass
-    out: list[tuple[Path, str, str]] = []
-    for cfg, flatpak_id in bases:
+def _has_firefox_cookies(root: Path) -> bool:
+    """True se a pasta parece a raiz de um navegador Gecko (tem cookies.sqlite em
+    si mesma ou num perfil logo abaixo)."""
+    for depth_glob in ("cookies.sqlite", "*/cookies.sqlite", "*/*/cookies.sqlite"):
         try:
-            subdirs = list(cfg.iterdir())
+            if next(iter(root.glob(depth_glob)), None) is not None:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _chromium_root_at(d: Path, id_hint: str = "") -> tuple[Path, str, str] | None:
+    """Se `d` (ou `d/User Data`) for a raiz de um navegador Chromium, devolve
+    (raiz, nome de exibição, app do chaveiro); senão None."""
+    for root in (d, d / "User Data"):
+        try:
+            if root.is_dir() and _has_chromium_cookies(root):
+                name, app = _chromium_identity(d.name, id_hint)
+                return (root, name, app)
         except OSError:
             continue
-        for sub in subdirs:
-            try:
-                if not sub.is_dir() or not _has_chromium_cookies(sub):
-                    continue
-            except OSError:
-                continue
-            name, app = _chromium_identity(sub.name, flatpak_id)
-            out.append((sub, name, app))
+    return None
+
+
+def _chromium_roots_under(parent: Path, id_hint: str = "") -> list[tuple[Path, str, str]]:
+    """Descobre navegadores Chromium cujos dados ficam em subpastas de `parent`
+    (ex.: ~/.config no Linux, Application Support no macOS, %LOCALAPPDATA% no
+    Windows, o config de um Flatpak). Olha a subpasta direta e, quando ela não é
+    uma raiz, um nível abaixo — assim pega tanto `~/.config/dia` quanto
+    estruturas com fabricante (`Google/Chrome`, `BraveSoftware/Brave-Browser`)."""
+    out: list[tuple[Path, str, str]] = []
+    try:
+        subdirs = [d for d in parent.iterdir() if d.is_dir()]
+    except OSError:
+        return out
+    for sub in subdirs:
+        found = _chromium_root_at(sub, id_hint)
+        if found is not None:
+            out.append(found)
+            continue
+        # fabricante/vendor: tenta um nível abaixo (Google/Chrome, Vendor/Produto)
+        try:
+            grandchildren = [g for g in sub.iterdir() if g.is_dir()]
+        except OSError:
+            grandchildren = []
+        for g in grandchildren:
+            found = _chromium_root_at(g, id_hint)
+            if found is not None:
+                out.append(found)
     return out
 
 
+def _firefox_roots_under(parent: Path, id_hint: str = "") -> list[tuple[Path, str]]:
+    """Descobre navegadores Gecko (Firefox/Zen/LibreWolf...) cujos dados ficam em
+    subpastas de `parent`, mesmo fora da lista fixa."""
+    out: list[tuple[Path, str]] = []
+    try:
+        subdirs = [d for d in parent.iterdir() if d.is_dir()]
+    except OSError:
+        return out
+    for sub in subdirs:
+        try:
+            if _has_firefox_cookies(sub):
+                out.append((sub, _firefox_identity(sub.name, id_hint)))
+        except OSError:
+            continue
+    return out
+
+
+# Cache curto da descoberta (varrer Application Support/.config toda hora é caro).
+_DISCOVERY_CACHE: dict[str, tuple[float, list]] = {}
+_DISCOVERY_TTL = 20.0
+
+
+def _cached_discovery(tag: str, fn):
+    """Memoiza a descoberta por ~20 s (chave inclui o HOME, para não vazar entre
+    testes que trocam o diretório do usuário)."""
+    key = f"{tag}|{_home()}"
+    now = time.monotonic()
+    hit = _DISCOVERY_CACHE.get(key)
+    if hit is not None and (now - hit[0]) < _DISCOVERY_TTL:
+        return list(hit[1])
+    try:
+        val = list(fn())
+    except Exception:  # noqa: BLE001
+        val = []
+    _DISCOVERY_CACHE[key] = (now, val)
+    return list(val)
+
+
+def _discover_chromium_roots_linux() -> list[tuple[Path, str, str]]:
+    """Acha navegadores Chromium fora da lista fixa: nativos (~/.config,
+    ~/.local/share) e instalados como Flatpak/Snap (ungoogled-chromium, Dia,
+    Chrome Dev/Beta/for Testing, Vivaldi/Opera em Flatpak...)."""
+    h = _home()
+    out: list[tuple[Path, str, str]] = []
+    # Nativo
+    for native in (h / ".config", h / ".local" / "share"):
+        out.extend(_chromium_roots_under(native))
+    # Flatpak
+    var = h / ".var" / "app"
+    try:
+        app_dirs = list(var.iterdir())
+    except OSError:
+        app_dirs = []
+    for app_dir in app_dirs:
+        cfg = app_dir / "config"
+        try:
+            if cfg.is_dir():
+                out.extend(_chromium_roots_under(cfg, app_dir.name))
+        except OSError:
+            continue
+    # Snap
+    snap = h / "snap"
+    try:
+        snap_dirs = list(snap.iterdir())
+    except OSError:
+        snap_dirs = []
+    for app_dir in snap_dirs:
+        for leaf in ("common", "common/.config", "current/.config"):
+            cfg = app_dir / leaf
+            try:
+                if cfg.is_dir():
+                    out.extend(_chromium_roots_under(cfg, app_dir.name))
+            except OSError:
+                continue
+    return out
+
+
+# Identidade de um navegador Gecko a partir do nome da pasta / id Flatpak.
+_FIREFOX_IDENTITY = (
+    ("zen", "Zen Browser"),
+    ("librewolf", "LibreWolf"),
+    ("waterfox", "Waterfox"),
+    ("floorp", "Floorp"),
+    ("mullvad", "Mullvad Browser"),
+    ("tor", "Tor Browser"),
+    ("epiphany", "GNOME Web"),
+    ("firefox", "Firefox"),
+    ("mozilla", "Firefox"),
+)
+
+
+def _firefox_identity(dir_name: str, id_hint: str = "") -> str:
+    low = f"{dir_name} {id_hint}".lower()
+    for needle, name in _FIREFOX_IDENTITY:
+        if needle in low:
+            return name + (" (Flatpak)" if id_hint else "")
+    nice = (id_hint.split(".")[-1] or dir_name).lstrip(".").replace("_", " ").replace("-", " ").strip().title()
+    return (nice or "Navegador (Gecko)") + (" (Flatpak)" if id_hint else "")
+
+
 def _discover_firefox_roots_linux() -> list[tuple[Path, str]]:
-    """Acha navegadores baseados no Firefox instalados como Flatpak fora da lista fixa."""
+    """Acha navegadores Gecko fora da lista fixa: nativos (pastas ocultas em ~,
+    ~/.config, ~/.local/share) e instalados como Flatpak."""
     h = _home()
     out: list[tuple[Path, str]] = []
+    # Nativo: pastas ocultas direto no HOME (.zen, .librewolf...) e padrões em
+    # ~/.config e ~/.local/share.
+    for native in (h, h / ".config", h / ".local" / "share"):
+        out.extend(_firefox_roots_under(native))
+    # Flatpak: procura o root de perfis dentro do config de cada app.
     var = h / ".var" / "app"
     hints = ((".mozilla/firefox", "Firefox"), (".zen", "Zen Browser"),
              (".librewolf", "LibreWolf"), (".waterfox", "Waterfox"), (".floorp", "Floorp"))
@@ -273,6 +393,20 @@ def _discover_firefox_roots_linux() -> list[tuple[Path, str]]:
             except OSError:
                 continue
     return out
+
+
+def _discover_firefox_roots_windows() -> list[tuple[Path, str]]:
+    h = _home()
+    out: list[tuple[Path, str]] = []
+    local = Path(os.environ.get("LOCALAPPDATA") or (h / "AppData" / "Local"))
+    appdata = Path(os.environ.get("APPDATA") or (h / "AppData" / "Roaming"))
+    for base in (appdata, local):
+        out.extend(_firefox_roots_under(base))
+    return out
+
+
+def _discover_firefox_roots_macos() -> list[tuple[Path, str]]:
+    return _firefox_roots_under(_home() / "Library" / "Application Support")
 
 
 def _chromium_roots_windows() -> list[tuple[Path, str, str]]:
@@ -304,12 +438,30 @@ def _chromium_roots_macos() -> list[tuple[Path, str, str]]:
     ]
 
 
+def _discover_chromium_roots_windows() -> list[tuple[Path, str, str]]:
+    """Acha navegadores Chromium fora da lista fixa em %LOCALAPPDATA%/%APPDATA%
+    (ex.: Dia, Arc, Chrome Beta/Dev...)."""
+    h = _home()
+    local = Path(os.environ.get("LOCALAPPDATA") or (h / "AppData" / "Local"))
+    appdata = Path(os.environ.get("APPDATA") or (h / "AppData" / "Roaming"))
+    out: list[tuple[Path, str, str]] = []
+    for base in (local, appdata):
+        out.extend(_chromium_roots_under(base))
+    return out
+
+
+def _discover_chromium_roots_macos() -> list[tuple[Path, str, str]]:
+    """Acha navegadores Chromium fora da lista fixa em ~/Library/Application
+    Support (ex.: Dia, Arc, SigmaOS...)."""
+    return _chromium_roots_under(_home() / "Library" / "Application Support")
+
+
 def _chromium_roots() -> list[tuple[Path, str, str]]:
     if IS_WINDOWS:
-        return _chromium_roots_windows()
+        return _chromium_roots_windows() + _cached_discovery("chromium", _discover_chromium_roots_windows)
     if IS_MACOS:
-        return _chromium_roots_macos()
-    return _chromium_roots_linux() + _discover_chromium_roots_linux()
+        return _chromium_roots_macos() + _cached_discovery("chromium", _discover_chromium_roots_macos)
+    return _chromium_roots_linux() + _cached_discovery("chromium", _discover_chromium_roots_linux)
 
 
 def _profile_names(root: Path) -> dict[str, str]:
@@ -825,43 +977,73 @@ def _login_keychains() -> list[str]:
     return out
 
 
-def _macos_keychain_secret(app_keyring: str) -> str:
-    cached = _MAC_SECRET_CACHE.get(app_keyring)
+def _macos_safe_storage_services(app_keyring: str, product_names: tuple[str, ...]) -> list[str]:
+    """Nomes de "<Produto> Safe Storage" a tentar no Keychain, em ordem: o do
+    navegador conhecido primeiro, depois nomes derivados da pasta (ex.: "Dia" ->
+    "Dia Safe Storage") e, por fim, fallbacks comuns. Assim um Chromium fora da
+    lista (Dia, Arc...) também é decifrado, sem uma entrada fixa por navegador."""
+    services: list[str] = []
+
+    def add(name: str) -> None:
+        name = (name or "").strip()
+        if not name:
+            return
+        service = name if name.endswith("Safe Storage") else f"{name} Safe Storage"
+        if service not in services:
+            services.append(service)
+
+    known = _MAC_SERVICES.get(app_keyring)
+    if known:
+        add(known)
+    for p in product_names:
+        add(p)
+    for p in ("Chromium", "Chrome"):
+        add(p)
+    return services
+
+
+def _macos_keychain_secret(app_keyring: str, product_names: tuple[str, ...] = ()) -> str:
+    cache_key = app_keyring + "|" + ",".join(product_names)
+    cached = _MAC_SECRET_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    service = _MAC_SERVICES.get(app_keyring, f"{app_keyring} Safe Storage")
-    account = service.replace(" Safe Storage", "").strip()  # ex.: "Chrome", "Brave"
     login = _login_keychains()
-    # Cada chamada ao `security` pode abrir o diálogo de senha do Keychain. Tentamos
-    # primeiro a busca padrão (quase sempre acha, com um prompt só) e PARAMOS no
-    # primeiro sucesso — disparar vários prompts fazia o usuário desistir. O timeout
-    # é generoso porque o diálogo bloqueia até o usuário responder (clicar em
-    # "Sempre Permitir" dispensa o prompt nas próximas vezes).
-    attempts: list[list[str]] = [["-s", service]]
-    attempts += [["-s", service, kc] for kc in login]
-    attempts.append(["-a", account, "-s", service])
-    attempts += [["-a", account, "-s", service, kc] for kc in login]
+    # Cada chamada ao `security` pode abrir o diálogo de senha do Keychain, mas só
+    # quando o item EXISTE; procurar um serviço inexistente volta sem prompt. Por
+    # isso tentar vários nomes de produto é seguro: só o navegador real aparece.
+    # Tentamos primeiro a busca padrão (quase sempre acha, com um prompt só) e
+    # PARAMOS no primeiro sucesso. O timeout é generoso porque o diálogo bloqueia
+    # até o usuário responder (clicar em "Sempre Permitir" dispensa as próximas).
     secret = ""
     seen: set[tuple] = set()
-    for extra in attempts:
-        cmd = ["security", "find-generic-password", "-w", *extra]
-        key = tuple(cmd)
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30.0)
-            out = (proc.stdout or "").strip()
-            if proc.returncode == 0 and out:
-                secret = out
-                break
-        except Exception:  # noqa: BLE001
-            continue
-    _MAC_SECRET_CACHE[app_keyring] = secret
+    for service in _macos_safe_storage_services(app_keyring, product_names):
+        account = service.replace(" Safe Storage", "").strip()  # ex.: "Chrome", "Dia"
+        attempts: list[list[str]] = [["-s", service]]
+        attempts += [["-s", service, kc] for kc in login]
+        attempts.append(["-a", account, "-s", service])
+        attempts += [["-a", account, "-s", service, kc] for kc in login]
+        for extra in attempts:
+            cmd = ["security", "find-generic-password", "-w", *extra]
+            key = tuple(cmd)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30.0)
+                out = (proc.stdout or "").strip()
+                if proc.returncode == 0 and out:
+                    secret = out
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if secret:
+            break
+    _MAC_SECRET_CACHE[cache_key] = secret
     return secret
 
 
-def _decrypt_chromium_macos(blob: bytes, host_key: str, app_keyring: str, db_version: int) -> str:
+def _decrypt_chromium_macos(blob: bytes, host_key: str, app_keyring: str, db_version: int,
+                            product_names: tuple[str, ...] = ()) -> str:
     if not blob:
         return ""
     if blob[:3] not in (b"v10", b"v11"):
@@ -877,7 +1059,7 @@ def _decrypt_chromium_macos(blob: bytes, host_key: str, app_keyring: str, db_ver
     iv = b" " * 16
     host_hash = hashlib.sha256(host_key.encode("utf-8")).digest()
     candidates: list[str] = []
-    secret = _macos_keychain_secret(app_keyring)
+    secret = _macos_keychain_secret(app_keyring, product_names)
     if secret:
         candidates.append(secret)
     candidates.append("peanuts")  # fallback histórico do Chromium
@@ -966,6 +1148,11 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
                     query = query.replace(", path", ", '/'")
                 raw = con.execute(query, host_params + name_params).fetchall()
                 secrets: list[str] | None = None
+                # Pistas de nome do "<Produto> Safe Storage" no macOS, tiradas da
+                # pasta do navegador (ex.: Application Support/Dia -> "Dia").
+                mac_products = tuple(dict.fromkeys(
+                    n for n in (root.name, root.parent.name) if n and n != "Application Support"
+                )) if IS_MACOS else ()
                 now = _now_us()
                 for host_key, name, value, enc_value, expires_utc, last_access_utc, path in raw:
                     val = str(value or "")
@@ -974,7 +1161,7 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
                         if IS_WINDOWS:
                             val = _decrypt_chromium_windows(enc_bytes, str(host_key), db_version, root, app_keyring)
                         elif IS_MACOS:
-                            val = _decrypt_chromium_macos(enc_bytes, str(host_key), app_keyring, db_version)
+                            val = _decrypt_chromium_macos(enc_bytes, str(host_key), app_keyring, db_version, mac_products)
                             if not val:
                                 _note_access_hint("macos-keychain")
                         else:
@@ -1088,8 +1275,9 @@ def find_cookie_hits(domains: tuple[str, ...] | list[str], names: set[str] | Non
 
 
 def clear_cache() -> None:
-    """Descarta o cache de varredura (útil em testes)."""
+    """Descarta o cache de varredura e de descoberta (útil em testes)."""
     _SCAN_CACHE.clear()
+    _DISCOVERY_CACHE.clear()
 
 
 def monitored_summary() -> list[tuple[str, int]]:
