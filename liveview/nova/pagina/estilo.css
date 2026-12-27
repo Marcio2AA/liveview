@@ -81,3 +81,4 @@ input[type=range] { -webkit-appearance: none; height: 22px; background: none; cu
 @media (max-width: 1040px) { #irPlayer span { display: none } #conta { max-width: 130px; overflow: hidden } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 #fixada b { margin-right: 6px }
+#mensagens:empty::before { content: attr(data-vazio); display: block; padding: 24px 8px; text-align: center; color: var(--s) } .m time { color: var(--s); font-size: 11px; margin-right: 6px; opacity: .8 } #fixada time { display: none }

@@ -39,11 +39,37 @@ def _build_app_icon():
     return QIcon(pix)
 
 
+def _web_sandbox_blocked() -> bool:
+    """O sistema impede o sandbox do motor web? (Ubuntu 23.10+ com AppArmor, por exemplo.)
+
+    Nesse caso o QtWebEngine encerra o processo inteiro ao abrir a página, sem chance de tratar o erro.
+    """
+    if not ps.IS_LINUX or os.environ.get("QTWEBENGINE_DISABLE_SANDBOX") == "1":
+        return False
+
+    def read(path: str) -> str:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read().strip(" \n\0")
+        except OSError:
+            return ""
+
+    if read("/proc/sys/kernel/unprivileged_userns_clone") == "0" or read("/proc/sys/user/max_user_namespaces") == "0":
+        return True
+    # com a restrição ligada, só programas com perfil próprio no AppArmor podem criar o sandbox
+    return (read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == "1"
+            and read("/proc/self/attr/current") in ("", "unconfined"))
+
+
 def _load_new_interface():
     """Classe da janela nova, ou None (abre a atual) se o QtWebEngine não estiver instalado.
 
     O QtWebEngine precisa ser importado antes de o QApplication existir.
     """
+    if _web_sandbox_blocked():
+        print("A interface nova não abre aqui: o sistema bloqueia o sandbox do motor web. Abrindo a interface atual.",
+              file=sys.stderr)
+        return None
     try:
         from .nova.janela import Janela
     except ImportError as exc:

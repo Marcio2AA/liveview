@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import OrderedDict
 from html.parser import HTMLParser
@@ -12,6 +13,9 @@ from ..util import format_clock, safe_color
 from PySide6.QtCore import QObject, QTimer, Signal
 
 GUARDADAS = 250
+ENTRE_PARTES_MS = 650         # os mesmos tempos do chat da interface atual
+SEM_RESPOSTA_MS = 60000
+SESSAO_RECUSADA = re.compile(r"sessão expirou|autenticad|entre na sua conta|unauth", re.I)
 
 
 class _Partes(HTMLParser):
@@ -80,6 +84,7 @@ class Conversa(QObject):
     encerrada = Signal(int, str)
     sessaoInvalida = Signal(str)
     aviso = Signal(str)
+    devolve = Signal(int, str)         # texto que não foi enviado volta para o campo
 
     def __init__(self, tela: int, adapter, canal: dict, conta: dict | None, parent=None) -> None:
         super().__init__(parent)
@@ -91,6 +96,17 @@ class Conversa(QObject):
         self._refs: dict[str, str] = {}
         self._fila: OrderedDict[str, dict] = OrderedDict()
         self._n = 0
+        self._partes: list[str] = []        # partes que faltam de uma mensagem longa
+        self._no_ar = ""                    # ref da parte que espera a resposta do servidor
+        self._carregou = False
+        self._prazo = QTimer(self)
+        self._prazo.setSingleShot(True)
+        self._prazo.setInterval(SEM_RESPOSTA_MS)
+        self._prazo.timeout.connect(self._demorou)
+        self._proxima = QTimer(self)
+        self._proxima.setSingleShot(True)
+        self._proxima.setInterval(ENTRE_PARTES_MS)
+        self._proxima.timeout.connect(self._envia_parte)
         self._viva = True
         nome = canal.get("username") or canal.get("title") or canal.get("slug") or ""
         self.titulo = f"{getattr(adapter, 'panel_title_prefix', 'Chat') or 'Chat'} · {nome}"
@@ -124,7 +140,8 @@ class Conversa(QObject):
         else:
             dica = getattr(self.adapter, "composer_placeholder", "") or dica
         return {"tela": self.tela, "titulo": self.titulo, "estado": self.estado, "detalhe": self.detalhe,
-                "logado": logado, "dica": dica.split(" (Enter")[0], "fixada": self.fixada, "temEmotes": bool(self.secoes)}
+                "logado": logado, "dica": dica.split(" (Enter")[0], "fixada": self.fixada, "temEmotes": bool(self.secoes),
+                "vazio": str(getattr(self.adapter, "empty_history_text", "") or "Nenhuma mensagem ainda.") if self._carregou else ""}
 
     def mensagens(self) -> list[dict]:
         return [self._pronta(k, m) for k, m in self._brutas.items()]
@@ -195,6 +212,8 @@ class Conversa(QObject):
         for m in lista or []:
             if isinstance(m, dict):
                 self._recebe(m)
+        self._carregou = True
+        self.mudou.emit(self.tela)
 
     def _recebe(self, m: dict) -> None:
         if not isinstance(m, dict):
@@ -239,30 +258,62 @@ class Conversa(QObject):
     # ---- envio ---------------------------------------------------------------
     def enviar(self, texto: str) -> None:
         limites = getattr(self.adapter, "message_limits", (500, 2048)) or (500, 2048)
-        for parte in cu.split_message(texto, int(limites[0]), int(limites[1])):
-            ref = str(uuid.uuid4())
-            self._refs[ref] = ref
-            m = dict(self.adapter.pending_message(parte, self.conta), ref=ref, _pendente=True)
-            self._guarda(m)
-            try:
-                self.adapter.send(parte, ref)
-            except Exception as exc:  # noqa: BLE001
-                self._falhou(ref, str(exc))
+        self._partes += cu.split_message(texto, int(limites[0]), int(limites[1]))
+        if not self._no_ar and not self._proxima.isActive():
+            self._envia_parte()
+
+    def _envia_parte(self) -> None:
+        if not self._partes or not self._viva:
+            return
+        parte, ref = self._partes.pop(0), str(uuid.uuid4())
+        self._refs[ref] = self._no_ar = ref
+        self._guarda(dict(self.adapter.pending_message(parte, self.conta), ref=ref, _pendente=True, _texto=parte))
+        self._prazo.start()
+        try:
+            self.adapter.send(parte, ref)
+        except Exception as exc:  # noqa: BLE001
+            self._falhou(ref, str(exc))
+
+    def _segue(self, ref: str) -> None:
+        if ref == self._no_ar:
+            self._no_ar = ""
+            self._prazo.stop()
+            if self._partes:
+                self._proxima.start()
+
+    def _demorou(self) -> None:
+        # não é erro: a confirmação ainda pode chegar, então a fila segue e a mensagem fica à espera
+        ref = self._no_ar
+        m = self._brutas.get(ref)
+        if m is not None and m.get("_pendente"):
+            self._guarda({**m, "_erro": "aguardando confirmação do servidor"})
+        self._segue(ref)
 
     def _enviada(self, ref: str, mid: str) -> None:
         m = self._brutas.get(ref)
-        if m is None:
-            return
-        if mid:
-            self._refs["#" + str(mid)] = ref
-        if m.get("_pendente"):
-            self._guarda({**m, "_pendente": False})
+        if m is not None:
+            if mid:
+                self._refs["#" + str(mid)] = ref
+            if m.get("_pendente"):
+                self._guarda({**m, "_pendente": False, "_erro": ""})
+        self._segue(ref)
 
     def _falhou(self, ref: str, erro: str) -> None:
         m = self._brutas.get(ref)
+        if m is not None and not m.get("_pendente"):
+            return self._segue(ref)          # recusa atrasada de uma mensagem que já apareceu no chat
+        erro = erro or "A mensagem não foi enviada."
+        volta = ([str(m["_texto"])] if m is not None and m.get("_texto") else []) + (self._partes if ref == self._no_ar else [])
         if m is not None:
-            self._guarda({**m, "_pendente": False, "_erro": erro or "não enviada"})
-        self.aviso.emit(erro or "A mensagem não foi enviada.")
+            self._guarda({**m, "_pendente": False, "_erro": erro})
+        if ref == self._no_ar:
+            self._partes = []
+        self._segue(ref)
+        if volta:
+            self.devolve.emit(self.tela, " ".join(volta))
+        self.aviso.emit(erro)
+        if SESSAO_RECUSADA.search(erro):
+            self.sessaoInvalida.emit(erro)
 
     def troca_conta(self, conta: dict | None) -> None:
         self.conta = conta
@@ -274,7 +325,8 @@ class Conversa(QObject):
 
     def fechar(self) -> None:
         self._viva = False
-        self._solta.stop()
+        for t in (self._solta, self._prazo, self._proxima):
+            t.stop()
         self.adapter.blockSignals(True)
         try:
             self.adapter.stop()

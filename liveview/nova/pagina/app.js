@@ -59,6 +59,7 @@ const eventos = {
   "chat-info"(d) { if (A.chat && A.chat.tela === d.tela) { A.chat = d; pintaChat(); } },
   chat(d) { if (A.chat && A.chat.tela === d.tela) poe(d.novas); },
   "chat-apaga"(d) { const m = linhas.get(d.id); if (m) { m.remove(); linhas.delete(d.id); } },
+  "chat-devolve"(d) { const i = $("msg"); if (A.chat && A.chat.tela === d.tela && !i.value.includes(d.texto)) i.value = (i.value.trimEnd() + " " + d.texto).trim(); },
   "chat-limpa"() { $("mensagens").textContent = ""; linhas.clear(); },
 };
 
@@ -142,7 +143,7 @@ function pintaAjustes() {
     ...(sel ? [e("h2", {}, "Esta tela"),
       e("button.bt.larga", { onclick: () => manda("recarregar", A.sel.tela) }, "Recarregar"),
       e("button.bt.larga", { disabled: !sel.ref, onclick: () => abreCanal(A.sel.plataforma, A.sel.ref) }, "Abrir o canal"),
-      e("button.bt.larga", { onclick: () => { manda("copiar", A.sel.link); avisa("Link copiado."); } }, "Copiar link")] : []));
+      e("button.bt.larga", { onclick: () => { manda("copiar", A.sel.link); } }, "Copiar link")] : []));
 }
 
 // ---- navegação ----
@@ -212,7 +213,7 @@ function pintaCanal(d) {
   const segue = d.seguindo;
   const bt = segue != null && logado() ? e("button.bt", { onclick: () => { bt.disabled = true; tenta(pede("seguir", d.plataforma, d.ref, !d.seguindo).then(v => { d.seguindo = v; bt.textContent = v ? "Seguindo" : "Seguir"; carregaSeguidos(); })).then(() => bt.disabled = false); } }, segue ? "Seguindo" : "Seguir") : null;
   $("cabeca").replaceChildren(e("div.pagina", {}, btVoltar(), avatar(d.avatar, d.nome, ".g"), e("div.txt", {}, e("h1", {}, d.nome), e("p", {}, d.detalhe), e("p", {}, d.sobre)), bt));
-  $("corpo").replaceChildren(...(d.aovivo ? [e("h2", {}, "Ao vivo agora"), grade([d.aovivo])] : []), e("h2", {}, d.itens.length ? "Vídeos" : "Nenhum vídeo publicado neste canal."), grade(d.itens));
+  $("corpo").replaceChildren(...(d.aovivo ? [e("h2", {}, "Ao vivo agora"), grade([d.aovivo])] : []), e("h2", {}, d.itens.length ? "Vídeos" : d.falhou ? "Os vídeos deste canal não carregaram. Atualize a página para tentar de novo." : "Nenhum vídeo publicado neste canal."), grade(d.itens));
 }
 
 async function carregaSeguidos(limpa) {
@@ -232,7 +233,7 @@ const linhas = new Map();
 let grudado = true;
 function corpoMsg(m) {
   if (m.nota) return [m.nota];
-  return [m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
+  return [m.hora && e("time", {}, m.hora), m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
     ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.erro && e("small.erro", {}, m.erro)];
 }
 function poe(novas) {
@@ -253,6 +254,7 @@ function abreChat(d) {
 function pintaChat() {
   const c = A.chat, abrindo = A.sel && (A.sel.estado === "resolving" || A.sel.estado === "loading");
   $("chatTitulo").textContent = c ? c.titulo + (c.estado === "connected" ? "" : c.estado === "offline" ? " (desconectado)" : " (conectando…)") : abrindo ? "O chat abre junto com o vídeo." : "Este vídeo não tem chat.";
+  $("mensagens").dataset.vazio = c ? c.vazio : "";
   const f = c && c.fixada; $("fixada").hidden = !f; if (f) $("fixada").replaceChildren("📌 ", ...corpoMsg(f).filter(Boolean));
   $("escreve").hidden = !(c && c.logado); $("entrarChat").hidden = !c || c.logado; $("emoteBt").hidden = !(c && c.temEmotes); if (c) $("msg").placeholder = c.dica;
 }
@@ -270,12 +272,12 @@ function insere(t) { const i = $("msg"); i.value += (i.value && !i.value.endsWit
 function atalho(t) {
   if (t === "esc") { if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
   if (!A.sel) return;
-  const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
+  const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], r: ["rever"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
   if (passo) manda(...passo);
   else if (t === "c") { A.painel = !A.painel; pinta(); }
   else if (A.st.telas[t - 1]) manda("selecionar", A.st.telas[t - 1].tela);
 }
-const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c" };
+const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r" };
 // com o vídeo no canto, setas e espaço são da página; som, tela cheia e Esc valem sempre
 const valeAqui = t => A.vista === "player" || ["esc", "m", "f"].includes(t);
 // clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)

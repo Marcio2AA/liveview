@@ -23,6 +23,7 @@ from PySide6.QtGui import QDesktopServices
 
 from . import itens
 from .conversa import Conversa
+from .historico import HistoricoYouTube
 
 ERRO_SESSAO = re.compile(r"sess[aã]o.*expirou|unauth|forbidden|autenticad", re.I)
 
@@ -83,6 +84,11 @@ class Ponte(QObject):
             resolve(*a, initial=initial, start_pos=start_pos, **k)
 
         mv._run_resolve = resolve_do_inicio
+        self.historico = HistoricoYouTube(self.adaptadores["youtube"])
+        mv.streamStarted.connect(lambda _i, req, _p: self.historico.comecou(req))
+        mv.playbackProgress.connect(lambda _i, req, seg: self.historico.andou(req, seg))
+        mv.slotClosedByUser.connect(lambda _i, req, seg: self.historico.acabou(req, seg))
+        mv.slotVideoFinished.connect(lambda _i, req, seg: self.historico.acabou(req, seg))
         mv.loadStarted.connect(self._carregando)
         mv.streamStarted.connect(lambda i, req, _p: self._abre_conversa(i, req))
         mv.slotClosed.connect(self._fechou)
@@ -345,7 +351,9 @@ class Ponte(QObject):
 
     def m_copiar(self, _id, texto: str) -> None:
         from PySide6.QtWidgets import QApplication
-        QApplication.clipboard().setText(str(texto))
+        if texto:
+            QApplication.clipboard().setText(str(texto))
+        self.aviso("Link copiado." if texto else "Esta tela não tem link para copiar.")
 
     # contas
     def m_entrar(self, _id, plataforma: str) -> None:
@@ -484,6 +492,7 @@ class Ponte(QObject):
             c.encerrada.connect(self._chat_acabou)
             c.sessaoInvalida.connect(lambda _m, p=req.platform: self._sessao_invalida(p))
             c.aviso.connect(lambda m: self.aviso(m, "erro"))
+            c.devolve.connect(lambda t, texto: self._se_atual(t, "chat-devolve", {"tela": t, "texto": texto}))
         if tela == self.mv.selected:
             self._mostra_conversa()
 

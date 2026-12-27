@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
@@ -10,15 +11,16 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
-from liveview.platforms.base import ChatAdapter
+from liveview.platforms.base import ChatAdapter, StreamRequest
 from liveview import app as entrada
 from liveview import video
+from liveview.nova import historico
 from liveview.nova import ponte as modulo_ponte
 from liveview.nova.conversa import Conversa, cor_legivel, partes_de
-from liveview.nova.itens import Registro, ler_abertura, ler_link
+from liveview.nova.itens import Registro, canal, ler_abertura, ler_link
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -182,7 +184,135 @@ class ContasTests(unittest.TestCase):
         self.assertFalse(self.eventos[-1][1]["ok"])
 
 
+class ChatFalso(QObject):
+    historyReady, messageReceived, messageDeleted, chatCleared = Signal(list), Signal(dict), Signal(str), Signal()
+    pinnedChanged, noticeReceived, statusChanged = Signal(object), Signal(str, str), Signal(str, str)
+    emotesReady, sendSucceeded, sendFailed = Signal(list), Signal(str, str), Signal(str, str)
+    streamEvent, chatEnded, authInvalid = Signal(str, object), Signal(str), Signal(str)
+    message_limits = (10, 100)
+    platform = "kick"
+
+    def start(self, _canal, _conta): self.enviadas = []
+    def stop(self): pass
+    def send(self, texto, ref): self.enviadas.append((texto, ref))
+    def pending_message(self, texto, _conta): return {"content": texto, "sender": {"username": "eu"}}
+
+
+class EnvioTests(unittest.TestCase):
+    def setUp(self):
+        self.chat = ChatFalso()
+        self.c = Conversa(0, self.chat, {"username": "canal"}, {"username": "eu"})
+        self.addCleanup(self.c.fechar)
+        self.voltou = []
+        self.c.devolve.connect(lambda _t, texto: self.voltou.append(texto))
+
+    def test_mensagem_longa_vai_uma_parte_por_vez(self):
+        self.c.enviar("primeira segunda terceira")
+        self.assertEqual([t for t, _ in self.chat.enviadas], ["primeira"])
+        self.chat.sendSucceeded.emit(self.chat.enviadas[0][1], "s1")
+        self.assertTrue(self.c._proxima.isActive())
+        self.c._envia_parte()
+        self.assertEqual([t for t, _ in self.chat.enviadas], ["primeira", "segunda"])
+
+    def test_falha_devolve_o_que_nao_foi(self):
+        self.c.enviar("primeira segunda terceira")
+        self.chat.sendSucceeded.emit(self.chat.enviadas[0][1], "s1")
+        self.c._envia_parte()
+        self.chat.sendFailed.emit(self.chat.enviadas[1][1], "modo lento")
+        self.assertEqual(self.voltou, ["segunda terceira"])
+        self.assertEqual(self.c.mensagens()[-1]["erro"], "modo lento")
+        self.assertEqual((self.c._partes, self.c._no_ar), ([], ""))
+
+    def test_sem_resposta_a_fila_segue_e_a_confirmacao_atrasada_vale(self):
+        self.c.enviar("primeira segunda")
+        ref = self.chat.enviadas[0][1]
+        self.c._demorou()
+        self.assertIn("aguardando", self.c.mensagens()[0]["erro"])
+        self.assertTrue(self.c._proxima.isActive())
+        self.chat.sendSucceeded.emit(ref, "s1")
+        m = self.c.mensagens()[0]
+        self.assertEqual((m["erro"], m["pendente"]), ("", False))
+
+    def test_recusa_atrasada_nao_marca_erro(self):
+        self.c.enviar("oi")
+        ref = self.chat.enviadas[0][1]
+        self.chat.messageReceived.emit({"id": "s1", "ref": ref, "content": "oi", "sender": {"username": "eu"}})
+        self.chat.sendFailed.emit(ref, "tarde demais")
+        self.assertEqual((self.voltou, self.c.mensagens()[0]["erro"]), ([], ""))
+        self.assertEqual(self.c._no_ar, "")
+
+    def test_texto_de_chat_vazio_so_depois_de_carregar(self):
+        self.assertEqual(self.c.resumo()["vazio"], "")
+        self.chat.empty_history_text = "Os comentários estão desativados neste vídeo."
+        self.chat.historyReady.emit([])
+        self.assertIn("desativados", self.c.resumo()["vazio"])
+
+
+class HistoricoTests(unittest.TestCase):
+    def setUp(self):
+        self.ad = mock.Mock(account={"username": "eu"})
+        self.ad.client.record_playback_start.return_value = {"tracking": {}}
+        p = mock.patch.object(historico, "run_async", lambda fn, on_done, on_error: on_done(fn()))
+        p.start()
+        self.addCleanup(p.stop)
+        self.h = historico.HistoricoYouTube(self.ad)
+
+    def test_video_entra_no_historico_uma_vez(self):
+        req = StreamRequest(platform="youtube", kind="video", id="abc")
+        for _ in range(2):
+            self.h.comecou(req)
+        self.h.andou(req, 15)
+        self.h.acabou(req, 20)
+        self.h.acabou(req, 20)
+        c = self.ad.client
+        self.assertEqual((c.record_playback_start.call_count, c.record_playback_watchtime.call_count,
+                          c.record_playback_end.call_count), (1, 1, 1))
+
+    def test_live_outra_plataforma_e_sem_conta_nao_registram(self):
+        self.h.comecou(StreamRequest(platform="youtube", kind="live", id="abc"))
+        self.h.comecou(StreamRequest(platform="twitch", kind="vod", id="1"))
+        self.ad.account = None
+        self.h.comecou(StreamRequest(platform="youtube", kind="video", id="abc"))
+        self.ad.client.record_playback_start.assert_not_called()
+
+
+class CanalTests(unittest.TestCase):
+    def test_canal_do_youtube_traz_a_live_e_a_inscricao(self):
+        inscrito = {}
+        ad = mock.Mock(id="youtube", account={"username": "eu"})
+        ad.get_channel.side_effect = lambda _c, aba="videos": {"title": "Canal", "items": [
+            {"video_id": "L" * 11, "title": "Live", "live": True}] if aba == "live" else [{"video_id": "V" * 11, "title": "Vídeo"}]}
+        ad.cached_subscribed.side_effect = inscrito.get
+        ad.video_details.side_effect = lambda _v: inscrito.update(UCx=True)
+        d = canal(ad, Registro(), "UCx")
+        self.assertEqual((d["aovivo"]["titulo"], [i["titulo"] for i in d["itens"]], d["seguindo"]), ("Live", ["Vídeo"], True))
+
+    def test_erro_nos_videos_nao_vira_canal_sem_videos(self):
+        ad = mock.Mock(id="kick", account=None)
+        ad.get_channel.return_value = {"username": "x", "id": 1}
+        ad.get_channel_videos.side_effect = OSError("sem rede")
+        self.assertTrue(canal(ad, Registro(), "x")["falhou"])
+
+
 class EntradaTests(unittest.TestCase):
+    def test_sandbox_bloqueado_abre_a_interface_atual(self):
+        def sistema(restrito, perfil):
+            dados = {"/proc/sys/kernel/apparmor_restrict_unprivileged_userns": restrito, "/proc/self/attr/current": perfil}
+
+            def abre(caminho, *_a, **_k):
+                if caminho not in dados:
+                    raise FileNotFoundError(caminho)
+                return io.StringIO(dados[caminho])
+            return mock.patch("builtins.open", abre)
+
+        ambiente = mock.patch.dict(os.environ, {"QTWEBENGINE_DISABLE_SANDBOX": "0"})
+        with ambiente, mock.patch.object(entrada.ps, "IS_LINUX", True):
+            for restrito, perfil, bloqueia in (("1\n", "unconfined\n", True), ("1\n", "liveview (unconfined)\n", False), ("0\n", "unconfined\n", False)):
+                with self.subTest(perfil=perfil, restrito=restrito), sistema(restrito, perfil):
+                    self.assertIs(entrada._web_sandbox_blocked(), bloqueia)
+            with sistema("1", "unconfined"):
+                self.assertIsNone(entrada._load_new_interface())
+
     def test_sem_webengine_abre_a_interface_atual(self):
         with mock.patch.dict("sys.modules", {"PySide6.QtWebEngineCore": None, "liveview.nova.janela": None}):
             self.assertIsNone(entrada._load_new_interface())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .. import workspace_kick as wk
 from .. import workspace_twitch as wt
@@ -108,11 +109,17 @@ def buscar(ad, reg: Registro, termo: str) -> dict:
 def canal(ad, reg: Registro, ref: str) -> dict:
     if ad.id == "youtube":
         cid = ref if ref.startswith("UC") else ad.resolve_channel(ref)
-        ch = ad.get_channel(cid)
+        with ThreadPoolExecutor(1) as outra:
+            ao_vivo = outra.submit(lambda: _tenta(lambda: ad.get_channel(cid, "live").get("items")) or [])
+            ch = ad.get_channel(cid)
         nome = str(ch.get("title") or ch.get("name") or ch.get("channel") or "")
         avatar = str(ch.get("avatar") or "")
         itens = []
-        for v in ch.get("items") or []:
+        vistos = set()
+        for v in [*(i for i in ao_vivo.result() if i.get("live")), *(ch.get("items") or [])]:
+            if v.get("video_id") in vistos:
+                continue
+            vistos.add(v.get("video_id"))
             v = dict(v)
             v["channel"] = v.get("channel") or nome
             v["channel_id"] = v.get("channel_id") or cid
@@ -121,17 +128,21 @@ def canal(ad, reg: Registro, ref: str) -> dict:
         lista = _yt_lista(itens)
         nome = nome or (lista[0]["channel"] if lista else ref)
         vivos = [i for i in lista if i["live"]]
+        if ad.account and lista and ad.cached_subscribed(cid) is None:
+            _tenta(lambda: ad.video_details((vivos or lista)[0]["id"]))     # a inscrição vem nos detalhes de um vídeo
         return {"plataforma": "youtube", "ref": cid, "nome": nome, "avatar": avatar,
                 "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("description") or ""),
-                "detalhe": str(ch.get("subscriber_text") or ""), "seguindo": ch.get("subscribed"),
+                "detalhe": str(ch.get("subscriber_text") or ""), "seguindo": ad.cached_subscribed(cid) if ad.account else None,
                 "aovivo": reg.cartao(vivos[0]) if vivos else None,
                 "itens": [reg.cartao(i) for i in lista if not i["live"]]}
     ch = ad.get_channel(ref)
     modulo = wk if ad.id == "kick" else wt
     if ad.id == "kick":
-        videos = [wk.vod_item(ch, v) for v in _tenta(lambda: ad.get_channel_videos(ref, ch.get("id")))]
+        brutos = _tenta(lambda: ad.get_channel_videos(ref, ch.get("id")), None)
+        videos = [wk.vod_item(ch, v) for v in brutos or []]
     else:
-        videos = [wt.vod_item_tw(ch, v) for v in _tenta(lambda: ad.get_channel_videos(ref))]
+        brutos = _tenta(lambda: ad.get_channel_videos(ref), None)
+        videos = [wt.vod_item_tw(ch, v) for v in brutos or []]
     vivo = reg.cartao(modulo.live_item_from_channel(ch)) if ch.get("is_live") else None
     if vivo and ad.id == "twitch":
         vivo["miniatura"] = (f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{ref.lower()}-640x360.jpg"
@@ -142,7 +153,7 @@ def canal(ad, reg: Registro, ref: str) -> dict:
     return {"plataforma": ad.id, "ref": ref, "nome": str(ch.get("username") or ref), "avatar": str(ch.get("avatar") or ""),
             "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("bio") or ""),
             "detalhe": f"{format_count(ch.get('followers'))} seguidores" + ("" if vivo else " · offline agora"), "seguindo": seguindo,
-            "aovivo": vivo, "itens": [reg.cartao(i) for i in videos if i["id"]]}
+            "aovivo": vivo, "itens": [reg.cartao(i) for i in videos if i["id"]], "falhou": brutos is None}
 
 
 def _tenta(fn, padrao=()):
