@@ -11,6 +11,7 @@ import math
 import re
 
 from .. import __version__, config
+from ..category_page import LANGUAGES
 from ..multiview import SPEED_OPTIONS, MultiViewWidget
 from ..platforms.base import StreamRequest
 from ..platforms.kick import KickAdapter
@@ -19,12 +20,14 @@ from ..platforms.youtube import YouTubeAdapter
 from ..playerpage import LIVE_CHECK_INTERVAL_MS, GlobalAdapter
 from ..updater import PreparedUpdate, ReleaseInfo, check_for_update, prepare_update
 from ..workers import run_async
-from PySide6.QtCore import QCoreApplication, QObject, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices
+from ..workspace_kick import LANG_OPTIONS
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from . import itens
 from .conversa import Conversa
 from .historico import HistoricoYouTube
+from .seguir import SeguirNoNavegador
 
 ERRO_SESSAO = re.compile(r"sess[aã]o.*expirou|unauth|forbidden|autenticad", re.I)
 
@@ -50,6 +53,7 @@ class Canal(QObject):
 
 class Ponte(QObject):
     _baixou = Signal(int, str)      # vem da tarefa que baixa a atualização
+    _abre_navegador = Signal(str, str, bool)      # vem da tarefa que segue o canal
 
     def __init__(self, janela, abrir: str = "") -> None:
         super().__init__(janela)
@@ -77,6 +81,10 @@ class Ponte(QObject):
         self._atualizacao: dict | None = None     # o que o botão do topo mostra
         self._procurando = self._procurou = False
         self._baixou.connect(self._progresso)
+        self._navegador = SeguirNoNavegador(self)
+        self._abre_navegador.connect(self._segue_no_navegador)
+        self._navegador.confirmado.connect(self._seguiu)
+        QGuiApplication.instance().applicationStateChanged.connect(self._foco)
 
         mv = self.mv = MultiViewWidget(GlobalAdapter(self.adaptadores), janela)
         mv._autohide_enabled = False
@@ -255,7 +263,8 @@ class Ponte(QObject):
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
             "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
-            "contas": self._contas(),
+            "contas": self._contas(), "ordens": itens.ORDENS,
+            "idiomas": [[v, n] for n, v in LANGUAGES], "idiomasDestaque": [[v, n] for n, v in LANG_OPTIONS],
         })
         if not self._procurou:
             self._procurou = True
@@ -270,8 +279,19 @@ class Ponte(QObject):
         config.save_settings({**config.load_settings(), "last_platform": plataforma})
         self._responde(ident)
 
-    def m_vitrine(self, ident, plataforma: str) -> None:
-        self._busca(ident, plataforma, lambda ad: itens.vitrine(ad, self.registro))
+    def m_vitrine(self, ident, plataforma: str, idioma: str = "pt") -> None:
+        self._busca(ident, plataforma, lambda ad: itens.vitrine(ad, self.registro, idioma))
+
+    def m_categorias(self, ident, plataforma: str, cursor: str = "", termo: str = "") -> None:
+        self._busca(ident, plataforma, lambda ad: itens.categorias(ad, cursor, termo))
+
+    def m_lives_categoria(self, ident, plataforma: str, cat: dict, cursor: str, limite: int, idioma: str, ordem: str) -> None:
+        self._busca(ident, plataforma, lambda ad: itens.lives_da_categoria(
+            ad, self.registro, cat, cursor, max(1, min(100, int(limite))), idioma, ordem))
+
+    def _foco(self, estado) -> None:
+        if estado == Qt.ApplicationActive:
+            self.emite("foco", {})
 
     def m_canal(self, ident, plataforma: str, ref: str) -> None:
         self._busca(ident, plataforma, lambda ad: itens.canal(ad, self.registro, ref))
@@ -295,9 +315,22 @@ class Ponte(QObject):
             if plataforma == "youtube":
                 return bool(ad.set_subscription(ref, seguir))
             alvo = ad.get_channel(ref).get("id") if plataforma == "twitch" else ref
-            (ad.follow if seguir else ad.unfollow)(str(alvo))
+            try:
+                (ad.follow if seguir else ad.unfollow)(str(alvo))
+            except Exception as exc:  # noqa: BLE001
+                if not getattr(exc, "blocked", False):
+                    raise
+                self._abre_navegador.emit(plataforma, ref, seguir)
+                return None              # a resposta vem depois do clique no navegador
             return seguir
         self._busca(ident, plataforma, faz)
+
+    def _segue_no_navegador(self, plataforma: str, ref: str, seguir: bool) -> None:
+        self.aviso(self._navegador.abre(self.adaptadores[plataforma], ref, seguir))
+
+    def _seguiu(self, plataforma: str, ref: str, seguindo: bool) -> None:
+        self.emite("seguiu", {"plataforma": plataforma, "ref": ref, "seguindo": seguindo})
+        self.aviso(f"Agora você segue {ref}." if seguindo else f"Você deixou de seguir {ref}.")
 
     # reprodução
     def m_tocar(self, ident, chave: str, nova: bool = False) -> None:
@@ -713,6 +746,7 @@ class Ponte(QObject):
     def encerrar(self) -> None:
         for t in (self._junta, self._relogio, self._vivas):
             t.stop()
+        self._navegador.para()
         if self._stats is not None:
             self._stats.hide()
         config.save_settings({**config.load_settings(), "volume": self.mv._volume})

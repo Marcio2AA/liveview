@@ -8,8 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import workspace_kick as wk
 from .. import workspace_twitch as wt
-from ..util import format_count, format_duration
+from ..category_page import fold_text
+from ..util import format_clock, format_count, format_datetime_pt, format_duration
 from ..workspace_youtube import _yt_item
+from .seguir import segue
 
 YT_LINK = re.compile(r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:\S*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
 YT_CANAL = re.compile(r"youtube\.com/(?:channel/(UC[\w-]{22})|(@[^/?#\s]+|(?:c|user)/[^/?#\s]+))", re.I)
@@ -61,7 +63,7 @@ class Registro:
             "publico": publico, "numero": format_count(n) if n else "",
             "categoria": "" if plat == "youtube" else str(item.get("category") or ""),
             "duracao": dur, "publicado": str(item.get("published") or ""),
-            "tocavel": vivo or bool(ident),
+            "tocavel": vivo or bool(ident), "verificado": bool(item.get("verified")),
         }
 
 
@@ -70,9 +72,44 @@ def _yt_lista(brutos) -> list[dict]:
     return [_yt_item(v) for v in brutos or [] if v.get("video_id") and (v.get("channel") or v.get("title") != "Sem título")]
 
 
-def vitrine(ad, reg: Registro) -> dict:
+# (valor da API, rótulo); as mesmas ordens da interface atual
+ORDENS = {
+    "kick": (("viewer_count_desc", "Mais espectadores"), ("featured", "Recomendadas")),
+    "twitch": (("VIEWER_COUNT", "Mais espectadores"), ("VIEWER_COUNT_ASC", "Menos espectadores"), ("RECENT", "Mais recentes")),
+}
+
+
+def categorias(ad, cursor: str = "", termo: str = "") -> dict:
+    if termo:
+        pagina = {"items": ad.search_categories(termo), "cursor": ""}
+    else:
+        pagina = ad.get_categories(cursor) if ad.id == "kick" else ad.top_categories(cursor=cursor)
+    return {"cursor": pagina["cursor"], "itens": [
+        {"chave": str(c["slug"]), "id": c.get("id") or 0, "slug": str(c["slug"]), "nome": str(c.get("name") or c["slug"]),
+         "capa": str(c.get("box_art") or ""),
+         "publico": f"{format_count(c['viewers'])} assistindo" if c.get("viewers") else ""}
+        for c in pagina["items"] if c.get("slug")]}
+
+
+def lives_da_categoria(ad, reg: Registro, cat: dict, cursor: str, limite: int, idioma: str, ordem: str) -> dict:
+    opcoes = {"cursor": cursor, "limit": limite, "language": idioma, "sort": ordem}
     if ad.id == "kick":
-        itens = [wk.live_item_from_featured(i) for i in ad.get_featured("pt") if i.get("slug")]
+        pagina, conv = ad.get_category_streams(cat.get("id") or 0, **opcoes), wk.live_item_from_featured
+    else:
+        pagina, conv = ad.category_streams(str(cat.get("slug") or ""), **opcoes), wt.live_item_from_stream
+    saida = []
+    for item in map(conv, pagina["items"]):
+        if not item["channel_slug"]:
+            continue
+        # a página procura neste texto, sem acentos e em minúsculas: canal, título e tags
+        texto = " ".join([item["channel"], item["channel_slug"], item["title"], *map(str, item.get("tags") or [])])
+        saida.append({**reg.cartao(item), "texto": fold_text(texto)})
+    return {"itens": saida, "cursor": pagina["cursor"]}
+
+
+def vitrine(ad, reg: Registro, idioma: str = "pt") -> dict:
+    if ad.id == "kick":
+        itens = [wk.live_item_from_featured(i) for i in ad.get_featured(idioma) if i.get("slug")]
         return {"titulo": "Ao vivo na Kick", "itens": [reg.cartao(i) for i in itens]}
     if ad.id == "twitch":
         itens = [wt.live_item_from_stream(i) for i in ad.top_streams()]
@@ -94,7 +131,7 @@ def buscar(ad, reg: Registro, termo: str) -> dict:
                   for c in (res.get("channels") or [])[:6] if c.get("channel_id")]
         return {"canais": canais, "itens": [reg.cartao(i) for i in _yt_lista(res.get("videos"))[:40]]}
     canais = []
-    for c in ad.search(termo)[:40]:
+    for c in ad.search(termo)[:60]:
         ref = str(c.get("slug") or c.get("login") or "")
         if not ref:
             continue
@@ -152,11 +189,43 @@ def canal(ad, reg: Registro, ref: str) -> dict:
                              f"?t={int(time.time() // 300)}")
     seguindo = None
     if ad.account:
-        seguindo = _tenta(lambda: ad.is_following(ref), None)
+        seguindo = _tenta(lambda: segue(ad, ref), None)
     return {"plataforma": ad.id, "ref": ref, "nome": str(ch.get("username") or ref), "avatar": str(ch.get("avatar") or ""),
             "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("bio") or ""),
             "detalhe": f"{format_count(ch.get('followers'))} seguidores" + ("" if vivo else " · offline agora"), "seguindo": seguindo,
-            "aovivo": vivo, "itens": [reg.cartao(i) for i in videos if i["id"]], "falhou": brutos is None}
+            "aovivo": vivo, "itens": [reg.cartao(i) for i in videos if i["id"]], "falhou": brutos is None,
+            **_sobre(ad.id, ch, ref)}
+
+
+def _sobre(plataforma: str, ch: dict, ref: str) -> dict:
+    """Selo, detalhes da live e a aba Sobre."""
+    live = ch.get("live") or {}
+    inicio = format_clock(live.get("start_time")) if plataforma == "kick" else format_datetime_pt(live.get("start_time") or "", "%H:%M")
+    detalhes = [f"iniciada às {inicio}" if inicio else "", str(live.get("language") or "").upper(),
+                ("Tags: " + ", ".join(map(str, live["tags"]))) if live.get("tags") else ""]
+    linhas = [f"Seguidores: {format_count(ch.get('followers'))}"]
+    if plataforma == "kick":
+        linhas.append(f"ID do canal: {ch.get('id')}")
+        sala, regras = ch.get("chatroom") or {}, []
+        if sala.get("emotes_mode"):
+            regras.append("somente emotes")
+        if sala.get("subscribers_mode"):
+            regras.append("somente inscritos")
+        elif sala.get("followers_mode"):
+            minimo = sala.get("following_min_duration")
+            regras.append("somente seguidores" + (f" há {minimo} min" if minimo else ""))
+        if sala.get("slow_mode"):
+            regras.append(f"modo lento ({sala.get('message_interval') or 5}s)")
+        if regras:
+            linhas.append("Regras do chat: " + ", ".join(regras))
+    else:
+        if ch.get("created_at"):
+            linhas.append(f"Criado em: {format_datetime_pt(ch['created_at'], '%d/%m/%Y')}")
+        if ch.get("is_partner"):
+            linhas.append("Parceiro da Twitch")
+    linhas.append(f"kick.com/{ref}" if plataforma == "kick" else f"twitch.tv/{ref}")
+    return {"verificado": bool(ch.get("verified")), "live": " · ".join(d for d in detalhes if d) if ch.get("is_live") else "",
+            "linhas": linhas, "redes": [{"nome": str(n), "url": str(u)} for n, u in ch.get("socials") or [] if u]}
 
 
 def _tenta(fn, padrao=()):

@@ -57,7 +57,7 @@ def _testa(midia: str, r: dict) -> None:
 
     ponte.KickAdapter, ponte.TwitchAdapter, ponte.YouTubeAdapter = map(plataforma, ("kick", "twitch", "youtube"))
     itens.seguidos = lambda _ad, _reg: []
-    itens.vitrine = lambda ad, reg: {"titulo": "Teste", "itens": [
+    itens.vitrine = lambda ad, reg, *_a: {"titulo": "Teste", "itens": [
         reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in range(3)]}
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)

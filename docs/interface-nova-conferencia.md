@@ -2,14 +2,14 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 104 sim, 20 parcial, 63 não.**
+**187 funções: 131 sim, 16 parcial, 40 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
 | App e janela | 11 | 3 | 4 | 18 |
 | Contas | 12 | 0 | 0 | 12 |
-| Navegação Kick | 9 | 3 | 16 | 28 |
-| Twitch | 7 | 1 | 8 | 16 |
+| Navegação Kick | 28 | 0 | 0 | 28 |
+| Twitch | 15 | 0 | 1 | 16 |
 | YouTube | 8 | 4 | 10 | 22 |
 | Player | 19 | 1 | 4 | 24 |
 | Várias telas | 8 | 1 | 2 | 11 |
@@ -18,7 +18,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **104** | **20** | **63** | **187** |
+| **Total** | **131** | **16** | **40** | **187** |
 
 ## Como usar
 
@@ -72,52 +72,52 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
 | Explorar: lives em destaque | `workspace_kick.py:163` | sim |
-| Escolher o idioma dos destaques (Português, English, Español) | `workspace_kick.py:168` | não: fixo em português |
-| Status da lista com quantidade e hora da atualização | `workspace_kick.py:210` | não |
-| Categorias: grade com capa, nome e espectadores | `workspace_kick.py:229`, `cards.py:1081` | não |
-| Categorias: procurar pelo nome | `category_page.py:150` | não |
-| Categorias: carregar mais ao rolar | `category_page.py:168` | não |
-| Lives da categoria: carregar mais ao rolar | `category_page.py:363` | não |
-| Lives da categoria: procurar por canal, título ou tag, com "Procurar em mais lives" | `category_page.py:191`, `category_page.py:366` | não |
-| Lives da categoria: filtro de idioma | `category_page.py:194` | não |
-| Lives da categoria: ordem (Mais espectadores, Recomendadas) | `workspace_kick.py:232` | não |
-| Página Seguindo com todos os canais, ao vivo primeiro | `workspace_kick.py:248` | parcial: há uma fila horizontal na página inicial, sem título, categoria nem Nova tela |
-| Lista de seguidos renovada sozinha (60 s e ao voltar para o app) | `mainwindow.py:104`, `mainwindow.py:587` | parcial: renova a cada 90 s; falta renovar ao voltar o foco |
+| Escolher o idioma dos destaques (Português, English, Español) | `workspace_kick.py:168` | sim |
+| Status da lista com quantidade e hora da atualização | `workspace_kick.py:210` | sim |
+| Categorias: grade com capa, nome e espectadores | `workspace_kick.py:229`, `cards.py:1081` | sim |
+| Categorias: procurar pelo nome | `category_page.py:150` | sim |
+| Categorias: carregar mais ao rolar | `category_page.py:168` | sim |
+| Lives da categoria: carregar mais ao rolar | `category_page.py:363` | sim |
+| Lives da categoria: procurar por canal, título ou tag, com "Procurar em mais lives" | `category_page.py:191`, `category_page.py:366` | sim |
+| Lives da categoria: filtro de idioma | `category_page.py:194` | sim |
+| Lives da categoria: ordem (Mais espectadores, Recomendadas) | `workspace_kick.py:232` | sim |
+| Página Seguindo com todos os canais, ao vivo primeiro | `workspace_kick.py:248` | sim |
+| Lista de seguidos renovada sozinha (60 s e ao voltar para o app) | `mainwindow.py:104`, `mainwindow.py:587` | sim |
 | Canal seguido: tocar, abrir a página do canal ou abrir em nova tela pela lista | `sidebar.py:142`, `sidebar.py:149` | sim |
-| Canal que está tocando marcado na lista de seguidos | `sidebar.py:557` | não |
-| Lista de seguidos: textos de "sem conta" e "não segue ninguém" | `mainwindow.py:579` | não: a área fica vazia, sem explicação |
+| Canal que está tocando marcado na lista de seguidos | `sidebar.py:557` | sim |
+| Lista de seguidos: textos de "sem conta" e "não segue ninguém" | `mainwindow.py:579` | sim |
 | Lista de seguidos: erro com nova tentativa | `mainwindow.py:769` | sim |
 | Buscar canais pelo nome, com seguidores e situação ao vivo | `workspace_kick.py:350` | sim |
-| Limite de resultados da busca (60) | `workspace_kick.py:424` | parcial: mostra até 40 |
+| Limite de resultados da busca (60) | `workspace_kick.py:424` | sim |
 | Página do canal: foto, nome, seguidores, descrição | `workspace_kick.py:448` | sim |
-| Selo de canal verificado | `workspace_kick.py:478`, `cards.py:494` | não |
+| Selo de canal verificado | `workspace_kick.py:478`, `cards.py:494` | sim |
 | Live do canal: Assistir e abrir em outra tela | `workspace_kick.py:499`, `workspace_kick.py:504` | sim |
-| Detalhes da live: início, idioma e tags | `workspace_kick.py:709` | não |
-| Aba Sobre: regras do chat e redes sociais | `workspace_kick.py:735`, `workspace_kick.py:748` | não |
+| Detalhes da live: início, idioma e tags | `workspace_kick.py:709` | sim |
+| Aba Sobre: regras do chat e redes sociais | `workspace_kick.py:735`, `workspace_kick.py:748` | sim |
 | Gravações (VODs) do canal | `workspace_kick.py:763` | sim |
 | Aviso quando os VODs falham ao carregar | `workspace_kick.py:779` | sim |
 | Seguir e deixar de seguir na página do canal | `workspace_kick.py:813` | sim |
-| Sem conta, o botão Seguir leva ao login | `workspace_kick.py:818` | não: o botão não aparece sem conta |
-| Quando a Kick bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_kick.py:841`, `workspace_base.py:127` | não: mostra só o erro |
+| Sem conta, o botão Seguir leva ao login | `workspace_kick.py:818` | sim |
+| Quando a Kick bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_kick.py:841`, `workspace_base.py:127` | sim |
 
 ## Twitch
 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
 | Explorar: lives em destaque | `workspace_twitch.py:118` | sim |
-| Status da lista com quantidade e hora da atualização | `workspace_twitch.py:158` | não |
-| Categorias: grade, busca pelo nome e carregar mais ao rolar | `workspace_twitch.py:177`, `category_page.py:145` | não |
-| Lives da categoria: busca, idioma e carregar mais | `category_page.py:172` | não |
-| Lives da categoria: ordem (Mais, Menos espectadores, Mais recentes) | `workspace_twitch.py:181` | não |
-| Página Seguindo com todos os canais, ao vivo primeiro | `workspace_twitch.py:199` | parcial: fila horizontal na página inicial, sem título, categoria nem Nova tela |
+| Status da lista com quantidade e hora da atualização | `workspace_twitch.py:158` | sim |
+| Categorias: grade, busca pelo nome e carregar mais ao rolar | `workspace_twitch.py:177`, `category_page.py:145` | sim |
+| Lives da categoria: busca, idioma e carregar mais | `category_page.py:172` | sim |
+| Lives da categoria: ordem (Mais, Menos espectadores, Mais recentes) | `workspace_twitch.py:181` | sim |
+| Página Seguindo com todos os canais, ao vivo primeiro | `workspace_twitch.py:199` | sim |
 | Buscar canais pelo nome | `workspace_twitch.py:296` | sim |
 | Página do canal: foto, nome, seguidores, descrição | `workspace_twitch.py:385` | sim |
-| Selo de parceiro/verificado | `workspace_twitch.py:416` | não |
+| Selo de parceiro/verificado | `workspace_twitch.py:416` | sim |
 | Live do canal: Assistir e abrir em outra tela | `workspace_twitch.py:435`, `workspace_twitch.py:440` | sim |
-| Aba Sobre: data de criação e parceria | `workspace_twitch.py:643` | não |
+| Aba Sobre: data de criação e parceria | `workspace_twitch.py:643` | sim |
 | Gravações (VODs) do canal | `workspace_twitch.py:653` | sim |
 | Seguir e deixar de seguir na página do canal | `workspace_twitch.py:695` | sim |
-| Quando a Twitch bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_twitch.py:724`, `workspace_base.py:142` | não: mostra só o erro |
+| Quando a Twitch bloqueia, seguir pelo navegador e confirmar sozinho no app | `workspace_twitch.py:724`, `workspace_base.py:142` | sim |
 | Desvio de anúncios da live | `adblock.py:1` | sim |
 | Escudo no vídeo enquanto um anúncio é desviado | `overlays.py:53`, `overlays.py:218` | não |
 
@@ -298,13 +298,11 @@ O botão de versão nova fica na barra do topo, porque o vídeo nativo cobriria 
 
 - **Falta conferir:** uma atualização de verdade pela interface nova, a partir da versão que a trouxer.
 
-### 3. Navegação da Kick e da Twitch
+### 3. Navegação da Kick e da Twitch (pronta)
 
-Categorias com filtros e rolagem infinita, idioma dos destaques, página Seguindo, seguir pelo navegador, detalhes da live, aba Sobre e selo de verificado.
+As páginas ficam em `paginada()` (`app.js`), que carrega mais ao rolar e filtra por texto; seguir pelo navegador está em `nova/seguir.py`. Ao voltar, a página reaparece como estava.
 
-- **Reaproveita:** `get_categories` e `get_category_streams` da Kick, `category_streams` da Twitch, os conversores `live_item_from_*` e a comparação de texto de `category_page.py:59-75`.
-- **Preso a Widgets:** paginação, retirada de repetidos e espera do clique no navegador (`workspace_base.py:127-195`).
-- Antes, vale guardar o conteúdo e a rolagem das páginas ao voltar.
+- **Falta conferir com conta de verdade:** seguir pelo navegador e a página Seguindo com muitos canais.
 
 ### 4. YouTube completo
 

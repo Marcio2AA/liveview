@@ -20,7 +20,8 @@ from liveview import updater, video
 from liveview.nova import historico
 from liveview.nova import ponte as modulo_ponte
 from liveview.nova.conversa import Conversa, cor_legivel, partes_de
-from liveview.nova.itens import Registro, canal, ler_abertura, ler_link
+from liveview.nova.itens import Registro, canal, categorias, ler_abertura, ler_link, lives_da_categoria
+from liveview.nova.seguir import segue
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -219,6 +220,67 @@ class ContasTests(unittest.TestCase):
         self.assertTrue(self.ponte._pendente(s))
         mv._on_resolve_error(0, s.generation, s.request, "falhou", initial=False)
         self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("", False))
+
+    def test_bloqueio_abre_o_navegador_e_confirma_sozinho(self):
+        erro = OSError("só pelo navegador")
+        erro.blocked = True
+        self.ad.follow.side_effect = erro
+        with mock.patch("liveview.nova.seguir.QDesktopServices.openUrl", return_value=True) as abre, \
+                mock.patch("liveview.nova.seguir.run_async", lambda fn, **k: self.tarefas.append((fn, k))):
+            self.ponte.canal.chamar("seguir", json.dumps(["kick", "gaules", True]), 7)
+            fn, k = self.tarefas.pop()
+            k["on_done"](fn())
+            self.assertEqual(abre.call_args[0][0].toString(), "https://kick.com/gaules")
+            self.assertIn({"id": 7, "ok": True, "dados": None}, [d for n, d in self.eventos if n == "resposta"])
+            for resposta in (False, True):                     # ainda não clicou; clicou
+                self.ad.is_following.return_value = resposta
+                self.ponte._navegador._confere()
+                fn, k = self.tarefas.pop()
+                self.assertNotIn("seguiu", [n for n, _ in self.eventos])
+                k["on_done"](fn())
+        self.assertIn(("seguiu", {"plataforma": "kick", "ref": "gaules", "seguindo": True}), self.eventos)
+        self.assertIsNone(self.ponte._navegador._espera)
+
+    def test_erro_comum_ao_seguir_nao_abre_o_navegador(self):
+        erro = OSError("sem rede")
+        self.ad.follow.side_effect = erro
+        with mock.patch("liveview.nova.seguir.QDesktopServices.openUrl") as abre:
+            self.ponte.canal.chamar("seguir", json.dumps(["kick", "gaules", True]), 7)
+            with self.assertRaises(OSError):
+                self.tarefas.pop()[0]()
+        abre.assert_not_called()
+
+    def test_segue_confere_pela_lista_quando_nao_ha_resposta(self):
+        self.ad.is_following.return_value = None
+        self.ad.get_followed.return_value = [{"slug": "Gaules"}]
+        self.assertTrue(segue(self.ad, "gaules"))
+        self.assertFalse(segue(self.ad, "outro"))
+
+    def test_categorias_e_lives(self):
+        r = Registro()
+        self.ad.get_categories.return_value = {"cursor": "2", "items": [{"id": 5, "slug": "irl", "name": "IRL", "viewers": 1200, "box_art": "https://x/a.jpg"}, {"name": "sem slug"}]}
+        d = categorias(self.ad)
+        self.assertEqual((d["cursor"], [c["nome"] for c in d["itens"]]), ("2", ["IRL"]))
+        self.ad.search_categories.return_value = []
+        self.assertEqual(categorias(self.ad, "2", "irl"), {"cursor": "", "itens": []})
+        self.ad.get_category_streams.return_value = {"cursor": "abc", "items": [{"slug": "joao", "username": "João", "title": "Olá", "tags": ["Ação"], "viewers": 3}]}
+        d = lives_da_categoria(self.ad, r, {"id": 5}, "", 50, "pt", "featured")
+        self.ad.get_category_streams.assert_called_with(5, cursor="", limit=50, language="pt", sort="featured")
+        self.assertEqual((d["cursor"], d["itens"][0]["texto"]), ("abc", "joao joao ola acao"))
+        self.assertIsNotNone(r.pega(d["itens"][0]["chave"]))
+
+    def test_sobre_do_canal(self):
+        self.ad.is_following.return_value = True
+        self.ad.get_channel_videos.return_value = []
+        self.ad.get_channel.return_value = {
+            "id": 9, "slug": "gaules", "username": "Gaules", "verified": True, "followers": 10, "is_live": True, "bio": "oi",
+            "live": {"title": "t", "language": "pt", "tags": ["cs"]}, "socials": [("X", "https://x.com/g"), ("Y", "")],
+            "chatroom": {"followers_mode": True, "following_min_duration": 5, "slow_mode": True, "message_interval": 3}}
+        d = canal(self.ad, Registro(), "gaules")
+        self.assertTrue(d["verificado"] and d["seguindo"])
+        self.assertEqual(d["live"], "PT · Tags: cs")
+        self.assertIn("Regras do chat: somente seguidores há 5 min, modo lento (3s)", d["linhas"])
+        self.assertEqual(d["redes"], [{"nome": "X", "url": "https://x.com/g"}])
 
     def fase(self):
         return (self.ponte._atualizacao or {}).get("fase")
