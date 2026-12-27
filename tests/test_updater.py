@@ -344,20 +344,18 @@ class WindowsScriptUnitTests(unittest.TestCase):
             self.assertNotIn("$ErrorActionPreference = 'SilentlyContinue'", text)
             self.assertEqual(plan.kind, "windows-portable")
 
-    def test_scripts_reopen_the_interface_in_use(self) -> None:
+    def test_scripts_nao_passam_flag_de_interface(self) -> None:
+        # Só existe uma interface: os scripts reabrem o app sem --nova-interface.
         p = Path("/x")
         builders = (
             lambda: updater._build_windows_installed_script(1, p, p, p, "l", "0.9.0"),
             lambda: updater._build_windows_portable_script(1, p, p, p, "l", "0.9.0"),
             lambda: updater._build_macos_script(1, p, p, p, "l", "0.9.0"),
         )
-        with mock.patch.object(sys, "argv", ["liveview"]):
-            for build in builders:
-                self.assertNotIn("nova-interface", build())
-        with mock.patch.object(sys, "argv", ["liveview", "--nova-interface"]):
-            # nova versão e volta para a anterior em caso de falha
-            for build in builders:
-                self.assertEqual(build().count("--nova-interface"), 2)
+        for argv in (["liveview"], ["liveview", "xqc"]):
+            with mock.patch.object(sys, "argv", argv):
+                for build in builders:
+                    self.assertNotIn("nova-interface", build())
 
     def test_macos_script_logs_backs_up_and_restores(self) -> None:
         script = updater._build_macos_script(

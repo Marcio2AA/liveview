@@ -706,12 +706,6 @@ class PaginaDoCanalTests(unittest.TestCase):
 
 
 class EntradaTests(unittest.TestCase):
-    def test_menu_reabre_na_interface_nova(self):
-        with mock.patch.object(updater, "_relaunch_current_command", return_value=["liveview", "--nova-interface", "xqc"]), \
-                mock.patch.object(updater, "_spawn_now") as abre:
-            updater.relaunch_with_new_interface()
-        abre.assert_called_once_with(["liveview", "xqc", "--nova-interface"])
-
     def test_sandbox_bloqueado_abre_a_interface_atual(self):
         def sistema(restrito, perfil):
             dados = {"/proc/sys/kernel/apparmor_restrict_unprivileged_userns": restrito, "/proc/self/attr/current": perfil}

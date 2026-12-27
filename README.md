@@ -313,6 +313,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Interface única (0.8.29):** a interface em página HTML virou a única do LiveView e a antiga (widgets Qt) foi removida. As contas, preferências e funções continuam as mesmas; a opção `--nova-interface` deixou de existir, porque o app já abre nela.
 - **Interface nova completa, ainda opcional (0.8.28):** no menu da conta (ou com `liveview --nova-interface`) dá para abrir a interface nova, com as mesmas contas, preferências e funções da atual. A atual continua sendo a padrão, e abrir o app normalmente volta para ela. A lista de conferência está em `docs/interface-nova-conferencia.md`.
 - **Chat preso em "conectando" (0.8.28):** em sistemas em que o app não encontra os certificados de segurança, como o macOS, o chat ao vivo da Kick e da Twitch não conectava. Agora ele usa os certificados que vêm no próprio app.
 - **Picture-in-picture no macOS (0.8.28):** a janela flutuante deixou de ficar transparente e volta a poder ser arrastada.

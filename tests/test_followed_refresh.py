@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-from liveview import api, mainwindow, workspace_base, workspace_kick, workspace_twitch
+from liveview import api, workspace_base, workspace_kick, workspace_twitch
 from liveview.platforms.kick import KickAdapter
 from liveview.platforms.twitch import TwitchAdapter, TwitchClient
 
@@ -99,30 +99,6 @@ class IsFollowingTests(unittest.TestCase):
         for me, expected in (({"follower": {"followedAt": "x"}}, True), ({"follower": None}, False), (None, None)):
             client.gql = lambda *_a, me=me, **_k: {"data": {"user": {"id": "1", "self": me}}}
             self.assertIs(client.is_following("xqc"), expected)
-
-
-class SidebarRefreshTests(unittest.TestCase):
-    def _window(self, age: float, *, visible: bool = True, minimized: bool = False):
-        calls: list = []
-        win = SimpleNamespace(
-            _platform="kick", isMinimized=lambda: minimized,
-            sidebar=SimpleNamespace(isVisible=lambda: visible),
-            _followed_state=lambda _pid: {"ts": time.time() - age},
-            _load_followed=lambda pid, force: calls.append((pid, force)))
-        win._refresh_followed = lambda max_age=0.0: mainwindow.MainWindow._refresh_followed(win, max_age)
-        return win, calls
-
-    def test_voltar_o_foco_renova_lista_velha(self) -> None:
-        for age, expected in ((30, [("kick", True)]), (2, [])):
-            win, calls = self._window(age)
-            mainwindow.MainWindow._on_app_state(win, Qt.ApplicationActive)
-            self.assertEqual(calls, expected)
-
-    def test_janela_escondida_nao_consulta(self) -> None:
-        for options in ({"visible": False}, {"minimized": True}):
-            win, calls = self._window(100, **options)
-            win._refresh_followed()
-            self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

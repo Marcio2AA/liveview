@@ -2,7 +2,7 @@
 # Gera LiveView-<versão>-x86_64.AppImage totalmente autocontido:
 #   * Python 3.12 portátil (python-build-standalone, glibc 2.17)
 #   * PySide6-Essentials + Addons 6.9.3 (manylinux_2_28; do Addons fica só o WebEngine, usado
-#     pela interface nova: liveview --nova-interface) + requests/websockets/Pillow/cryptography/yt-dlp
+#     da interface web) + requests/websockets/Pillow/cryptography/yt-dlp
 #   * mpv 0.42.0 (build AppImage pkgforge-dev "anylinux", com as libs do próprio mpv)
 #   * Deno (runtime JS exigido pelo yt-dlp para desafios do YouTube)
 #   * libs auxiliares xcb (libxcb-cursor etc. do Debian buster, glibc <= 2.28)

@@ -76,51 +76,6 @@ class ActionButtonTests(unittest.TestCase):
             mv.set_chat_visible(False)
             self.assertFalse(mv.chat_btn.property("active"))
 
-    def test_titulo_da_barra_lateral_cabe_ao_lado_de_atualizar(self) -> None:
-        from liveview.sidebar import FOLLOWED_TITLES, Sidebar
-        from liveview.theme import QSS
-        # a largura muda com a fonte do sistema: o título nunca é cortado, com ou sem o nome no botão
-        side = Sidebar()
-        side.setStyleSheet(QSS)
-        side.show()
-        self.addCleanup(side.deleteLater)
-        for platform, title in FOLLOWED_TITLES.items():
-            side.section_title.setText(title)
-            _APP.processEvents()
-            self.assertGreaterEqual(side.section_title.width(), side.section_title.sizeHint().width(), platform)
-        side.section_title.setText("INSCRIÇÕES DO YOUTUBE")
-        _APP.processEvents()
-        self.assertTrue(side.refresh_btn.is_icon_only)
-        side.section_title.setText("OK")
-        _APP.processEvents()
-        self.assertEqual(side.refresh_btn.text(), "Atualizar")
-
-    def test_ajuste_automatico_nao_entra_em_laco(self) -> None:
-        # um LayoutRequest não pode gerar outro sem fim: isso prendia um núcleo em 100% com o app parado
-        from PySide6.QtCore import QEvent, QObject
-        from liveview.sidebar import Sidebar
-
-        class Counter(QObject):
-            total = 0
-
-            def eventFilter(self, obj, event) -> bool:  # noqa: N802
-                self.total += event.type() == QEvent.LayoutRequest
-                return False
-
-        side = Sidebar()
-        side.show()
-        self.addCleanup(side.deleteLater)
-        for title in ("OK", "INSCRIÇÕES DO YOUTUBE"):  # com o nome no botão e só com o ícone
-            side.section_title.setText(title)
-            for _ in range(20):
-                _APP.processEvents()
-            counter = Counter()
-            side.installEventFilter(counter)
-            for _ in range(50):
-                _APP.processEvents()
-            side.removeEventFilter(counter)
-            self.assertEqual(counter.total, 0, title)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from liveview.mainwindow import MainWindow
 from liveview.platforms.youtube import (
     COOKIE_NAMES,
     YouTubeAdapter,
@@ -286,75 +285,6 @@ class AdapterRefreshTests(unittest.TestCase):
         self.assertEqual(a.client.cookies["__Secure-3PSIDTS"], "recovered-ts")
         self.assertTrue(saved_calls and saved_calls[-1]["cookies"]["__Secure-3PSIDTS"] == "recovered-ts")
         self.assertTrue(callable(a.client.on_auth_refresh))
-
-
-class MainWindowRecoveryTests(unittest.TestCase):
-    class Dummy:
-        def __init__(self, adapter):
-            self.adapters = {"youtube": adapter}
-            self._auth_recovering = set()
-            self.applied = []
-            self.toasts = []
-
-        def _apply_account(self, platform):
-            self.applied.append(platform)
-
-        def show_toast(self, message):
-            self.toasts.append(message)
-
-    class FakeAdapter:
-        name = "YouTube"
-
-        def __init__(self, result=False, exc=None):
-            self.account = {"name": "Me"}
-            self.result = result
-            self.exc = exc
-            self.logged_out = False
-
-        def recover_session(self):
-            if self.exc is not None:
-                raise self.exc
-            return self.result
-
-        def logout(self):
-            self.logged_out = True
-            self.account = None
-
-    @staticmethod
-    def _run_sync(fn, on_done=None, on_error=None, **_k):
-        try:
-            res = fn()
-        except Exception as exc:  # noqa: BLE001
-            if on_error is not None:
-                on_error(str(exc), "")
-        else:
-            if on_done is not None:
-                on_done(res)
-
-    def test_successful_recovery_does_not_logout(self) -> None:
-        adapter = self.FakeAdapter(result=True)
-        dummy = self.Dummy(adapter)
-        with patch("liveview.mainwindow.run_async", self._run_sync):
-            MainWindow._on_auth_invalid(dummy, "youtube", "Sessão expirou")
-        self.assertFalse(adapter.logged_out)
-        self.assertEqual(dummy.applied, ["youtube"])
-        self.assertFalse(any("expirou" in t for t in dummy.toasts))
-
-    def test_failed_recovery_logs_out(self) -> None:
-        adapter = self.FakeAdapter(result=False)
-        dummy = self.Dummy(adapter)
-        with patch("liveview.mainwindow.run_async", self._run_sync):
-            MainWindow._on_auth_invalid(dummy, "youtube", "Sessão expirou")
-        self.assertTrue(adapter.logged_out)
-        self.assertTrue(any("expirou" in t for t in dummy.toasts))
-
-    def test_network_error_during_recovery_keeps_session(self) -> None:
-        adapter = self.FakeAdapter(exc=RuntimeError("timeout"))
-        dummy = self.Dummy(adapter)
-        with patch("liveview.mainwindow.run_async", self._run_sync):
-            MainWindow._on_auth_invalid(dummy, "youtube", "Sessão expirou")
-        self.assertFalse(adapter.logged_out)
-        self.assertTrue(any("renovar" in t for t in dummy.toasts))
 
 
 if __name__ == "__main__":

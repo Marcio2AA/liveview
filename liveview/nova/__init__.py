@@ -1,5 +1,4 @@
-"""Interface nova do LiveView: uma página HTML (`pagina/`) sobre o mesmo motor da interface atual.
+"""Interface do LiveView: uma página HTML (`pagina/`) sobre o QtWebEngine.
 
-Abre com `liveview --nova-interface` enquanto a migração não termina; o que falta está em
-`docs/interface-nova-conferencia.md`.
+Desde a 0.8.29 é a única interface do app (a antiga, em widgets Qt, foi removida).
 """

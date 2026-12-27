@@ -385,16 +385,6 @@ def _relaunch_current_command() -> list[str]:
     return [sys.executable, "-m", "liveview", *args]
 
 
-def _in_new_interface() -> bool:
-    return "--nova-interface" in sys.argv[1:]
-
-
-def relaunch_with_new_interface() -> None:
-    """Abre o LiveView de novo, na interface nova (a janela atual já deve ter sido fechada)."""
-    command = [arg for arg in _relaunch_current_command() if arg != "--nova-interface"]
-    _spawn_now([*command, "--nova-interface"])
-
-
 def _spawn_now(command: list[str]) -> None:
     try:
         subprocess.Popen(command, **_detached_kwargs())
@@ -447,13 +437,6 @@ def _windows_script_header(log_path: str) -> list[str]:
     ]
 
 
-def _reopen_same_interface(script: str) -> str:
-    """Quem atualizou pela interface nova volta para ela quando o script do Windows reabre o app."""
-    if not _in_new_interface():
-        return script
-    return script.replace("Start-Process -FilePath $exe ", "Start-Process -FilePath $exe -ArgumentList '--nova-interface' ")
-
-
 def _build_windows_installed_script(pid: int, setup: Path, exe: Path, work: Path,
                                     log_path: str, version: str) -> str:
     install_dir = str(exe.parent)
@@ -496,7 +479,7 @@ def _build_windows_installed_script(pid: int, setup: Path, exe: Path, work: Path
         "  exit 1",
         "}",
     ]
-    return _reopen_same_interface("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
 
 
 def _build_windows_portable_script(pid: int, old_dir: Path, new_dir: Path, work: Path,
@@ -574,7 +557,7 @@ def _build_windows_portable_script(pid: int, old_dir: Path, new_dir: Path, work:
         "  exit 1",
         "}",
     ]
-    return _reopen_same_interface("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
 
 
 def _powershell_command(script: Path) -> list[str]:
@@ -663,7 +646,7 @@ def _prepare_windows_portable(release: ReleaseInfo, url: str, name: str,
 def _build_macos_script(pid: int, target: Path, staging: Path, work: Path,
                         log_path: str, version: str) -> str:
     backup = target.with_name(f"{target.name}.old-{pid}")
-    args = " --args --nova-interface" if _in_new_interface() else ""
+    args = ""
     return (
         "#!/bin/sh\n"
         f"LOG={_sh_quote(log_path)}\n"

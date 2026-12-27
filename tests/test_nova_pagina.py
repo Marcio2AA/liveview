@@ -22,7 +22,7 @@ def tem_webengine() -> bool:
 class PaginaTests(unittest.TestCase):
     def test_abre_e_desenha(self):
         # processo à parte: o QtWebEngine precisa ser importado antes do QApplication dos outros testes
-        p = subprocess.run([sys.executable, "-m", "liveview", "--nova-interface", "--self-test"], cwd=RAIZ,
+        p = subprocess.run([sys.executable, "-m", "liveview", "--self-test"], cwd=RAIZ,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout[-1500:] + p.stderr[-1500:])
 

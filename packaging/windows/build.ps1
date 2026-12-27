@@ -116,11 +116,11 @@ if ($Proc.ExitCode -ne 0) { throw "autoteste falhou (código $($Proc.ExitCode))"
 $SelfJson = Get-Content $SelfOut -Raw | ConvertFrom-Json
 if (-not $SelfJson.ok) { throw "autoteste não retornou ok=true" }
 
-Write-Host "== autoteste da interface nova (página + vídeo local)"
+Write-Host "== autoteste da interface (página + vídeo local)"
 Remove-Item -Force $SelfOut -ErrorAction SilentlyContinue
-$Proc = Start-Process -FilePath $Exe -ArgumentList @("--nova-interface", "--self-test", "`"$Sample`"", "--self-test-out", "`"$SelfOut`"") -WorkingDirectory $Root -PassThru -Wait
+$Proc = Start-Process -FilePath $Exe -ArgumentList @("--self-test", "`"$Sample`"", "--self-test-out", "`"$SelfOut`"") -WorkingDirectory $Root -PassThru -Wait
 if (Test-Path $SelfOut) { Get-Content $SelfOut -Raw | Write-Host }
-if ($Proc.ExitCode -ne 0) { throw "autoteste da interface nova falhou (código $($Proc.ExitCode))" }
+if ($Proc.ExitCode -ne 0) { throw "autoteste da interface falhou (código $($Proc.ExitCode))" }
 
 Write-Host "== pacote portátil (.zip)"
 $Zip = Join-Path $Dist "LiveView-$Version-windows-x64-portable.zip"

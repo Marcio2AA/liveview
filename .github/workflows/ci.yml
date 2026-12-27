@@ -65,10 +65,9 @@ jobs:
         run: |
           python -m liveview --self-test tests/assets/sample.mp4 --self-test-out selftest.json
           cat selftest.json
-          python -m liveview --nova-interface --self-test tests/assets/sample.mp4
 
   macos-completo:
-    # sob pedido (gh workflow run ci.yml --ref BRANCH): monta o app e testa chat, PiP e as duas interfaces
+    # sob pedido (gh workflow run ci.yml --ref BRANCH): monta o app e testa chat, PiP e a interface
     name: Teste completo no macOS
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
@@ -80,7 +79,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Montar o app (inclui os autotestes de vídeo e da interface nova)
+      - name: Montar o app (inclui os autotestes de vídeo e da interface)
         run: packaging/macos/build.sh
 
       - name: Chat da Twitch e da Kick no app montado
@@ -97,19 +96,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 packaging/macos/teste_tela.py tests/assets/sample.mp4 saida
 
-      - name: Abrir as duas interfaces e fotografar
+      - name: Abrir a interface e fotografar
         if: ${{ !cancelled() }}
         run: |
           export LIVEVIEW_CONFIG_DIR="$RUNNER_TEMP/config"
-          for interface in atual nova; do
-            opcao=""; [ "$interface" = nova ] && opcao="--nova-interface"
-            build/macos/dist/LiveView.app/Contents/MacOS/LiveView $opcao > "saida/$interface.log" 2>&1 &
-            pid=$!
-            sleep 25
-            screencapture -x "saida/$interface.png"
-            kill "$pid" || { echo "ERRO: a interface $interface fechou sozinha" >&2; cat "saida/$interface.log" >&2; exit 1; }
-            wait "$pid" || true
-          done
+          build/macos/dist/LiveView.app/Contents/MacOS/LiveView > "saida/app.log" 2>&1 &
+          pid=$!
+          sleep 25
+          screencapture -x "saida/app.png"
+          kill "$pid" || { echo "ERRO: o app fechou sozinho" >&2; cat "saida/app.log" >&2; exit 1; }
+          wait "$pid" || true
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

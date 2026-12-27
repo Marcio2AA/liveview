@@ -62,18 +62,19 @@ def _web_sandbox_blocked() -> bool:
 
 
 def _load_new_interface():
-    """Classe da janela nova, ou None (abre a atual) se o QtWebEngine não estiver instalado.
+    """Classe da janela do LiveView, ou None se o QtWebEngine não puder abrir.
 
     O QtWebEngine precisa ser importado antes de o QApplication existir.
     """
     if _web_sandbox_blocked():
-        print("A interface nova não abre aqui: o sistema bloqueia o sandbox do motor web. Abrindo a interface atual.",
+        print("O LiveView não abre aqui: o sistema bloqueia o sandbox do motor web "
+              "(QtWebEngine). Veja QTWEBENGINE_DISABLE_SANDBOX ou a configuração do AppArmor.",
               file=sys.stderr)
         return None
     try:
         from .nova.janela import Janela
     except ImportError as exc:
-        print(f"A interface nova precisa do QtWebEngine ({exc}). Abrindo a interface atual.", file=sys.stderr)
+        print(f"O LiveView precisa do QtWebEngine ({exc}).", file=sys.stderr)
         return None
     return Janela
 
@@ -88,10 +89,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Canal/vídeo para abrir ao iniciar (ex.: xqc, twitch:alanzoka, youtube:dQw4w9WgXcQ ou uma URL)",
     )
     parser.add_argument("--channel", "-c", dest="channel_opt", default="", help="Canal/vídeo para abrir ao iniciar")
-    parser.add_argument(
-        "--nova-interface", action="store_true",
-        help="Abre a interface nova, ainda em construção (a atual continua sendo a padrão)",
-    )
     parser.add_argument("--version", action="store_true", help="Mostra a versão e sai")
     parser.add_argument(
         "--self-test", nargs="?", const="", default=None, metavar="MIDIA",
@@ -119,14 +116,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"LiveView {__version__}")
         return 0
-    if args.self_test is not None and args.nova_interface:
+    if args.self_test is not None:
         from .nova.autoteste import roda
 
         return roda(args.self_test, args.self_test_out)
-    if args.self_test is not None:
-        from .selftest import run_selftest
-
-        return run_selftest(args.self_test, args.self_test_out)
     if args.self_test_chat:
         from .selftest import run_chat_selftest
 
@@ -169,12 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
-    nova = _load_new_interface() if args.nova_interface else None
+    # O QtWebEngine da interface precisa ser importado antes do QApplication.
+    MainWindow = _load_new_interface()
+    if MainWindow is None:
+        return 3
     try:
         QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-        if nova is not None:
-            # a janela nativa do vídeo não pode transformar a página em janela nativa também
-            QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
+        # a janela nativa do vídeo não pode transformar a página em janela nativa também
+        QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
     except Exception:  # noqa: BLE001
         pass
     app = QApplication(sys.argv[:1])
@@ -197,11 +192,6 @@ def main(argv: list[str] | None = None) -> int:
     from . import relatorio
     relatorio.instala()
 
-    if nova is None:
-        from .mainwindow import MainWindow
-    else:
-        MainWindow = nova
-
     # Permite Ctrl+C no terminal encerrando o app de forma limpa.
     try:
         signal.signal(signal.SIGINT, lambda *_: app.quit())
@@ -219,6 +209,5 @@ def main(argv: list[str] | None = None) -> int:
     if relatorio.queda_nova:
         QTimer.singleShot(4000, window.avisa_problema)
     code = int(app.exec())
-    if nova is not None:
-        window.libera_pagina()
+    window.libera_pagina()
     return code

@@ -192,9 +192,9 @@ if [ "$RC" -ne 0 ]; then
   exit "$RC"
 fi
 
-echo "== autoteste da interface nova (página + vídeo local)"
-if ! "$BIN" --nova-interface --self-test "$ROOT/tests/assets/sample.mp4"; then
-  echo "ERRO: autoteste da interface nova falhou" >&2
+echo "== autoteste da interface (página + vídeo local)"
+if ! "$BIN" --self-test "$ROOT/tests/assets/sample.mp4"; then
+  echo "ERRO: autoteste da interface falhou" >&2
   exit 1
 fi
 

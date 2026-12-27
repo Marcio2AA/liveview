@@ -33,7 +33,7 @@ for pkg in ("yt_dlp", "yt_dlp_ejs", "websockets"):
     except Exception:
         pass
 
-# Interface nova (liveview --nova-interface): módulos importados sob demanda + a página HTML.
+# Interface (liveview.nova): módulos importados sob demanda + a página HTML.
 NOVA = ROOT / "liveview" / "nova"
 if not (NOVA / "pagina" / "index.html").is_file():
     raise SystemExit(f"ERRO: página da interface nova não encontrada em {NOVA / 'pagina'}")

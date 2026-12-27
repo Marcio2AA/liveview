@@ -1,4 +1,4 @@
-"""Autoteste da interface nova: `liveview --nova-interface --self-test [MIDIA]`.
+"""Autoteste da interface: `liveview --self-test [MIDIA]`.
 
 Abre a janela com uma plataforma de mentira (sem rede e sem as contas do usuário), espera a página
 desenhar os cartões e, com um vídeo local, clica em um deles e confere se a imagem aparece no lugar
