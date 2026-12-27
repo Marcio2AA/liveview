@@ -11,8 +11,10 @@ from .. import workspace_twitch as wt
 from ..util import format_count, format_duration
 from ..workspace_youtube import _yt_item
 
-YT_LINK = re.compile(r"(?:youtube\.com|youtu\.be)\S*?(?:watch\?(?:\S*&)?v=|youtu\.be/|shorts/|live/|/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
-CANAL_LINK = re.compile(r"(?:https?://)?(?:www\.|m\.)?(kick\.com|twitch\.tv)/([A-Za-z0-9_-]+)", re.I)
+YT_LINK = re.compile(r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:\S*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+YT_CANAL = re.compile(r"youtube\.com/(?:channel/(UC[\w-]{22})|(@[^/?#\s]+|(?:c|user)/[^/?#\s]+))", re.I)
+TWITCH_VIDEO = re.compile(r"twitch\.tv/(?:videos|\w+/v(?:ideo)?)/(\d+)", re.I)
+CANAL_LINK = re.compile(r"(?<![\w.-])(?:https?://)?(?:www\.|m\.)?(kick\.com|twitch\.tv)/([A-Za-z0-9_-]+)", re.I)
 ID_VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
 RESERVADOS = {"videos", "video", "directory", "browse", "categories", "search", "following", "category"}
 
@@ -102,7 +104,8 @@ def buscar(ad, reg: Registro, termo: str) -> dict:
         cartao = reg.cartao(item)
         cartao["detalhe"] = f"{format_count(c.get('followers'))} seguidores"
         canais.append(cartao)
-    canais.sort(key=lambda c: not c["aovivo"])
+    alvo = termo.strip().lower()             # o canal com o nome exato vem primeiro, mesmo offline
+    canais.sort(key=lambda c: (alvo not in (c["ref"].lower(), c["canal"].lower()), not c["aovivo"]))
     return {"canais": canais, "itens": []}
 
 
@@ -186,6 +189,8 @@ def seguidos(ad, reg: Registro) -> list[dict]:
 
 
 def video_do_link(ad, reg: Registro, vid: str) -> dict:
+    if ad.id == "twitch":
+        return reg.cartao({"platform": "twitch", "kind": "vod", "id": vid, "title": "Vídeo da Twitch", "channel": "Twitch"})
     info = _tenta(lambda: ad.video_details(vid), {}) or {}
     return reg.cartao({**_yt_item({**info, "video_id": vid, "live": bool(info.get("is_live"))}), "id": vid})
 
@@ -224,6 +229,12 @@ def ler_link(texto: str) -> tuple[str, str, str] | None:
     m = YT_LINK.search(texto)
     if m:
         return "video", "youtube", m.group(1)
+    m = YT_CANAL.search(texto)
+    if m:
+        return "canal", "youtube", m.group(1) or m.group(2)
+    m = TWITCH_VIDEO.search(texto)
+    if m:
+        return "video", "twitch", m.group(1)
     m = CANAL_LINK.search(texto)
     if m and m.group(2).lower() not in RESERVADOS:
         return "canal", "kick" if "kick" in m.group(1).lower() else "twitch", m.group(2).lower()

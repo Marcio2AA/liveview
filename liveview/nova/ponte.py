@@ -66,6 +66,7 @@ class Ponte(QObject):
             self.adaptadores[ad.id] = ad
         self.conversas: dict[int, Conversa] = {}
         self._ocupadas: set[int] = set()
+        self._pedidas: dict[int, tuple[str, int]] = {}     # tela -> qualidade pedida que ainda carrega
         self._estado_ant = self._tempo_ant = ""
         self._login_aberto = False
 
@@ -89,11 +90,21 @@ class Ponte(QObject):
         mv.playbackProgress.connect(lambda _i, req, seg: self.historico.andou(req, seg))
         mv.slotClosedByUser.connect(lambda _i, req, seg: self.historico.acabou(req, seg))
         mv.slotVideoFinished.connect(lambda _i, req, seg: self.historico.acabou(req, seg))
+        falha = mv._on_resolve_error
+
+        def troca_falhou(tela, geracao, *a, **k) -> None:       # a qualidade anterior continua tocando
+            falha(tela, geracao, *a, **k)
+            if self._pendente(mv.slots[tela]) and geracao == mv.slots[tela].generation:
+                self._troca_acabou(tela)
+
+        mv._on_resolve_error = troca_falhou
         mv.loadStarted.connect(self._carregando)
         mv.streamStarted.connect(lambda i, req, _p: self._abre_conversa(i, req))
         mv.slotClosed.connect(self._fechou)
         mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
         mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
+        mv.streamReloaded.connect(lambda i, _p: self._troca_acabou(i))
+        mv.streamError.connect(lambda i, _m: self._troca_acabou(i))
         mv.toastRequested.connect(self.aviso)
         mv.fullscreenRequested.connect(janela.alterna_cheia)
         mv.selectionChanged.connect(self._selecao)
@@ -162,7 +173,7 @@ class Ponte(QObject):
             "telas": telas, "volume": mv._volume, "mudo": mv._muted, "destaque": mv.video_area.mode == "focus",
             "cheia": self.janela.cheia, "barra": self.janela.barra_visivel,
             "qualidades": ([{"id": "", "nome": "Automática"}] + [{"id": v.id, "nome": v.label} for v in plano.variants]) if plano else [],
-            "qualidade": (s.variant_id or "") if plano else "",
+            "qualidade": self._qualidade(s) if plano else "", "trocando": bool(plano) and self._pendente(s),
             "audios": [{"id": a.id, "nome": a.label} for a in plano.audio_tracks] if plano else [],
             "audio": (s.audio_id or plano.selected_audio or "") if plano else "",
             "velocidades": list(SPEED_OPTIONS), "velocidade": float(s.speed or 1),
@@ -250,9 +261,11 @@ class Ponte(QObject):
     def m_buscar(self, ident, plataforma: str, termo: str) -> None:
         link = itens.ler_link(termo)
         if link and link[0] == "video":
-            self._busca(ident, "youtube", lambda ad: {"abrir": itens.video_do_link(ad, self.registro, link[2])["chave"]})
+            self._busca(ident, link[1], lambda ad: {"abrir": itens.video_do_link(ad, self.registro, link[2])["chave"]})
         elif link:
             self._responde(ident, {"canal": {"plataforma": link[1], "ref": link[2]}})
+        elif re.match(r"https?://\S+$", termo.strip(), re.I):
+            raise ValueError("Este link não é de um canal, live ou vídeo que o LiveView consiga abrir.")
         else:
             self._busca(ident, plataforma, lambda ad: itens.buscar(ad, self.registro, termo))
 
@@ -291,7 +304,10 @@ class Ponte(QObject):
     def m_recarregar(self, _id, tela: int) -> None:
         s = self.mv.slots[int(tela)]
         if s.occupied and s.plan is not None and s.status not in ("error", "ended", "resolving"):
-            self.mv.reload_slot(int(tela), variant_id=None, audio_id=None)   # mantém qualidade e posição
+            pedida, trocando = self._qualidade(s) or None, self._pendente(s)
+            self.mv.reload_slot(int(tela), variant_id=pedida, audio_id=None, variant_changed=trocando)   # mantém qualidade e posição
+            if trocando:
+                self._pedidas[s.idx] = (pedida or "", s.generation)
         elif s.occupied and s.request is not None:
             self.mv.load_stream(s.request, slot=int(tela))
 
@@ -313,7 +329,7 @@ class Ponte(QObject):
     def m_posicao(self, _id, segundos: float) -> None:
         s = self.mv.selected_slot()
         if s.occupied and s._started and s.plan and not s.plan.is_live and math.isfinite(segundos):
-            s.player.seek(max(0.0, float(segundos)))
+            self.mv.seek_slot(s, float(segundos))
 
     def m_pular(self, _id, segundos: float) -> None:
         self.mv._seek_relative(float(segundos))
@@ -321,15 +337,35 @@ class Ponte(QObject):
     def m_rever(self, _id) -> None:
         self.mv._replay_selected()
 
+    def _pendente(self, s) -> bool:
+        """Há uma troca de qualidade carregando? (outra abertura na mesma tela muda a geração)"""
+        return self._pedidas.get(s.idx, ("", -1))[1] == s.generation
+
+    def _qualidade(self, s) -> str:
+        return self._pedidas[s.idx][0] if self._pendente(s) else s.variant_id or ""
+
+    def _troca_acabou(self, tela: int) -> None:
+        self._pedidas.pop(tela, None)
+        self.agenda_estado()
+
     def m_qualidade(self, _id, valor: str) -> None:
         s = self.mv.selected_slot()
-        if (valor or None) != s.variant_id and s.occupied and s.plan is not None:
+        if not s.occupied or s.plan is None:
+            return
+        if s.status in ("error", "ended"):
+            return self.aviso("Use “Recarregar” antes de trocar a qualidade.", "erro")
+        if valor != self._qualidade(s):
             self.mv.reload_slot(s.idx, variant_id=valor or None, audio_id=s.audio_id, variant_changed=True)
+            self._pedidas[s.idx] = (valor, s.generation)
+            self.agenda_estado()
 
     def m_audio(self, _id, valor: str) -> None:
         s = self.mv.selected_slot()
         if valor != s.audio_id:
-            self.mv.reload_slot(s.idx, variant_id=s.variant_id, audio_id=valor, audio_changed=True)
+            pedida, trocando = self._qualidade(s) or None, self._pendente(s)
+            self.mv.reload_slot(s.idx, variant_id=pedida, audio_id=valor, variant_changed=trocando, audio_changed=True)
+            if trocando:
+                self._pedidas[s.idx] = (pedida or "", s.generation)
 
     def m_velocidade(self, _id, valor: float) -> None:
         self.mv._on_speed_changed(SPEED_OPTIONS.index(float(valor)))

@@ -130,14 +130,14 @@ function pintaTempo() { $("tPos").textContent = relogio(A.pos); $("tDur").textCo
 
 function pintaAjustes() {
   const { st, sel } = A;
-  const assinatura = JSON.stringify([st.telas.map(t => [t.tela, t.sel, t.canal, t.titulo]), st.qualidades, st.qualidade, st.audios, st.audio, st.velocidade, sel && sel.aovivo, sel && sel.ref]);
+  const assinatura = JSON.stringify([st.telas.map(t => [t.tela, t.sel, t.canal, t.titulo]), st.qualidades, st.qualidade, st.trocando, st.audios, st.audio, st.velocidade, sel && sel.aovivo, sel && sel.ref]);
   if ($("abaAjustes").dataset.a === assinatura) return;
   $("abaAjustes").dataset.a = assinatura;
   const grupo = (titulo, lista, atual, metodo) => lista.length > 1 ? [e("h2", {}, titulo), e("div.opcoes", {}, lista.map(o => e("button.bt" + (o.id === atual ? ".forte" : ""), { onclick: () => manda(metodo, o.id) }, o.nome)))] : [];
   $("abaAjustes").replaceChildren(
     e("h2", {}, "Telas abertas"),
     ...st.telas.map(t => e("div.tela" + (t.sel ? ".on" : ""), {}, e("button", { onclick: () => manda("selecionar", t.tela) }, t.canal || t.titulo), e("button.ic", { "aria-label": "Fechar tela", onclick: () => manda("fechar", t.tela) }, ic("fechar")))),
-    ...grupo("Qualidade", st.qualidades, st.qualidade, "qualidade"),
+    ...grupo(st.trocando ? "Qualidade · trocando…" : "Qualidade", st.qualidades, st.qualidade, "qualidade"),
     ...grupo("Velocidade", sel && !sel.aovivo ? st.velocidades.map(v => ({ id: v, nome: String(v).replace(".", ",") + "×" })) : [], st.velocidade, "velocidade"),
     ...grupo("Áudio", st.audios, st.audio, "audio"),
     ...(sel ? [e("h2", {}, "Esta tela"),
@@ -149,12 +149,12 @@ function pintaAjustes() {
 // ---- navegação ----
 function trocaPlataforma(p) { if (p === A.plataforma) return; A.plataforma = p; manda("plataforma", p); $("busca").placeholder = `Buscar ${p === "youtube" ? "no" : "na"} ${nomePlat(p)} ou colar link`; carregaSeguidos(true); }
 function vaiPara(p) { trocaPlataforma(p); $("busca").value = ""; A.trilha = []; abrePagina({ tipo: "vitrine", plataforma: p }); }
-function abrePagina(p) { A.pagina = p; mostra("inicio"); $("inicio").scrollTop = 0; carrega(); }
+function abrePagina(p) { A.pagina = p; $("busca").value = p.tipo === "busca" ? p.termo : ""; mostra("inicio"); $("inicio").scrollTop = 0; carrega(); }
 function entra(p) { A.trilha.push(A.pagina); abrePagina(p); }
 function volta() { const p = A.trilha.pop(); if (p) { trocaPlataforma(p.plataforma); abrePagina(p); } }
 function abreCanal(plataforma, ref) {
   if (!ref) return;
-  if (A.pagina.tipo === "canal" && A.pagina.ref === ref) { mostra("inicio"); if ($("corpo").querySelector(".vazio")) carrega(); return; }
+  if (A.pagina.tipo === "canal" && A.pagina.plataforma === plataforma && A.pagina.ref === ref) { mostra("inicio"); if ($("corpo").querySelector(".vazio")) carrega(); return; }
   trocaPlataforma(plataforma); entra({ tipo: "canal", plataforma, ref });
 }
 const toca = (chave, nova) => tenta(pede("tocar", chave, !!nova).then(t => { if (t !== null) mostra("player"); }));
@@ -315,6 +315,7 @@ function liga() {
   cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
   $("inicio").onscroll = () => { const y = $("inicio").scrollTop; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
+  new ResizeObserver(() => { if (grudado) cx.scrollTop = cx.scrollHeight; }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (logado()) carregaSeguidos(); }, 90000);
 }
 new QWebChannel(qt.webChannelTransport, async canal => {
@@ -326,5 +327,5 @@ new QWebChannel(qt.webChannelTransport, async canal => {
   const a = d.abrir;                                  // canal ou vídeo pedido na linha de comando
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
-  else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? "https://youtu.be/" + a.alvo : a.alvo });
+  else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? (a.plataforma === "twitch" ? "https://www.twitch.tv/videos/" : "https://youtu.be/") + a.alvo : a.alvo });
 });

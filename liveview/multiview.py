@@ -1404,7 +1404,7 @@ class MultiViewWidget(QWidget):
         self._dragging = False
         s = self.selected_slot()
         if s.occupied and s._started:
-            s.player.seek(float(self.seek_slider.value()))
+            self.seek_slot(s, float(self.seek_slider.value()))
 
     def _on_quality_changed(self, index: int) -> None:
         if self._syncing or index < 0:
@@ -1496,8 +1496,14 @@ class MultiViewWidget(QWidget):
         s = self.selected_slot()
         if not s.occupied or not s._started or s.plan is None or s.plan.is_live:
             return
-        target = max(0.0, min(float(s.player.duration or 0.0), float(s.player.time_pos or 0.0) + delta))
-        s.player.seek(target)
+        self.seek_slot(s, float(s.player.time_pos or 0.0) + delta)
+
+    @staticmethod
+    def seek_slot(s: StreamSlot, target: float) -> None:
+        """Vai para `target` sem passar de 1 s antes do fim: além disso o mpv congela no último
+        quadro sem avisar que o vídeo terminou."""
+        dur = float(s.player.duration or 0.0)
+        s.player.seek(max(0.0, min(dur - 1.0, target) if dur else target))
 
     def _change_volume(self, delta: int) -> None:
         s = self.selected_slot()

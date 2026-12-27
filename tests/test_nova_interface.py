@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
-from liveview.platforms.base import ChatAdapter, StreamRequest
+from liveview.platforms.base import ChatAdapter, PlaybackPlan, StreamRequest
 from liveview import app as entrada
 from liveview import video
 from liveview.nova import historico
@@ -46,19 +46,41 @@ class NovaInterfaceTests(unittest.TestCase):
             "https://www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ&t=3": ("video", "youtube", "dQw4w9WgXcQ"),
             "https://youtu.be/dQw4w9WgXcQ?si=abc": ("video", "youtube", "dQw4w9WgXcQ"),
             "youtube.com/shorts/dQw4w9WgXcQ": ("video", "youtube", "dQw4w9WgXcQ"),
-            "https://www.youtube.com/@LofiGirl": None, "https://www.youtube.com/@AbcdefghijK": None,
+            "https://www.youtube.com/@LofiGirl": ("canal", "youtube", "@LofiGirl"), "https://www.youtube.com/@AbcdefghijK": ("canal", "youtube", "@AbcdefghijK"),
             "https://www.youtube.com/playlist?list=PLabcdefghi": None,
             "https://kick.com/Gaules": ("canal", "kick", "gaules"), "twitch.tv/alanzoka": ("canal", "twitch", "alanzoka"),
-            "https://www.twitch.tv/videos/123456": None, "gaules": None, "watch dogs legion": None,
+            "https://www.twitch.tv/videos/123456": ("video", "twitch", "123456"), "gaules": None, "watch dogs legion": None,
         }.items():
             self.assertEqual(ler_link(texto), certo, texto)
+
+    def test_links_de_canal_e_video(self):
+        uc = "UC" + "x" * 22
+        for texto, certo in {
+            "https://www.youtube.com/@LofiGirl": ("canal", "youtube", "@LofiGirl"),
+            "https://www.youtube.com/@LofiGirl/streams": ("canal", "youtube", "@LofiGirl"),
+            "https://www.youtube.com/c/abcdefghijk": ("canal", "youtube", "c/abcdefghijk"),
+            f"youtube.com/channel/{uc}/videos": ("canal", "youtube", uc),
+            "https://www.youtube.com/embed/abcdefghijk": ("video", "youtube", "abcdefghijk"),
+            "https://www.twitch.tv/videos/2300000000": ("video", "twitch", "2300000000"),
+            "https://www.twitch.tv/gaules/video/2300000000?t=1h": ("video", "twitch", "2300000000"),
+            "https://clips.twitch.tv/Abc": None,
+            "https://www.twitch.tv/gaules": ("canal", "twitch", "gaules"),
+        }.items():
+            self.assertEqual(ler_link(texto), certo, texto)
+        self.assertEqual(ler_abertura("https://www.twitch.tv/videos/23"), ("video", "twitch", "23"))
+
+    def test_canal_de_nome_exato_vem_primeiro(self):
+        ad = mock.Mock(id="twitch", account=None)
+        ad.search.return_value = [{"login": "alanzokafan", "is_live": True}, {"login": "alanzoka", "is_live": False}]
+        from liveview.nova.itens import buscar
+        self.assertEqual([c["ref"] for c in buscar(ad, Registro(), "Alanzoka")["canais"]], ["alanzoka", "alanzokafan"])
 
     def test_abertura_pela_linha_de_comando(self):
         for texto, certo in {
             "": None, "xqc": ("canal", "kick", "xqc"), "@Gaules": ("canal", "kick", "Gaules"),
             "twitch:Alanzoka": ("canal", "twitch", "alanzoka"), "youtube:dQw4w9WgXcQ": ("video", "youtube", "dQw4w9WgXcQ"),
             "dQw4w9WgXcQ": ("video", "youtube", "dQw4w9WgXcQ"), "youtube:@LofiGirl": ("canal", "youtube", "@LofiGirl"),
-            "https://www.youtube.com/@LofiGirl": ("canal", "youtube", "https://www.youtube.com/@LofiGirl"),
+            "https://www.youtube.com/@LofiGirl": ("canal", "youtube", "@LofiGirl"),
             "https://kick.com/xqc": ("canal", "kick", "xqc"), "https://youtu.be/dQw4w9WgXcQ": ("video", "youtube", "dQw4w9WgXcQ"),
             "youtube:lofi hip hop": ("busca", "youtube", "lofi hip hop"),
         }.items():
@@ -178,6 +200,31 @@ class ContasTests(unittest.TestCase):
         for certo in ({"tipo": "canal", "plataforma": "twitch", "alvo": "alanzoka"}, None):
             self.ponte.canal.chamar("iniciar", "[]", 1)
             self.assertEqual(next(d for n, d in reversed(self.eventos) if n == "resposta")["dados"]["abrir"], certo)
+
+    def test_vale_o_ultimo_clique_de_qualidade(self):
+        mv, s = self.ponte.mv, self.ponte.mv.slots[0]
+        s.request, s.plan, s.variant_id, s.status = StreamRequest(platform="kick", kind="live", id="1"), PlaybackPlan(url="x"), None, "playing"
+        pedidos = []
+        mv._run_resolve = lambda _i, _g, _r, qualidade, _a, **_k: pedidos.append(qualidade)
+        s.occupied = True
+        for q in ("480", "480", "", "480"):
+            self.ponte.m_qualidade(0, q)
+        self.assertEqual(pedidos, ["480", None, "480"])
+        self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("480", True))
+        mv.streamReloaded.emit(0, s.plan)
+        self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("", False))
+        self.ponte.m_qualidade(0, "720")
+        mv._on_resolve_error(0, s.generation - 1, s.request, "antiga", initial=False)
+        self.assertTrue(self.ponte._pendente(s))
+        mv._on_resolve_error(0, s.generation, s.request, "falhou", initial=False)
+        self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("", False))
+
+    def test_saltar_para_o_fim_deixa_o_video_terminar(self):
+        tela = mock.Mock()
+        for dur, alvo, certo in ((100, 100, 99), (100, 50, 50), (0, 30, 30), (100, -5, 0)):
+            tela.player.duration = dur
+            self.ponte.mv.seek_slot(tela, alvo)
+            tela.player.seek.assert_called_with(certo)
 
     def test_comando_desconhecido_nao_derruba(self):
         self.ponte.canal.chamar("nao_existe", "[]", 7)
