@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from liveview import keep_awake
 from liveview.multiview import MultiViewWidget
-from liveview.platform_support import IS_MACOS, IS_WINDOWS
+from liveview.platform_support import IS_LINUX, IS_MACOS, IS_WINDOWS
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -38,6 +38,26 @@ class KeepAwakeTests(unittest.TestCase):
             step(False, "playing")
             view.shutdown()
             self.assertFalse(call.call_args.args[0])
+
+    @unittest.skipUnless(IS_LINUX, "só no Linux")
+    def test_pedido_ao_ambiente_grafico_no_linux(self) -> None:
+        self.addCleanup(setattr, keep_awake, "_active", False)
+        with mock.patch("PySide6.QtDBus.QDBusConnection") as dbus:
+            bus = dbus.connectToBus.return_value
+            bus.isConnected.return_value = False           # sem D-Bus: tenta de novo na próxima vez
+            keep_awake.set_active(True)
+            bus.asyncCall.assert_not_called()
+            bus.isConnected.return_value = True
+            keep_awake.set_active(True)
+            keep_awake.set_active(True)
+            bus.asyncCall.assert_called_once()
+            msg = bus.asyncCall.call_args.args[0]
+            self.assertEqual((msg.service(), msg.path(), msg.member()),
+                             ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "Inhibit"))
+            self.assertEqual(len(msg.arguments()), 2)
+            dbus.disconnectFromBus.reset_mock()
+            keep_awake.set_active(False)
+            dbus.disconnectFromBus.assert_called_once()    # fechar a conexão retira o pedido
 
     @unittest.skipUnless(IS_MACOS, "só no macOS")
     def test_pedido_aparece_no_macos(self) -> None:

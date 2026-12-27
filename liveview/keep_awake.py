@@ -1,7 +1,8 @@
 """Impede o protetor de tela e o descanso do monitor enquanto algo está tocando.
 
 No macOS e no Windows o vídeo é desenhado pelo app (libmpv), e nesse modo o mpv não avisa o sistema de
-que há reprodução. No Linux o mpv externo tem a própria janela e já faz isso.
+que há reprodução. No Linux o mpv externo só avisa o X11, e no Wayland esse aviso é ignorado; por isso o
+app pede direto ao ambiente gráfico (D-Bus).
 """
 
 from __future__ import annotations
@@ -47,14 +48,35 @@ def _windows(on: bool) -> bool:
     return bool(call(continuous | (system | display if on else 0)))
 
 
+_DBUS_NAME = "liveview-keep-awake"
+
+
+def _linux(on: bool) -> bool:
+    from PySide6.QtDBus import QDBusConnection, QDBusMessage
+
+    # Conexão só para isto: ao fechá-la, o ambiente gráfico retira o pedido sozinho.
+    if not on:
+        QDBusConnection.disconnectFromBus(_DBUS_NAME)
+        return True
+    bus = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, _DBUS_NAME)
+    if not bus.isConnected():
+        QDBusConnection.disconnectFromBus(_DBUS_NAME)
+        return False
+    service = "org.freedesktop.ScreenSaver"
+    msg = QDBusMessage.createMethodCall(service, "/org/freedesktop/ScreenSaver", service, "Inhibit")
+    msg.setArguments(["LiveView", "Reproduzindo vídeo"])
+    bus.asyncCall(msg)                 # sem esperar resposta: não pode travar a interface
+    return True
+
+
 def set_active(on: bool) -> None:
     """Liga ou desliga o pedido ao sistema. Chamar sempre da thread da interface."""
     global _active
-    if on == _active or not (IS_MACOS or IS_WINDOWS):
+    if on == _active:
         return
     try:
-        ok = _macos(on) if IS_MACOS else _windows(on)
-    except (OSError, AttributeError):
+        ok = _macos(on) if IS_MACOS else _windows(on) if IS_WINDOWS else _linux(on)
+    except (OSError, AttributeError, ImportError):
         return
     if ok:
         _active = on
