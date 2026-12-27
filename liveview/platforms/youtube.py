@@ -232,11 +232,11 @@ def parse_lockup(lv: dict) -> dict | None:
     # normais do mesmo canal também carregam esse selo. Só usa o avatar como fallback
     # quando o alvo dele é exatamente este vídeo; com duração na miniatura, nunca é live.
     if not live and not dur_text:
-        avatar = ((md.get("image") or {}).get("decoratedAvatarViewModel") or {})
-        avatar = avatar if isinstance(avatar, dict) else {}
-        live_data = avatar.get("liveData") if isinstance(avatar.get("liveData"), dict) else {}
+        badge = ((md.get("image") or {}).get("decoratedAvatarViewModel") or {})
+        badge = badge if isinstance(badge, dict) else {}
+        live_data = badge.get("liveData") if isinstance(badge.get("liveData"), dict) else {}
         if live_data.get("liveBadgeText"):
-            cmd = (((((avatar.get("rendererContext") or {}).get("commandContext") or {}).get("onTap") or {})
+            cmd = (((((badge.get("rendererContext") or {}).get("commandContext") or {}).get("onTap") or {})
                     .get("innertubeCommand")) or {})
             we = cmd.get("watchEndpoint") if isinstance(cmd, dict) else None
             target = str((we or {}).get("videoId") or "") if isinstance(we, dict) else ""

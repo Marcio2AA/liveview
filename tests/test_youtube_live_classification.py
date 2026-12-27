@@ -94,6 +94,16 @@ class LockupClassificationTests(unittest.TestCase):
         self.assertFalse(item["live"])
         self.assertEqual(item["duration_text"], "21:14")
 
+    def test_avatar_e_sempre_o_endereco_da_foto(self):
+        """Sem duração na miniatura, o bloco do selo do canal ia parar no lugar da foto."""
+        foto = "https://yt3.ggpht.com/foto=s68"
+        for badge in (None, "21:14"):
+            lv = _lockup("b-B7zE2Y1no", badge_text=badge)
+            md = lv["metadata"]["lockupMetadataViewModel"]
+            view = md["image"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]
+            view["image"]["sources"] = [{"url": foto, "width": 68, "height": 68}]
+            self.assertEqual(parse_lockup(lv)["avatar"], foto)
+
     def test_sem_duracao_mas_avatar_aponta_para_outra_live_nao_e_live(self) -> None:
         lv = _lockup("b-B7zE2Y1no", title="Entrevista", badge_text=None,
                      avatar_click_video="cUXLMQvHbTw")
