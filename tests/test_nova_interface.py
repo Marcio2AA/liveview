@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from liveview.platforms.base import ChatAdapter, PlaybackPlan, StreamRequest
 from liveview import app as entrada
-from liveview import video
+from liveview import updater, video
 from liveview.nova import historico
 from liveview.nova import ponte as modulo_ponte
 from liveview.nova.conversa import Conversa, cor_legivel, partes_de
@@ -219,6 +219,24 @@ class ContasTests(unittest.TestCase):
         mv._on_resolve_error(0, s.generation, s.request, "falhou", initial=False)
         self.assertEqual((self.ponte._qualidade(s), self.ponte._pendente(s)), ("", False))
 
+    def test_pip_e_estatisticas_usam_as_janelas_da_interface_atual(self):
+        janela = self.ponte.janela
+        janela.sai_da_cheia, janela.traz_para_frente = mock.Mock(), mock.Mock()
+        with mock.patch.object(self.ponte.mv, "toggle_pip") as pip:
+            self.ponte.canal.chamar("pip", "[]", 0)
+            pip.assert_called_once()
+        self.ponte.mv.pipChanged.emit(True)
+        janela.sai_da_cheia.assert_called_once()
+        self.ponte.mv.pipReturned.emit()
+        janela.traz_para_frente.assert_called_once()
+        self.assertIn("clique", [n for n, _ in self.eventos])
+        self.ponte.canal.chamar("estatisticas", "[]", 0)
+        self.assertIn("Abra uma live", self.eventos[-1][1]["texto"])
+        with mock.patch.object(self.ponte.mv, "is_empty", return_value=False), \
+                mock.patch("liveview.statspopup.StatsPopup.show_for") as mostra:
+            self.ponte.canal.chamar("estatisticas", "[]", 0)
+            mostra.assert_called_once_with(janela)
+
     def test_saltar_para_o_fim_deixa_o_video_terminar(self):
         tela = mock.Mock()
         for dur, alvo, certo in ((100, 100, 99), (100, 50, 50), (0, 30, 30), (100, -5, 0)):
@@ -342,6 +360,12 @@ class CanalTests(unittest.TestCase):
 
 
 class EntradaTests(unittest.TestCase):
+    def test_menu_reabre_na_interface_nova(self):
+        with mock.patch.object(updater, "_relaunch_current_command", return_value=["liveview", "--nova-interface", "xqc"]), \
+                mock.patch.object(updater, "_spawn_now") as abre:
+            updater.relaunch_with_new_interface()
+        abre.assert_called_once_with(["liveview", "xqc", "--nova-interface"])
+
     def test_sandbox_bloqueado_abre_a_interface_atual(self):
         def sistema(restrito, perfil):
             dados = {"/proc/sys/kernel/apparmor_restrict_unprivileged_userns": restrito, "/proc/self/attr/current": perfil}

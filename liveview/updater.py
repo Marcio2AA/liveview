@@ -385,6 +385,12 @@ def _relaunch_current_command() -> list[str]:
     return [sys.executable, "-m", "liveview", *args]
 
 
+def relaunch_with_new_interface() -> None:
+    """Abre o LiveView de novo, na interface nova (a janela atual já deve ter sido fechada)."""
+    command = [arg for arg in _relaunch_current_command() if arg != "--nova-interface"]
+    _spawn_now([*command, "--nova-interface"])
+
+
 def _spawn_now(command: list[str]) -> None:
     try:
         subprocess.Popen(command, **_detached_kwargs())

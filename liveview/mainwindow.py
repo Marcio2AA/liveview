@@ -1020,7 +1020,23 @@ class MainWindow(QMainWindow):
         act_update = QAction("Buscar atualização", menu)
         act_update.triggered.connect(lambda _c=False: self._check_updates(interactive=True))
         menu.addAction(act_update)
+        act_new = QAction("Experimentar a interface nova", menu)
+        act_new.triggered.connect(lambda _c=False: self._open_new_interface())
+        menu.addAction(act_new)
         menu.exec(pos)
+
+    def _open_new_interface(self) -> None:
+        """Reabre o app na interface nova; ao abrir normalmente de novo, volta para esta."""
+        from .updater import relaunch_with_new_interface
+
+        self.close()            # salva as preferências antes de o outro processo lê-las
+        try:
+            relaunch_with_new_interface()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[LiveView] não foi possível abrir a interface nova: {exc}", file=sys.stderr)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def open_login(self, platform: str | None = None, *_args, notice: str = "") -> None:
         pid = platform if isinstance(platform, str) and platform in self.adapters else self._platform

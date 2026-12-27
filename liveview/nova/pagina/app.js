@@ -9,6 +9,7 @@ const ICONES = {
   voltar: "M15.5 4L18 6.4 12.4 12l5.6 5.6-2.5 2.4L7.5 12z", atualizar: "M12 4a8 8 0 107.7 10h-2.7A5.5 5.5 0 1112 6.5c1.5 0 2.9.6 3.9 1.6L13 11h7V4l-2.3 2.3A8 8 0 0012 4z",
   ajustes: "M4 6h9v2.5H4zM17 6h3v2.5h-3zM13.5 4H16v6.5h-2.5zM4 15.5h3V18H4zM11 15.5h9V18h-9zM7.5 13.5H10V20H7.5z",
   emoji: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM15.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM7.5 14h9a4.7 4.7 0 01-9 0z",
+  pip: "M3 4h18v7h-2.5V6.5h-13v11H11V20H3zM13 13h8v7h-8z", stats: "M4 11h4v9H4zM10 4h4v16h-4zM16 14h4v6h-4z",
   buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
 };
 function icone(alvo, nome) {
@@ -98,7 +99,7 @@ function pinta() {
   b.toggle("noPlayer", noPlayer); b.toggle("telaCheia", !!st.cheia); b.toggle("semBarra", !!st.cheia && !st.barra);
   b.toggle("semPainel", !A.painel || !!st.cheia);
   $("inicio").hidden = noPlayer; $("fundo").hidden = noPlayer; $("player").hidden = !noPlayer;
-  $("mini").hidden = noPlayer || !st.telas.length; $("inicio").classList.toggle("comMini", st.telas.length > 0);
+  $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1); $("inicio").classList.toggle("comMini", st.telas.length > 0);
   $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
   const conta = logado();
   $("conta").replaceChildren(ic("conta"), conta ? "Sair" : "Entrar"); $("conta").title = conta ? `Sair de ${conta.nome}` : `Entrar: ${nomePlat()}`;
@@ -114,7 +115,8 @@ function pinta() {
     icone($("mudo").firstElementChild, semSom ? "mudo" : "som"); $("mudo").lastElementChild.textContent = st.mudo ? "Sem som" : "Som";
     if (document.activeElement !== $("volume") || !A.arrastaVol) faixa($("volume"), st.mudo ? 0 : st.volume, 100);
     $("destaque").hidden = st.telas.length < 3; icone($("destaque").firstElementChild, st.destaque ? "grade" : "destaque"); $("destaque").lastElementChild.textContent = st.destaque ? "Grade" : "Destaque";
-    $("nova").disabled = st.telas.length > 3; $("painelBt").classList.toggle("on", A.painel);
+    $("nova").disabled = st.telas.length > 3; $("painelBt").classList.toggle("on", A.painel); $("painelBt").setAttribute("aria-pressed", A.painel);
+    $("pip").classList.toggle("on", st.pip); $("pip").setAttribute("aria-pressed", st.pip);
     $("cheia").lastElementChild.textContent = st.cheia ? "Sair" : "Tela cheia";
     $("miniNome").textContent = (sel.canal || sel.titulo) + (st.telas.length > 1 ? ` +${st.telas.length - 1}` : "");
     pintaTempo();
@@ -272,14 +274,14 @@ function insere(t) { const i = $("msg"); i.value += (i.value && !i.value.endsWit
 function atalho(t) {
   if (t === "esc") { if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
   if (!A.sel) return;
-  const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], r: ["rever"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
+  const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], r: ["rever"], p: ["pip"], n: ["estatisticas"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
   if (passo) manda(...passo);
   else if (t === "c") { A.painel = !A.painel; pinta(); }
   else if (A.st.telas[t - 1]) manda("selecionar", A.st.telas[t - 1].tela);
 }
-const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r" };
+const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r", p: "p", n: "n" };
 // com o vídeo no canto, setas e espaço são da página; som, tela cheia e Esc valem sempre
-const valeAqui = t => A.vista === "player" || ["esc", "m", "f"].includes(t);
+const valeAqui = t => A.vista === "player" || ["esc", "m", "f", "p"].includes(t);
 // clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)
 addEventListener("click", ev => { const b = ev.target.closest && ev.target.closest("button"); if (b && ev.detail > 0 && document.activeElement === b) b.blur(); });
 addEventListener("keydown", ev => {
@@ -295,7 +297,7 @@ addEventListener("keydown", ev => {
 function liga() {
   document.querySelectorAll("i[data-i]").forEach(i => icone(i, i.dataset.i));
   const clique = { marca: () => vaiPara(A.plataforma), irPlayer: () => mostra(A.vista === "player" ? "inicio" : "player"), atualizar: () => { if (A.vista === "player") mostra("inicio"); carrega(); carregaSeguidos(); },
-    pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"),
+    pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
     entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => $("aviso").hidden = true };

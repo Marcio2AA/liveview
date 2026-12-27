@@ -2,7 +2,7 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 86 sim, 23 parcial, 78 não.**
+**187 funções: 93 sim, 23 parcial, 71 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
@@ -11,14 +11,14 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Navegação Kick | 8 | 4 | 16 | 28 |
 | Twitch | 7 | 1 | 8 | 16 |
 | YouTube | 8 | 4 | 10 | 22 |
-| Player | 18 | 1 | 5 | 24 |
+| Player | 19 | 1 | 4 | 24 |
 | Várias telas | 8 | 1 | 2 | 11 |
-| PiP | 0 | 0 | 6 | 6 |
+| PiP | 6 | 0 | 0 | 6 |
 | Chat | 14 | 5 | 8 | 27 |
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
 | Atualização | 0 | 0 | 6 | 6 |
-| **Total** | **86** | **23** | **78** | **187** |
+| **Total** | **93** | **23** | **71** | **187** |
 
 ## Como usar
 
@@ -167,7 +167,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Aviso quando o item não tem link para copiar | `playerpage.py:610` | sim |
 | Inscrever-se direto no player (YouTube) | `playerpage.py:620` | não |
 | Gostei e Não gostei sobre o vídeo do YouTube | `overlays.py:302` | não |
-| Estatísticas da tela (botão, N) | `statspopup.py:142`, `mainwindow.py:815` | não |
+| Estatísticas da tela (botão, N) | `statspopup.py:142`, `mainwindow.py:815` | sim |
 | Auto-ocultar a barra em janela, com a escolha salva (`controls_autohide`) | `multiview.py:1522` | não: a barra só some em tela cheia |
 | Barra some sozinha em tela cheia | `multiview.py:1561` | sim |
 | Mostrar e ocultar o chat (botão, C) | `multiview.py:673` | sim |
@@ -197,12 +197,12 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
-| Abrir o vídeo em janela flutuante (botão, P) | `multiview.py:812`, `pip.py:72` | não |
-| Controles da janela: pausar, mudo, voltar, fechar | `pip.py:116` | não |
-| Arrastar e redimensionar em 16:9 | `pip.py:249` | não |
-| Posição salva (`pip_geometry`) e corrigida se o monitor mudou | `pip.py:57`, `pip.py:173` | não |
-| Atalhos na janela: espaço, M, P, Esc | `pip.py:285` | não |
-| Voltar do PiP traz o app para a frente | `mainwindow.py:409` | não |
+| Abrir o vídeo em janela flutuante (botão, P) | `multiview.py:812`, `pip.py:72` | sim |
+| Controles da janela: pausar, mudo, voltar, fechar | `pip.py:116` | sim |
+| Arrastar e redimensionar em 16:9 | `pip.py:249` | sim |
+| Posição salva (`pip_geometry`) e corrigida se o monitor mudou | `pip.py:57`, `pip.py:173` | sim |
+| Atalhos na janela: espaço, M, P, Esc | `pip.py:285` | sim |
+| Voltar do PiP traz o app para a frente | `mainwindow.py:409` | sim |
 
 ## Chat
 
@@ -324,11 +324,10 @@ Enquetes, abas de chat, contador, regras do canal, número de mensagens novas, l
 
 ### 6. Player e PiP
 
-PiP, estatísticas, inscrição e Gostei no player, espectadores, escudo de anúncio, título de cada tela, auto-ocultar a barra e fechar todas.
+PiP e estatísticas já estão prontos. Faltam inscrição e Gostei no player, espectadores, escudo de anúncio, título de cada tela, auto-ocultar a barra e fechar todas.
 
-- **Reaproveita:** `PipWindow` e `toggle_pip`, que já fazem parte do `MultiViewWidget`: falta ligar o botão, a tecla P e a volta para o app. `close_all` também já existe.
+- **Reaproveita:** `close_all`, que já existe.
 - **Preso a Widgets:** o escudo, o título e o Gostei são janelas sobre o vídeo (`overlays.py`) e esperam um `PlayerController`. A página HTML não consegue desenhar por cima do vídeo nativo; ou essas janelas continuam em Widgets, ou a informação vai para a barra e para o painel.
-- As estatísticas misturam coleta e tela em `statspopup.py`: separar a coleta e mostrar no painel.
 
 ### 7. Acabamento
 

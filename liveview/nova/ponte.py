@@ -69,6 +69,7 @@ class Ponte(QObject):
         self._pedidas: dict[int, tuple[str, int]] = {}     # tela -> qualidade pedida que ainda carrega
         self._estado_ant = self._tempo_ant = ""
         self._login_aberto = False
+        self._stats = None
 
         mv = self.mv = MultiViewWidget(GlobalAdapter(self.adaptadores), janela)
         mv._autohide_enabled = False
@@ -107,6 +108,8 @@ class Ponte(QObject):
         mv.streamError.connect(lambda i, _m: self._troca_acabou(i))
         mv.toastRequested.connect(self.aviso)
         mv.fullscreenRequested.connect(janela.alterna_cheia)
+        mv.pipChanged.connect(self._pip_mudou)
+        mv.pipReturned.connect(self._pip_voltou)
         mv.selectionChanged.connect(self._selecao)
         for sinal in (mv.streamReloaded, mv.emptyChanged):
             sinal.connect(self.agenda_estado)
@@ -171,7 +174,7 @@ class Ponte(QObject):
         plano = s.plan if s.occupied else None
         dados = {
             "telas": telas, "volume": mv._volume, "mudo": mv._muted, "destaque": mv.video_area.mode == "focus",
-            "cheia": self.janela.cheia, "barra": self.janela.barra_visivel,
+            "pip": mv.pip_active(), "cheia": self.janela.cheia, "barra": self.janela.barra_visivel,
             "qualidades": ([{"id": "", "nome": "Automática"}] + [{"id": v.id, "nome": v.label} for v in plano.variants]) if plano else [],
             "qualidade": self._qualidade(s) if plano else "", "trocando": bool(plano) and self._pendente(s),
             "audios": [{"id": a.id, "nome": a.label} for a in plano.audio_tracks] if plano else [],
@@ -375,7 +378,42 @@ class Ponte(QObject):
         self.mv._toggle_layout_mode()
         self.agenda_estado()
 
+    def m_pip(self, _id) -> None:
+        self.mv.toggle_pip()
+
+    def _pip_mudou(self, ativo: bool) -> None:
+        if ativo:
+            self.janela.sai_da_cheia()          # em tela cheia só sobraria o aviso no lugar do vídeo
+        self.agenda_estado()
+
+    def _pip_voltou(self) -> None:
+        self.janela.traz_para_frente()
+        self.emite("clique", {})                # mostra o player
+
+    def m_estatisticas(self, _id) -> None:
+        if self._stats is not None and self._stats.isVisible():
+            self._stats.hide()
+        elif self.mv.is_empty():
+            self.aviso("Abra uma live para ver as estatísticas nerds.")
+        else:
+            if self._stats is None:
+                from ..statspopup import StatsPopup
+                from ..theme import build_qss
+                self._stats = StatsPopup(self, self.janela)
+                self._stats.setStyleSheet(build_qss())
+            self._stats.show_for(self.janela)
+
+    # a janela de estatísticas enxerga a ponte como o PlayerController da interface atual
+    @property
+    def adapters(self) -> dict:
+        return self.adaptadores
+
+    def selected_request(self):
+        return self.mv.selected_request()
+
     def m_cheia(self, _id) -> None:
+        if not self.janela.cheia and self.mv.pip_active():
+            self.mv.close_pip()
         self.janela.alterna_cheia()
 
     def m_video(self, _id, x: float, y: float, w: float, h: float, visivel: bool) -> None:
@@ -486,6 +524,8 @@ class Ponte(QObject):
         self.agenda_estado()
 
     def _selecao(self, _tela: int) -> None:
+        if self._stats is not None:
+            self._stats.on_selection_changed()
         self._tempo_ant = ""
         self._mostra_conversa()
         self.agenda_estado()
@@ -583,6 +623,8 @@ class Ponte(QObject):
     def encerrar(self) -> None:
         for t in (self._junta, self._relogio, self._vivas):
             t.stop()
+        if self._stats is not None:
+            self._stats.hide()
         config.save_settings({**config.load_settings(), "volume": self.mv._volume})
         for tela in list(self.conversas):
             self._fecha_conversa(tela)

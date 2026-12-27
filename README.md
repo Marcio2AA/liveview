@@ -313,6 +313,9 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Interface nova para experimentar (0.8.27):** no menu da conta (ou com `liveview --nova-interface`) dá para abrir a interface nova, com as mesmas contas e preferências. Ela ainda está em construção: a atual continua sendo a padrão, e abrir o app normalmente volta para ela. O que já existe e o que falta está em `docs/interface-nova-conferencia.md`.
+- **Chat oculto continua oculto (0.8.27):** com várias telas abertas, clicar em outra trazia o chat de volta com o botão desmarcado; agora ele só volta quando você pedir.
+- **Correções (0.8.27):** a velocidade de um vídeo não passa mais para a live aberta depois na mesma tela, voltar a qualidade para Automática funciona, e arrastar um vídeo até o fim o conclui em vez de congelar.
 - **Som e imagem começam juntos (0.8.26):** ao abrir um vídeo ou live, o som tocava por alguns segundos com a tela ainda em "Carregando…", porque o painel de emojis do chat era montado várias vezes mesmo fechado. Agora ele só é montado ao abrir, e o som espera a imagem; os vídeos também aparecem mais rápido.
 - **Emojis da aba Unicode (0.8.26):** clicar neles no painel do chat não inseria nada no campo de mensagem; agora insere.
 - **Fechar um vídeo concluído com outra tela aberta (0.8.25):** clicar no aviso "Vídeo concluído" não selecionava a tela, e o botão de fechar agia sobre a outra. Agora o clique seleciona também as telas concluídas, com erro ou carregando.
@@ -426,7 +429,7 @@ chmod +x dist/LiveView-0.8.12-x86_64.AppImage
 ./dist/LiveView-0.8.12-x86_64.AppImage                 # ou: ./dist/... youtube:@mkbhd
 ```
 
-- Autocontido (~138 MB): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
+- Autocontido (~222 MB, com o QtWebEngine da interface nova): **Python 3.12 portátil** (python-build-standalone, glibc 2.17),
   **PySide6-Essentials 6.9.3** (manylinux_2_28) + requests, websockets, Pillow, cryptography
   (manylinux_2_28), yt-dlp 2026.12.12 + yt-dlp-ejs, **mpv 0.42.0** com bibliotecas próprias
   (build anylinux do pkgforge-dev), **Deno 2.9.9** (runtime JS do yt-dlp) e bibliotecas auxiliares
