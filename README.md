@@ -202,6 +202,7 @@ liveview/
   chat.py            ChatPanel genérico (histórico, renderização completa, emotes, envio em partes)
   chat_utils.py      HTML de mensagens/emotes/badges/links, divisão de mensagens longas (grafemas/bytes)
   auth.py            LoginDialog genérico (navegador do sistema, escolha de contas/canais)
+  yt_live.py         lives do YouTube em 1440p/2160p (servidor local que emenda os segmentos)
   browsers.py        leitura de cookies dos navegadores reais (Firefox/Zen/LibreWolf…, Chrome/Chromium/Brave/Edge…)
   config.py          diretórios, auth.json por plataforma (0600) e preferências (migra dados do KickView)
   statspopup.py      pop-up flutuante de “estatísticas nerds” (API da plataforma + propriedades do mpv)
@@ -313,6 +314,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Escolha do navegador e lives em 4K (0.8.30):** a janela de login da Kick, da Twitch e do YouTube tem agora uma lista dos navegadores encontrados no computador, para escolher de qual ler a sessão. Lives do YouTube transmitidas em 1440p ou 2160p mostram essas qualidades no menu (no automático continuam até 1080p). A busca de navegadores fora da lista conhecida também melhorou no Windows e no macOS.
 - **Interface única (0.8.29):** a interface em página HTML virou a única do LiveView e a antiga (widgets Qt) foi removida. As contas, preferências e funções continuam as mesmas; a opção `--nova-interface` deixou de existir, porque o app já abre nela.
 - **Interface nova completa, ainda opcional (0.8.28):** no menu da conta (ou com `liveview --nova-interface`) dá para abrir a interface nova, com as mesmas contas, preferências e funções da atual. A atual continua sendo a padrão, e abrir o app normalmente volta para ela. A lista de conferência está em `docs/interface-nova-conferencia.md`.
 - **Chat preso em "conectando" (0.8.28):** em sistemas em que o app não encontra os certificados de segurança, como o macOS, o chat ao vivo da Kick e da Twitch não conectava. Agora ele usa os certificados que vêm no próprio app.

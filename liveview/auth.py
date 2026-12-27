@@ -15,6 +15,7 @@ import time
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .browsers import access_hints, monitored_summary
+from .browsers import access_hints, all_profiles, is_unreadable, monitored_summary, retry_access
 from .icons import icon
 from .platforms.base import LoginCandidate, LoginSpec
 from .theme import ACCENT_TEXT, build_qss
@@ -88,6 +89,7 @@ class LoginDialog(QDialog):
         self._retry_after = 0.0
         self._summary: list[tuple[str, int]] | None = None
         self._choices_sig: tuple | None = None
+        self._browser_filter: tuple[str, str] | None = None   # (navegador, perfil) escolhido, ou None = todos
 
         name = spec.platform_name or spec.platform.title()
         site = spec.site_label or (QUrl(spec.login_url).host() if spec.login_url else name)
@@ -172,6 +174,22 @@ class LoginDialog(QDialog):
         btn_row.addStretch(1)
         cl.addLayout(btn_row)
 
+        # Escolha manual do navegador: por padrão olhamos todos, mas o usuário pode
+        # apontar exatamente de qual navegador/perfil ler a sessão.
+        pick_row = QHBoxLayout()
+        pick_row.setSpacing(8)
+        pick_label = QLabel("Ler a sessão de:")
+        pick_label.setObjectName("mutedSmall")
+        pick_row.addWidget(pick_label)
+        self.browser_combo = QComboBox()
+        self.browser_combo.setMinimumHeight(34)
+        self.browser_combo.setCursor(Qt.PointingHandCursor)
+        self.browser_combo.setToolTip("Escolha um navegador instalado, ou deixe em “Todos”.")
+        self._fill_browser_combo()
+        self.browser_combo.currentIndexChanged.connect(self._on_browser_picked)
+        pick_row.addWidget(self.browser_combo, 1)
+        cl.addLayout(pick_row)
+
         self.browser_hint = QLabel("")
         self.browser_hint.setObjectName("mutedSmall")
         self.browser_hint.setWordWrap(True)
@@ -240,6 +258,34 @@ class LoginDialog(QDialog):
         self.status.setText(text)
         self._sticky_status = sticky
 
+    def _fill_browser_combo(self) -> None:
+        """Navegadores com perfil neste computador; o perfil só aparece no nome quando há mais de um."""
+        try:
+            found = list(dict.fromkeys((p.browser, p.profile) for p in all_profiles()))
+        except Exception:  # noqa: BLE001
+            found = []
+        names = [browser for browser, _profile in found]
+        self.browser_combo.addItem("Todos os navegadores", None)
+        for browser, profile in sorted(found, key=lambda bp: (bp[0].lower(), bp[1].lower())):
+            label = f"{browser} · {profile}" if names.count(browser) > 1 else browser
+            self.browser_combo.addItem(label, (browser, profile))
+
+    def _on_browser_picked(self, index: int) -> None:
+        data = self.browser_combo.itemData(index)
+        self._browser_filter = tuple(data) if data else None
+        # recomeça a busca só com o navegador escolhido (inclui sessões recusadas antes)
+        retry_access()
+        self._tried.clear()
+        self._processed.clear()
+        self._valid.clear()
+        self._retry_after = 0.0
+        self._sticky_status = False
+        self._rebuild_choices()
+        self._check_candidates(force=True)
+
+    def _matches_browser(self, cand: LoginCandidate) -> bool:
+        return self._browser_filter is None or (cand.browser, cand.profile) == self._browser_filter
+
     def _update_browser_hint(self) -> None:
         if self._summary is None:
             try:
@@ -307,7 +353,7 @@ class LoginDialog(QDialog):
         if not force and time.monotonic() < self._retry_after:
             return
         try:
-            cands = list(self.spec.candidates() or [])
+            cands = [c for c in (self.spec.candidates() or []) if self._matches_browser(c)]
         except Exception:  # noqa: BLE001
             cands = []
         pending = [
@@ -339,6 +385,16 @@ class LoginDialog(QDialog):
                 "capturada sozinha.",
                 "warn", sticky=True,
             )
+        elif not cands and self._browser_filter is not None:
+            browser, profile = self._browser_filter
+            if is_unreadable(browser, profile):
+                self._set_status(
+                    f"O {browser} tem cookies do {self._site}, mas o sistema não deixou o LiveView lê-los. "
+                    "Entre na conta por outro navegador e escolha-o na lista.", "warn")
+            else:
+                self._set_status(
+                    f"Nenhuma sessão do {self._site} no {browser}. Abra o {self._site} nele, entre na sua "
+                    "conta e volte para cá — estou monitorando.")
         elif not cands:
             self._set_status(
                 f"Nenhuma sessão do {self._site} encontrada ainda. Clique em “Abrir {self._site} no "
@@ -370,6 +426,9 @@ class LoginDialog(QDialog):
             self._validating_key = ""
             self._set_busy(False)
             if self._finished:
+                return
+            if not self._matches_browser(cand):          # o usuário trocou de navegador no meio
+                QTimer.singleShot(0, self._check_candidates)
                 return
             pairs: list[tuple[dict, dict]] = []
             if isinstance(result, list):

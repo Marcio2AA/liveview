@@ -145,6 +145,39 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn(str(browser), found)
         self.assertEqual(found[str(browser)][1], "chromium")  # app do chaveiro
 
+    def test_navegador_fora_da_lista_nos_tres_sistemas(self) -> None:
+        import tempfile
+        from pathlib import Path
+        casos = (
+            (browsers._discover_chromium_roots_linux, ".config/dia"),
+            (browsers._discover_chromium_roots_macos, "Library/Application Support/Dia/User Data"),
+            (browsers._discover_chromium_roots_windows, "AppData/Local/Dia/User Data"),
+            (browsers._discover_chromium_roots_windows, "AppData/Local/Packages/X.Dia_1/LocalCache/Local/Dia/User Data"),
+        )
+        for descobre, pasta in casos:
+            with self.subTest(pasta), tempfile.TemporaryDirectory() as tmp:
+                perfil = Path(tmp) / pasta / "Default"
+                perfil.mkdir(parents=True)
+                (perfil / "Cookies").write_text("x")
+                with mock.patch.object(browsers, "_home", return_value=Path(tmp)), \
+                        mock.patch.dict("os.environ", {"LOCALAPPDATA": "", "APPDATA": ""}):
+                    self.assertEqual(descobre(), [(Path(tmp) / pasta, "Dia", "chromium")])
+
+    def test_so_navegador_entra_na_lista_do_firefox(self) -> None:
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            for pasta in (".thunderbird", "Backup", ".novo"):
+                (Path(tmp) / pasta / "perfil").mkdir(parents=True)
+                (Path(tmp) / pasta / "perfil" / "cookies.sqlite").write_text("x")
+            with mock.patch.object(browsers, "_home", return_value=Path(tmp)):
+                self.assertEqual([n for _p, n in browsers._discover_firefox_roots_linux()], ["Novo"])
+
+    def test_chave_do_mac_usa_o_nome_do_navegador(self) -> None:
+        self.assertEqual(browsers._macos_safe_storage_services("chromium", ("Dia",)),
+                         ["Dia Safe Storage", "Chromium Safe Storage"])
+        self.assertEqual(browsers._macos_safe_storage_services("brave", ("Brave-Browser",))[0], "Brave Safe Storage")
+
 
 if __name__ == "__main__":
     unittest.main()

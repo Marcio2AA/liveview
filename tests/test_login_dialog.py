@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -43,9 +44,13 @@ def _candidate(token: str, browser: str, last_used: int = 1) -> LoginCandidate:
 
 
 class LoginDialogTests(unittest.TestCase):
+    PROFILES = (("Firefox", ""), ("Dia", "Default"), ("Dia", "Profile 1"))
+    unreadable = False
+
     def setUp(self) -> None:
         for name, value in (("run_async", _run_now), ("monitored_summary", lambda: [("Firefox", 1)]),
-                            ("access_hints", lambda: set())):
+                            ("access_hints", lambda: set()), ("is_unreadable", lambda *_a: self.unreadable),
+                            ("all_profiles", lambda: [SimpleNamespace(browser=b, profile=p) for b, p in self.PROFILES])):
             patcher = mock.patch.object(auth, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -109,6 +114,34 @@ class LoginDialogTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         rows[0].clicked.emit()
         self.assertEqual(logins[0][1], {"token": "novo"})
+
+    def test_user_picks_the_browser(self) -> None:
+        for spec_cls in SPECS:
+            with self.subTest(spec_cls.platform):
+                cands = [_candidate("a", "Firefox", 5), _candidate("b", "Dia", 3)]
+                cands[1].profile = "Profile 1"
+                dialog, logins = self._open(spec_cls, cands, {"a": "um", "b": "dois"})
+                combo = dialog.browser_combo
+                self.assertEqual([combo.itemText(i) for i in range(combo.count())],
+                                 ["Todos os navegadores", "Dia · Default", "Dia · Profile 1", "Firefox"])
+                self._poll(dialog)
+                self.assertEqual(len(self._rows(dialog)), 2)
+                combo.setCurrentIndex(2)
+                self._poll(dialog)
+                rows = self._rows(dialog)
+                self.assertEqual(len(rows), 1)
+                rows[0].clicked.emit()
+                self.assertEqual(logins[0][2], {"username": "dois"})
+
+    def test_picked_browser_without_session_explains_why(self) -> None:
+        for unreadable, text in ((False, "Nenhuma sessão"), (True, "não deixou")):
+            self.unreadable = unreadable
+            dialog, _logins = self._open(YouTubeLoginSpec, [_candidate("a", "Firefox")], {"a": "um"})
+            dialog.browser_combo.setCurrentIndex(1)
+            self._poll(dialog)
+            self.assertEqual(self._rows(dialog), [])
+            self.assertIn(text, dialog.status.text())
+            self.assertIn("Dia", dialog.status.text())
 
     def test_only_imports_from_installed_browser(self) -> None:
         for spec_cls in SPECS:

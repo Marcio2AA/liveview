@@ -47,6 +47,23 @@ def _note_access_hint(tag: str) -> None:
     _ACCESS_HINTS.add(tag)
 
 
+# Bancos com cookies do site pedido que não puderam ser lidos ou decifrados.
+_UNREADABLE_DBS: set[str] = set()
+
+
+def is_unreadable(browser: str, profile: str) -> bool:
+    """O navegador tem cookies do site, mas o sistema não deixou lê-los?"""
+    return any((p.browser, p.profile) == (browser, profile) and p.db_path in _UNREADABLE_DBS for p in all_profiles())
+
+
+def retry_access() -> None:
+    """Esquece as falhas de leitura (ex.: pedido do Keychain recusado) para tentar de novo."""
+    for cache in (_MAC_SECRET_CACHE, _SECRETS_CACHE, _KWALLET_SECRET_CACHE):
+        cache.clear()
+    _UNREADABLE_DBS.clear()
+    clear_cache()
+
+
 def access_hints() -> set[str]:
     """Dicas de acesso encontradas nas varreduras desta sessão (para mensagens)."""
     return set(_ACCESS_HINTS)
@@ -277,7 +294,8 @@ def _firefox_roots_under(parent: Path, id_hint: str = "") -> list[tuple[Path, st
         return out
     for sub in subdirs:
         try:
-            if _has_firefox_cookies(sub):
+            # o Thunderbird guarda cookies no mesmo formato, mas não é navegador
+            if "thunderbird" not in sub.name.lower() and _has_firefox_cookies(sub):
                 out.append((sub, _firefox_identity(sub.name, id_hint)))
         except OSError:
             continue
@@ -351,7 +369,8 @@ _FIREFOX_IDENTITY = (
     ("waterfox", "Waterfox"),
     ("floorp", "Floorp"),
     ("mullvad", "Mullvad Browser"),
-    ("tor", "Tor Browser"),
+    ("tor browser", "Tor Browser"),
+    ("torbrowser", "Tor Browser"),
     ("epiphany", "GNOME Web"),
     ("firefox", "Firefox"),
     ("mozilla", "Firefox"),
@@ -374,7 +393,9 @@ def _discover_firefox_roots_linux() -> list[tuple[Path, str]]:
     out: list[tuple[Path, str]] = []
     # Nativo: pastas ocultas direto no HOME (.zen, .librewolf...) e padrões em
     # ~/.config e ~/.local/share.
-    for native in (h, h / ".config", h / ".local" / "share"):
+    # No HOME só as ocultas: uma cópia de perfil em ~/Backup não é um navegador instalado.
+    out.extend(r for r in _firefox_roots_under(h) if r[0].name.startswith("."))
+    for native in (h / ".config", h / ".local" / "share"):
         out.extend(_firefox_roots_under(native))
     # Flatpak: procura o root de perfis dentro do config de cada app.
     var = h / ".var" / "app"
@@ -447,6 +468,14 @@ def _discover_chromium_roots_windows() -> list[tuple[Path, str, str]]:
     out: list[tuple[Path, str, str]] = []
     for base in (local, appdata):
         out.extend(_chromium_roots_under(base))
+    # Aplicativos da Microsoft Store/MSIX (ex.: Arc) têm o AppData dentro do próprio pacote.
+    try:
+        packages = list((local / "Packages").iterdir())
+    except OSError:
+        packages = []
+    for package in packages:
+        for leaf in ("Local", "Roaming"):
+            out.extend(_chromium_roots_under(package / "LocalCache" / leaf))
     return out
 
 
@@ -993,12 +1022,13 @@ def _macos_safe_storage_services(app_keyring: str, product_names: tuple[str, ...
             services.append(service)
 
     known = _MAC_SERVICES.get(app_keyring)
-    if known:
+    if known and app_keyring != "chromium":
         add(known)
+    # "chromium" também é o valor de um navegador desconhecido: aí o nome da pasta vem primeiro,
+    # para não pedir ao usuário a chave de outro navegador.
     for p in product_names:
         add(p)
-    for p in ("Chromium", "Chrome"):
-        add(p)
+    add("Chromium")
     return services
 
 
@@ -1126,6 +1156,7 @@ def _decrypt_chromium(blob: bytes, host_key: str, secrets: list[str], db_version
 def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tuple[str, ...],
                         names: set[str] | None) -> list[CookieHit]:
     hits: list[CookieHit] = []
+    unread = 0
     host_sql, host_params = _host_clause("host_key", domains)
     name_sql, name_params = _name_clause("name", names)
     query = (
@@ -1151,7 +1182,7 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
                 # Pistas de nome do "<Produto> Safe Storage" no macOS, tiradas da
                 # pasta do navegador (ex.: Application Support/Dia -> "Dia").
                 mac_products = tuple(dict.fromkeys(
-                    n for n in (root.name, root.parent.name) if n and n != "Application Support"
+                    n for n in (root.name, root.parent.name) if n and n not in ("Application Support", "User Data")
                 )) if IS_MACOS else ()
                 now = _now_us()
                 for host_key, name, value, enc_value, expires_utc, last_access_utc, path in raw:
@@ -1169,6 +1200,7 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
                                 secrets = _keyring_secret_candidates(app_keyring)
                             val = _decrypt_chromium(enc_bytes, str(host_key), secrets, db_version)
                     if not val:
+                        unread += bool(enc_value)
                         continue
                     exp_us = (int(expires_utc or 0) - _CHROME_EPOCH_OFFSET_US) if expires_utc else 0
                     if exp_us > 0 and exp_us < now:
@@ -1181,7 +1213,12 @@ def _rows_from_chromium(db_path: Path, app_keyring: str, root: Path, domains: tu
             finally:
                 con.close()
     except (sqlite3.Error, OSError):
+        _UNREADABLE_DBS.add(str(db_path))
         return []
+    if unread and not hits:
+        _UNREADABLE_DBS.add(str(db_path))
+    else:
+        _UNREADABLE_DBS.discard(str(db_path))
     return hits
 
 

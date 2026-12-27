@@ -36,7 +36,7 @@ from .base import (
     StreamRequest,
     Variant,
 )
-from .. import browsers, config, relatorio
+from .. import browsers, config, relatorio, yt_live
 from ..chat_utils import body_from_parts, chips_html
 from ..polls import POLL_TYPE_VIDEO, merge_poll, parse_poll_renderer, poll_from_action
 from ..util import ellipsis
@@ -2007,10 +2007,32 @@ def _display_lang(code: str, note: str, is_original: bool) -> str:
     return f"{name} (original)" if is_original else name
 
 
+def _live_dash_variants(formats: list[dict], above: int) -> list[dict]:
+    """Qualidades de live acima do HLS (1440p/2160p): só existem com vídeo e áudio separados (ver `yt_live`)."""
+    dash = [f for f in formats if f.get("protocol") == "https" and f.get("url")]
+    audios = [f for f in dash if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")]
+    if not audios:
+        return []
+    audio = max(audios, key=lambda f: (f.get("language_preference") or -1, f.get("tbr") or 0))
+    best: dict[str, dict] = {}
+    for f in dash:
+        h, fps = int(f.get("height") or 0), float(f.get("fps") or 0)
+        if h <= above or f.get("vcodec") in (None, "none") or f.get("acodec") not in (None, "none"):
+            continue
+        hdr = " HDR" if str(f.get("dynamic_range") or "SDR") != "SDR" else ""
+        label = f"{h}p{int(round(fps)) if fps > 30 else ''}{hdr}"
+        if label not in best or (f.get("tbr") or 0) > (best[label]["raw"].get("tbr") or 0):
+            best[label] = {"id": label, "label": label, "height": h, "fps": fps, "is_live": True,
+                           "format_id": str(f.get("format_id") or ""), "raw": f, "live_audio": audio}
+    return sorted(best.values(), key=lambda v: (v["height"], v["fps"], "HDR" not in v["label"]), reverse=True)
+
+
 def _analyze_formats(info: dict) -> dict:
     """A partir de info do yt-dlp monta: variantes de qualidade e faixas de áudio."""
     formats = [f for f in (info.get("formats") or []) if isinstance(f, dict)]
     is_live = bool(info.get("is_live"))
+    if not is_live:
+        formats = [f for f in formats if "(incomplete)" not in str(f.get("format_note") or "")]
     variants: list[dict] = []
     audio_tracks: list[dict] = []
     if is_live:
@@ -2030,6 +2052,7 @@ def _analyze_formats(info: dict) -> dict:
             seen.add(label)
             variants.append({"id": label, "label": label, "height": h, "fps": fps,
                              "format_id": str(f.get("format_id") or ""), "is_live": True, "raw": f})
+        variants = _live_dash_variants(formats, max((v["height"] for v in variants), default=0)) + variants
         return {"is_live": True, "variants": variants, "audio_tracks": audio_tracks,
                 "lang_order": [], "original_lang": "und"}
 
@@ -3800,6 +3823,8 @@ class YouTubeAdapter(PlatformAdapter):
             "quiet": True, "no_warnings": True, "skip_download": True, "format": selector,
             "socket_timeout": 25, "noplaylist": True, "extractor_retries": 1, "retries": 2,
         }
+        # "incomplete": inclui o DASH das lives, onde ficam 1440p e 2160p (o HLS para em 1080p)
+        live_dash = {"formats": ["incomplete"]}
         cpath = ""
         if cookies:
             try:
@@ -3812,9 +3837,9 @@ class YouTubeAdapter(PlatformAdapter):
         attempts: list[dict] = []
         cookie_variants = ([{"cookiefile": cpath}] if cpath else []) + [{}]
         for ck in cookie_variants:
-            attempts.append({**base, **ck})
+            attempts.append({**base, **ck, "extractor_args": {"youtube": live_dash}})
             for client in ("tv", "web_safari", "mweb"):
-                attempts.append({**base, **ck, "extractor_args": {"youtube": {"player_client": [client]}}})
+                attempts.append({**base, **ck, "extractor_args": {"youtube": {**live_dash, "player_client": [client]}}})
         # remove tentativas duplicadas (quando não há cookies)
         seen_attempts: set[str] = set()
         unique_attempts: list[dict] = []
@@ -3932,7 +3957,8 @@ class YouTubeAdapter(PlatformAdapter):
         # Formatos escolhidos dentro da própria extração (sem chamar o yt-dlp de novo).
         vf: dict | None = None
         af: dict | None = None
-        picked = chosen_variant or (raw_variants[0] if raw_variants else None)
+        # Automática em live fica no HLS (adapta e pesa menos); 1440p/2160p só quando escolhidas.
+        picked = chosen_variant or next((v for v in raw_variants if not v.get("live_audio")), None)
         if picked is not None:
             vf = picked.get("raw")
         if vf is None:
@@ -3944,6 +3970,8 @@ class YouTubeAdapter(PlatformAdapter):
                 af = audio_chosen.get("best") if audio_chosen else None
         video_url = str((vf or {}).get("url") or "")
         audio_url = str((af or {}).get("url") or "") if af is not None else ""
+        if picked is not None and picked.get("live_audio"):
+            video_url, audio_url = yt_live.open_live(picked["raw"], picked["live_audio"])
 
         # Fallback raro: algum formato escolhido veio sem URL (client/extractor diferente).
         # Aí sim repete a extração com o seletor exato, como o código antigo fazia.

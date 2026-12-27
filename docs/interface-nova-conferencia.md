@@ -1,6 +1,6 @@
 # Interface nova: lista de conferência
 
-Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
+Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (a única desde a 0.8.29).
 
 **188 funções: 188 sim, 0 parcial, 0 não.**
 

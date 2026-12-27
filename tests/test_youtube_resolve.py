@@ -200,6 +200,26 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(plan2.url, "https://media/live720")
         self.assertEqual(plan2.selected_variant, "720p")
 
+    def test_live_offers_4k_and_auto_stays_on_hls(self) -> None:
+        info = _live_info()
+        for fid, height in (("315", 2160), ("308", 1440), ("303", 1080)):
+            info["formats"].append({**_video_fmt(fid, height, url=f"https://media/{fid}"), "fps": 60,
+                                    "format_note": f"{height}p60 (incomplete)"})
+        fake = _FakeExtractor([info])
+        self.yt._fmt = fake
+        req = StreamRequest(platform="youtube", kind="live", id="LIVE1234567")
+        self.assertEqual([v.id for v in self.yt.resolve(req).variants], ["1080p", "720p"])   # sem som não há como tocar
+        info["formats"].append(_audio_fmt("140", None, url="https://media/140", note="medium"))
+        self.yt._clear_play_cache()
+        fake.results.append(info)
+        plan = self.yt.resolve(req)
+        self.assertEqual([v.id for v in plan.variants], ["2160p60", "1440p60", "1080p", "720p"])
+        self.assertEqual((plan.url, plan.audio_url), ("https://media/live1080", ""))
+        with patch("liveview.platforms.youtube.yt_live.open_live", return_value=("http://v", "http://a")) as opened:
+            plan = self.yt.resolve(req, variant_id="2160p60")
+        self.assertEqual((plan.url, plan.audio_url, plan.selected_variant), ("http://v", "http://a", "2160p60"))
+        self.assertEqual([a["url"] for a in opened.call_args.args], ["https://media/315", "https://media/140"])
+
     def test_missing_url_falls_back_to_selector_extraction(self) -> None:
         info = _vod_info(urls=False)
         fb = {
