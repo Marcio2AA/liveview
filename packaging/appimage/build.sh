@@ -175,6 +175,8 @@ echo "== smoke test do AppDir"
 "$APPDIR/usr/lib/liveview/deno/deno" --version | head -1
 
 echo "== empacotando AppImage"
+# o empacotador recusa arquivos que outros usuários não conseguem ler (umask restritivo)
+chmod -R a+rX "$APPDIR"
 du -sh "$APPDIR"
 TMP_OUT="$OUT.tmp.$$"
 ARCH=x86_64 "$CACHE/appimagetool.AppImage" --no-appstream "$APPDIR" "$TMP_OUT"
