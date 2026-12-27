@@ -1,0 +1,328 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const ICONES = {
+  play: "M7 4l13 8-13 8z", pausa: "M6 4h4v16H6zM14 4h4v16h-4z", rever: "M12 5V1L6 6l6 5V7a5.5 5.5 0 11-5.5 5.5H4A8 8 0 1012 5z",
+  som: "M4 9v6h4l6 5V4L8 9zM17 8a5 5 0 010 8z", mudo: "M4 9v6h4l6 5V4L8 9zM16 9.4L17.4 8 20 10.6 22.6 8 24 9.4 21.4 12 24 14.6 22.6 16 20 13.4 17.4 16 16 14.6 18.6 12z",
+  grade: "M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z", destaque: "M3 4h12v16H3zM17 4h4v4.6h-4zM17 9.7h4v4.6h-4zM17 15.4h4V20h-4z",
+  chat: "M3 4h18v13H9l-6 4z", cheia: "M4 4h6v2.5H6.5V10H4zM14 4h6v6h-2.5V6.5H14zM4 14h2.5v3.5H10V20H4zM17.5 14H20v6h-6v-2.5h3.5z",
+  fechar: "M5 6.8L6.8 5 12 10.2 17.2 5 19 6.8 13.8 12 19 17.2 17.2 19 12 13.8 6.8 19 5 17.2 10.2 12z", mais: "M10.7 4h2.6v6.7H20v2.6h-6.7V20h-2.6v-6.7H4v-2.6h6.7z",
+  voltar: "M15.5 4L18 6.4 12.4 12l5.6 5.6-2.5 2.4L7.5 12z", atualizar: "M12 4a8 8 0 107.7 10h-2.7A5.5 5.5 0 1112 6.5c1.5 0 2.9.6 3.9 1.6L13 11h7V4l-2.3 2.3A8 8 0 0012 4z",
+  ajustes: "M4 6h9v2.5H4zM17 6h3v2.5h-3zM13.5 4H16v6.5h-2.5zM4 15.5h3V18H4zM11 15.5h9V18h-9zM7.5 13.5H10V20H7.5z",
+  emoji: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM15.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM7.5 14h9a4.7 4.7 0 01-9 0z",
+  buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
+};
+function icone(alvo, nome) {
+  if (alvo.dataset.on === nome) return alvo;
+  alvo.dataset.on = nome;
+  alvo.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONES[nome]}"/></svg>`;
+  return alvo;
+}
+// e("button.bt.forte", {onclick, title}, filhos...) — texto sempre entra como texto, nunca como HTML
+function e(sel, attrs, ...filhos) {
+  const [tag, ...cls] = sel.split("."), el = document.createElement(tag);
+  el.className = cls.join(" ");
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el[k] = v; else if (k === "style") el.style.cssText = v; else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...filhos.flat().filter(f => f != null && f !== false && f !== ""));
+  return el;
+}
+const ic = nome => icone(document.createElement("i"), nome);
+const fundo = (el, url) => { if (url && url.startsWith("https://")) el.style.backgroundImage = `url("${encodeURI(decodeURI2(url))}")`; return el; };
+const decodeURI2 = u => { try { return decodeURI(u); } catch { return u; } };
+function avatar(url, nome, tam) {
+  const el = e("span.av" + (tam || ""), {}, (nome || "?")[0].toUpperCase());
+  if (url) { const im = new Image(); im.onload = () => { el.textContent = ""; fundo(el, url); }; im.src = url; }
+  return el;
+}
+
+// ---- ponte ----
+let ponte, seq = 0;
+const pendentes = new Map();
+const manda = (m, ...args) => ponte.chamar(m, JSON.stringify(args), 0);
+const pede = (m, ...args) => new Promise((ok, erro) => { pendentes.set(++seq, [ok, erro]); ponte.chamar(m, JSON.stringify(args), seq); });
+
+const A = { plataforma: "", plataformas: [], vista: "inicio", pagina: null, trilha: [], st: { telas: [], contas: {} }, sel: null, painel: true, aba: "chat", chat: null, emotes: null, arrasta: false, pos: 0, dur: 0 };
+const nomePlat = (p = A.plataforma) => (A.plataformas.find(x => x.id === p) || {}).nome || "";
+const logado = () => A.st.contas[A.plataforma];
+
+const eventos = {
+  resposta(d) { const p = pendentes.get(d.id); pendentes.delete(d.id); if (p) d.ok ? p[0](d.dados) : p[1](new Error(d.erro)); },
+  estado: recebeEstado,
+  tempo(d) { A.dur = d.dur; if (!A.arrasta) A.pos = d.pos; pintaTempo(); },
+  aviso(d) { avisa(d.texto, d.tom); },
+  clique() { mostra("player"); },
+  tecla(t) { if (valeAqui(t)) atalho(t); },
+  conta(d) { if (d.plataforma === A.plataforma) { carregaSeguidos(); if (A.pagina.tipo === "vitrine") carrega(); } },
+  "chat-abre": abreChat,
+  "chat-info"(d) { if (A.chat && A.chat.tela === d.tela) { A.chat = d; pintaChat(); } },
+  chat(d) { if (A.chat && A.chat.tela === d.tela) poe(d.novas); },
+  "chat-apaga"(d) { const m = linhas.get(d.id); if (m) { m.remove(); linhas.delete(d.id); } },
+  "chat-limpa"() { $("mensagens").textContent = ""; linhas.clear(); },
+};
+
+let relogioAviso;
+function avisa(texto, tom) {
+  const a = $("aviso"); a.textContent = texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false;
+  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, 5000);
+}
+const tenta = p => p.catch(x => avisa(x.message, "erro"));
+
+// ---- vídeo nativo: o Python põe o vídeo exatamente sobre este retângulo ----
+let ultimoRet = "", quadro = 0;
+function ajusta() {
+  cancelAnimationFrame(quadro);
+  quadro = requestAnimationFrame(() => {
+    const el = A.vista === "player" ? $("palco") : $("miniPalco"), r = el.getBoundingClientRect(), tem = A.st.telas.length > 0;
+    const ret = [r.x, r.y, r.width, r.height, tem], t = ret.join();
+    if (t !== ultimoRet) { ultimoRet = t; manda("video", ...ret); }
+  });
+}
+
+function recebeEstado(d) {
+  const antes = A.st.telas.length;
+  A.st = d; A.sel = d.telas.find(t => t.sel) || null;
+  if (!d.telas.length) A.vista = "inicio"; else if (!antes || d.cheia) A.vista = "player";
+  pinta();
+}
+function mostra(v) {
+  A.vista = v === "player" && A.st.telas.length ? "player" : "inicio";
+  if (document.activeElement) document.activeElement.blur();
+  pinta();
+}
+
+function pinta() {
+  const { st, sel } = A, noPlayer = A.vista === "player", b = document.body.classList;
+  b.toggle("noPlayer", noPlayer); b.toggle("telaCheia", !!st.cheia); b.toggle("semBarra", !!st.cheia && !st.barra);
+  b.toggle("semPainel", !A.painel || !!st.cheia);
+  $("inicio").hidden = noPlayer; $("fundo").hidden = noPlayer; $("player").hidden = !noPlayer;
+  $("mini").hidden = noPlayer || !st.telas.length; $("inicio").classList.toggle("comMini", st.telas.length > 0);
+  $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
+  const conta = logado();
+  $("conta").replaceChildren(ic("conta"), conta ? "Sair" : "Entrar"); $("conta").title = conta ? `Sair de ${conta.nome}` : `Entrar: ${nomePlat()}`;
+  $("plataformas").replaceChildren(...A.plataformas.map(p => e("button" + (p.id === A.plataforma ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === A.plataforma ? "true" : null }, p.nome)));
+  if (sel) {
+    const video = !sel.aovivo, parado = sel.estado === "paused" || sel.estado === "ended", abrindo = sel.estado === "resolving" || sel.estado === "loading";
+    for (const id of ["pausar", "miniPausa"]) { icone($(id).firstElementChild, parado ? "play" : "pausa"); $(id).disabled = !sel.pronta; }
+    $("dTitulo").textContent = $("dTitulo").title = sel.titulo || sel.canal;
+    $("dCanal").textContent = abrindo ? "Abrindo…" : [sel.canal, sel.categoria, sel.soaudio ? "só áudio" : "ao vivo"].filter(Boolean).join(" · ");
+    $("dCanal").hidden = video && !abrindo; $("linha").hidden = !video || abrindo;
+    $("dCanal").disabled = !sel.ref; $("rever").hidden = !video; $("rever").disabled = !sel.pronta; $("tempo").disabled = !sel.pronta;
+    const semSom = st.mudo || !st.volume;
+    icone($("mudo").firstElementChild, semSom ? "mudo" : "som"); $("mudo").lastElementChild.textContent = st.mudo ? "Sem som" : "Som";
+    if (document.activeElement !== $("volume") || !A.arrastaVol) faixa($("volume"), st.mudo ? 0 : st.volume, 100);
+    $("destaque").hidden = st.telas.length < 3; icone($("destaque").firstElementChild, st.destaque ? "grade" : "destaque"); $("destaque").lastElementChild.textContent = st.destaque ? "Grade" : "Destaque";
+    $("nova").disabled = st.telas.length > 3; $("painelBt").classList.toggle("on", A.painel);
+    $("cheia").lastElementChild.textContent = st.cheia ? "Sair" : "Tela cheia";
+    $("miniNome").textContent = (sel.canal || sel.titulo) + (st.telas.length > 1 ? ` +${st.telas.length - 1}` : "");
+    pintaTempo();
+  }
+  document.querySelectorAll(".abas button").forEach(x => { const on = x.dataset.aba === A.aba; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
+  $("abaChat").hidden = A.aba !== "chat"; $("abaAjustes").hidden = A.aba !== "ajustes";
+  if (A.aba === "ajustes" && noPlayer) pintaAjustes();
+  pintaChat(); ajusta();
+}
+const faixa = (el, v, max) => { el.max = max; el.value = v; el.style.setProperty("--v", (max ? v / max * 100 : 0) + "%"); };
+const relogio = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), z = n => String(n).padStart(2, "0"), m = Math.floor(s / 60) % 60; return (h ? h + ":" + z(m) : m) + ":" + z(s % 60); };
+function pintaTempo() { $("tPos").textContent = relogio(A.pos); $("tDur").textContent = relogio(A.dur); faixa($("tempo"), A.pos, A.dur); }
+
+function pintaAjustes() {
+  const { st, sel } = A;
+  const assinatura = JSON.stringify([st.telas.map(t => [t.tela, t.sel, t.canal, t.titulo]), st.qualidades, st.qualidade, st.audios, st.audio, st.velocidade, sel && sel.aovivo, sel && sel.ref]);
+  if ($("abaAjustes").dataset.a === assinatura) return;
+  $("abaAjustes").dataset.a = assinatura;
+  const grupo = (titulo, lista, atual, metodo) => lista.length > 1 ? [e("h2", {}, titulo), e("div.opcoes", {}, lista.map(o => e("button.bt" + (o.id === atual ? ".forte" : ""), { onclick: () => manda(metodo, o.id) }, o.nome)))] : [];
+  $("abaAjustes").replaceChildren(
+    e("h2", {}, "Telas abertas"),
+    ...st.telas.map(t => e("div.tela" + (t.sel ? ".on" : ""), {}, e("button", { onclick: () => manda("selecionar", t.tela) }, t.canal || t.titulo), e("button.ic", { "aria-label": "Fechar tela", onclick: () => manda("fechar", t.tela) }, ic("fechar")))),
+    ...grupo("Qualidade", st.qualidades, st.qualidade, "qualidade"),
+    ...grupo("Velocidade", sel && !sel.aovivo ? st.velocidades.map(v => ({ id: v, nome: String(v).replace(".", ",") + "×" })) : [], st.velocidade, "velocidade"),
+    ...grupo("Áudio", st.audios, st.audio, "audio"),
+    ...(sel ? [e("h2", {}, "Esta tela"),
+      e("button.bt.larga", { onclick: () => manda("recarregar", A.sel.tela) }, "Recarregar"),
+      e("button.bt.larga", { disabled: !sel.ref, onclick: () => abreCanal(A.sel.plataforma, A.sel.ref) }, "Abrir o canal"),
+      e("button.bt.larga", { onclick: () => { manda("copiar", A.sel.link); avisa("Link copiado."); } }, "Copiar link")] : []));
+}
+
+// ---- navegação ----
+function trocaPlataforma(p) { if (p === A.plataforma) return; A.plataforma = p; manda("plataforma", p); $("busca").placeholder = `Buscar ${p === "youtube" ? "no" : "na"} ${nomePlat(p)} ou colar link`; carregaSeguidos(true); }
+function vaiPara(p) { trocaPlataforma(p); $("busca").value = ""; A.trilha = []; abrePagina({ tipo: "vitrine", plataforma: p }); }
+function abrePagina(p) { A.pagina = p; mostra("inicio"); $("inicio").scrollTop = 0; carrega(); }
+function entra(p) { A.trilha.push(A.pagina); abrePagina(p); }
+function volta() { const p = A.trilha.pop(); if (p) { trocaPlataforma(p.plataforma); abrePagina(p); } }
+function abreCanal(plataforma, ref) {
+  if (!ref) return;
+  if (A.pagina.tipo === "canal" && A.pagina.ref === ref) { mostra("inicio"); if ($("corpo").querySelector(".vazio")) carrega(); return; }
+  trocaPlataforma(plataforma); entra({ tipo: "canal", plataforma, ref });
+}
+const toca = (chave, nova) => tenta(pede("tocar", chave, !!nova).then(t => { if (t !== null) mostra("player"); }));
+
+let pedido = 0;
+async function carrega() {
+  const p = A.pagina, meu = ++pedido;
+  $("cabeca").replaceChildren(titulo(p.tipo === "busca" ? `Busca: ${p.termo}` : p.tipo === "canal" ? "Canal" : `Ao vivo ${p.plataforma === "youtube" ? "no" : "na"} ${nomePlat(p.plataforma)}`));
+  $("corpo").replaceChildren(e("div.vazio", {}, "Carregando…")); $("fundo").classList.remove("on"); $("seguidos").hidden = p.tipo !== "vitrine"; $("atualizar").disabled = true;
+  try {
+    const d = await (p.tipo === "canal" ? pede("canal", p.plataforma, p.ref) : p.tipo === "busca" ? pede("buscar", p.plataforma, p.termo) : pede("vitrine", p.plataforma));
+    if (meu !== pedido) return;
+    if (d.abrir || d.canal) {
+      A.pagina = A.trilha.pop() || { tipo: "vitrine", plataforma: A.plataforma }; $("busca").value = "";
+      if (d.canal) return abreCanal(d.canal.plataforma, d.canal.ref);
+      carrega(); return toca(d.abrir);
+    }
+    ({ vitrine: pintaVitrine, busca: pintaBusca, canal: pintaCanal })[p.tipo](d);
+  } catch (x) {
+    if (meu === pedido) $("corpo").replaceChildren(e("div.vazio", {}, `Não deu para carregar. ${x.message}`, e("br"), e("button.bt.forte", { onclick: carrega }, "Tentar de novo")));
+  } finally { if (meu === pedido) $("atualizar").disabled = false; }
+}
+const btVoltar = () => A.trilha.length ? e("button.ic", { "aria-label": "Voltar", onclick: volta, style: "background:var(--p2)" }, ic("voltar")) : null;
+const titulo = t => e("div.pagina", {}, btVoltar(), e("div.txt", {}, e("h1", {}, t)));
+
+function cartao(c) {
+  const capa = fundo(e("button.capa", { onclick: () => toca(c.chave), "aria-label": `${c.titulo} ${c.canal}` }), c.miniatura);
+  const selo = c.aovivo ? c.numero || c.publico || "ao vivo" : c.duracao;
+  if (selo) capa.append(e("span.selo" + (c.aovivo ? ".vivo" : ""), {}, selo));
+  return e("article.cartao", {}, capa, e("button.bt.mais", { onclick: () => toca(c.chave, true) }, ic("mais"), "Nova tela"), e("b", { title: c.titulo }, c.titulo || c.canal),
+    e("button.quem", { onclick: () => abreCanal(c.plataforma, c.ref) }, [c.canal, c.categoria, c.aovivo ? "" : c.publico, c.publicado].filter(Boolean).join(" · ")));
+}
+const grade = l => e("div.grade", {}, l.map(cartao));
+
+function pintaVitrine(d) {
+  const h = d.itens.find(i => i.aovivo && i.miniatura), corpo = [];
+  if (h) {
+    // a capa grande: a Twitch e o YouTube têm versões maiores no mesmo endereço
+    fundo($("fundo"), h.miniatura.replace(/-\d+x\d+\.jpg/, "-1280x720.jpg")); $("fundo").classList.add("on");
+    $("cabeca").replaceChildren(e("div.heroi", {}, e("p.vivo", {}, h.publico || "ao vivo"), e("h1", {}, h.titulo || h.canal), e("p", {}, [h.canal, h.categoria].filter(Boolean).join(" · ")),
+      e("div.acoes", {}, e("button.bt.forte", { onclick: () => toca(h.chave) }, ic("play"), "Assistir"), e("button.bt", { onclick: () => abreCanal(h.plataforma, h.ref) }, "Ver canal"))));
+  } else $("cabeca").replaceChildren(titulo(d.titulo));
+  if (d.aviso) corpo.push(e("div.faixa", {}, e("span", {}, d.aviso), e("button.bt.forte", { onclick: () => manda("entrar", A.plataforma) }, "Entrar")));
+  const resto = d.itens.filter(i => i !== h);
+  corpo.push(e("h2", {}, d.titulo), resto.length ? grade(resto) : e("div.vazio", {}, "Nada ao vivo agora."));
+  $("corpo").replaceChildren(...corpo);
+}
+function pintaBusca(d) {
+  const linhasC = d.canais.map(c => e("div.linha", { onclick: ev => { if (!ev.target.closest("button")) abreCanal(c.plataforma, c.ref); } }, avatar(c.avatar, c.canal, ".p"),
+    e("div.txt", {}, e("button", { onclick: () => abreCanal(c.plataforma, c.ref) }, e("b", {}, c.canal)), e("small", {}, [c.aovivo ? "Ao vivo agora" : "", c.categoria, c.detalhe].filter(Boolean).join(" · "))),
+    c.aovivo && e("button.bt.forte", { onclick: () => toca(c.chave) }, ic("play"), "Assistir"), c.aovivo && A.st.telas.length > 0 && e("button.ic", { "aria-label": "Abrir em nova tela", title: "Nova tela", onclick: () => toca(c.chave, true) }, ic("mais"))));
+  $("corpo").replaceChildren(...(linhasC.length ? [e("h2", {}, "Canais"), ...linhasC] : []), ...(d.itens.length ? [e("h2", {}, "Vídeos"), grade(d.itens)] : []), ...(linhasC.length || d.itens.length ? [] : [e("div.vazio", {}, "Nada encontrado. Tente outro nome.")]));
+}
+function pintaCanal(d) {
+  if (d.capa) { fundo($("fundo"), d.capa); $("fundo").classList.add("on"); }
+  const segue = d.seguindo;
+  const bt = segue != null && logado() ? e("button.bt", { onclick: () => { bt.disabled = true; tenta(pede("seguir", d.plataforma, d.ref, !d.seguindo).then(v => { d.seguindo = v; bt.textContent = v ? "Seguindo" : "Seguir"; carregaSeguidos(); })).then(() => bt.disabled = false); } }, segue ? "Seguindo" : "Seguir") : null;
+  $("cabeca").replaceChildren(e("div.pagina", {}, btVoltar(), avatar(d.avatar, d.nome, ".g"), e("div.txt", {}, e("h1", {}, d.nome), e("p", {}, d.detalhe), e("p", {}, d.sobre)), bt));
+  $("corpo").replaceChildren(...(d.aovivo ? [e("h2", {}, "Ao vivo agora"), grade([d.aovivo])] : []), e("h2", {}, d.itens.length ? "Vídeos" : "Nenhum vídeo publicado neste canal."), grade(d.itens));
+}
+
+async function carregaSeguidos(limpa) {
+  const p = A.plataforma, alvo = $("seguidos");
+  if (limpa) alvo.replaceChildren();
+  let lista = [], erro = "";
+  try { lista = await pede("seguidos", p); } catch (x) { erro = x.message; }
+  if (p !== A.plataforma) return;
+  if (erro) return alvo.replaceChildren(e("div.faixa", {}, e("span", {}, `Os canais seguidos não carregaram. ${erro}`), e("button.bt", { onclick: () => carregaSeguidos() }, "Tentar de novo")));
+  const rolagem = alvo.querySelector(".fila")?.scrollLeft || 0;
+  alvo.replaceChildren(...(lista.length ? [e("h2", {}, p === "youtube" ? "Inscrições" : "Canais seguidos"), e("div.fila", {}, lista.map(c => e("button.pessoa" + (c.aovivo ? ".on" : ".off"), { title: c.titulo || c.canal, onclick: () => c.aovivo ? toca(c.chave) : abreCanal(c.plataforma, c.ref) }, avatar(c.avatar, c.canal), e("b", {}, c.canal), e("small", {}, c.aovivo ? c.numero || "ao vivo" : "offline"))))] : []));
+  if (rolagem) alvo.querySelector(".fila").scrollLeft = rolagem;
+}
+
+// ---- chat ----
+const linhas = new Map();
+let grudado = true;
+function corpoMsg(m) {
+  if (m.nota) return [m.nota];
+  return [m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
+    ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.erro && e("small.erro", {}, m.erro)];
+}
+function poe(novas) {
+  const cx = $("mensagens");
+  for (const m of novas) {
+    const el = e("div.m" + (m.nota ? ".nota" : "") + (m.pendente ? ".pend" : ""), {}, corpoMsg(m)), velho = linhas.get(m.id);
+    if (velho) velho.replaceWith(el); else cx.append(el);
+    linhas.set(m.id, el);
+  }
+  while (linhas.size > 250 && grudado) { const [k, el] = linhas.entries().next().value; el.remove(); linhas.delete(k); }
+  if (grudado) cx.scrollTop = cx.scrollHeight;
+}
+function abreChat(d) {
+  A.chat = d; A.emotes = null; $("emotes").hidden = true; linhas.clear(); $("mensagens").textContent = ""; grudado = true; $("novasBt").hidden = true;
+  if (d) poe(d.mensagens);
+  pintaChat();
+}
+function pintaChat() {
+  const c = A.chat, abrindo = A.sel && (A.sel.estado === "resolving" || A.sel.estado === "loading");
+  $("chatTitulo").textContent = c ? c.titulo + (c.estado === "connected" ? "" : c.estado === "offline" ? " (desconectado)" : " (conectando…)") : abrindo ? "O chat abre junto com o vídeo." : "Este vídeo não tem chat.";
+  const f = c && c.fixada; $("fixada").hidden = !f; if (f) $("fixada").replaceChildren("📌 ", ...corpoMsg(f).filter(Boolean));
+  $("escreve").hidden = !(c && c.logado); $("entrarChat").hidden = !c || c.logado; $("emoteBt").hidden = !(c && c.temEmotes); if (c) $("msg").placeholder = c.dica;
+}
+async function abreEmotes() {
+  const cx = $("emotes"); cx.hidden = !cx.hidden;
+  if (cx.hidden || A.emotes) return;
+  cx.replaceChildren(e("p", {}, "Carregando…"));
+  const chat = A.chat; A.emotes = await pede("emotes").catch(() => []);
+  if (chat !== A.chat && !A.chat) return;
+  cx.replaceChildren(...(A.emotes.length ? A.emotes.flatMap(s => [e("p", {}, s.titulo), e("div", {}, s.emotes.map(m => e("button", { type: "button", title: m.nome, onclick: () => insere(m.insere) }, e("img", { src: m.u, alt: m.nome, loading: "lazy" }))))]) : [e("p", {}, "Este chat não tem emotes.")]));
+}
+function insere(t) { const i = $("msg"); i.value += (i.value && !i.value.endsWith(" ") ? " " : "") + t + " "; i.focus(); }
+
+// ---- teclado ----
+function atalho(t) {
+  if (t === "esc") { if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
+  if (!A.sel) return;
+  const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
+  if (passo) manda(...passo);
+  else if (t === "c") { A.painel = !A.painel; pinta(); }
+  else if (A.st.telas[t - 1]) manda("selecionar", A.st.telas[t - 1].tela);
+}
+const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c" };
+// com o vídeo no canto, setas e espaço são da página; som, tela cheia e Esc valem sempre
+const valeAqui = t => A.vista === "player" || ["esc", "m", "f"].includes(t);
+// clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)
+addEventListener("click", ev => { const b = ev.target.closest && ev.target.closest("button"); if (b && ev.detail > 0 && document.activeElement === b) b.blur(); });
+addEventListener("keydown", ev => {
+  const t = TECLAS[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key], el = ev.target, texto = el.matches && el.matches("input:not([type=range])");
+  if (!t || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (texto) { if (t === "esc") el.blur(); return; }
+  if (t === "espaco" && el.matches && el.matches("button")) return;        // espaço aciona o botão focado
+  if (!valeAqui(t)) return;
+  ev.preventDefault(); atalho(t);
+});
+
+// ---- ligações ----
+function liga() {
+  document.querySelectorAll("i[data-i]").forEach(i => icone(i, i.dataset.i));
+  const clique = { marca: () => vaiPara(A.plataforma), irPlayer: () => mostra(A.vista === "player" ? "inicio" : "player"), atualizar: () => { if (A.vista === "player") mostra("inicio"); carrega(); carregaSeguidos(); },
+    pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"),
+    nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
+    fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
+    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => $("aviso").hidden = true };
+  for (const [id, fn] of Object.entries(clique)) $(id).onclick = fn;
+  let confirma = 0;
+  $("conta").onclick = () => {
+    if (!logado()) return manda("entrar", A.plataforma);
+    if (Date.now() - confirma < 5000) { confirma = 0; return manda("sair", A.plataforma); }
+    confirma = Date.now(); avisa(`Clique em “Sair” de novo para sair de ${logado().nome}.`);
+  };
+  document.querySelectorAll(".abas button").forEach(b => b.onclick = () => { A.aba = b.dataset.aba; pinta(); });
+  $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (t) entra({ tipo: "busca", plataforma: A.plataforma, termo: t }); };
+  $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; $("emotes").hidden = true; grudado = true; tenta(pede("enviar", t)); } };
+  const v = $("volume"); v.oninput = () => { A.arrastaVol = true; faixa(v, +v.value, 100); manda("volume", +v.value); }; v.onchange = () => { A.arrastaVol = false; v.blur(); };
+  const t = $("tempo"); t.oninput = () => { A.arrasta = true; A.pos = +t.value; pintaTempo(); }; t.onchange = () => { A.arrasta = false; A.pos = +t.value; manda("posicao", A.pos); t.blur(); };
+  const cx = $("mensagens"); cx.onscroll = () => { grudado = cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40; $("novasBt").hidden = grudado; };
+  cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
+  $("inicio").onscroll = () => { const y = $("inicio").scrollTop; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
+  addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
+  setInterval(() => { if (logado()) carregaSeguidos(); }, 90000);
+}
+new QWebChannel(qt.webChannelTransport, async canal => {
+  ponte = canal.objects.ponte;
+  ponte.evento.connect((nome, json) => eventos[nome] && eventos[nome](JSON.parse(json)));
+  liga();
+  const d = await pede("iniciar");
+  A.plataformas = d.plataformas;
+  const a = d.abrir;                                  // canal ou vídeo pedido na linha de comando
+  vaiPara(a ? a.plataforma : d.plataforma);
+  if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
+  else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? "https://youtu.be/" + a.alvo : a.alvo });
+});

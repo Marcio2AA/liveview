@@ -1,0 +1,83 @@
+:root { color-scheme: dark; --o: #ff7a1a; --t: #f4f1ee; --s: #b9b2ac; --f: #0d0b0b; --p: #1a1716; --p2: #2a2522; --l: rgba(255,255,255,.1); --lado: 336px }
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+html, body { height: 100%; margin: 0 }
+body { background: var(--f); color: var(--t); font: 14px/1.4 "Noto Sans", system-ui, sans-serif; overflow: hidden; user-select: none }
+button, input { font: inherit; color: inherit; border: 0; background: none; padding: 0 }
+button { cursor: pointer; text-align: left }
+button:disabled { opacity: .4; cursor: default }
+:focus-visible { outline: 2px solid var(--o); outline-offset: 2px }
+p, h1, h2 { margin: 0 }
+svg { width: 20px; height: 20px; fill: currentColor; display: block }
+i { font-style: normal; flex: none }
+::-webkit-scrollbar { width: 10px } ::-webkit-scrollbar-thumb { background: #4a423d; border-radius: 9px; border: 3px solid transparent; background-clip: content-box }
+
+.bt { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 42px; padding: 0 17px; border-radius: 12px; font-weight: 700; background: rgba(255,255,255,.13); white-space: nowrap }
+.bt:hover:enabled, .ic:hover:enabled { background: rgba(255,255,255,.2) }
+.bt.forte, .ic.forte { background: var(--o); color: #1c0d02 } .bt.forte:hover, .ic.forte:hover:enabled { background: #ff9144 }
+.ic { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; flex: none }
+
+#fundo { position: fixed; inset: 0; background-size: cover; background-position: center 30%; opacity: 0; transition: opacity .3s }
+#fundo.on { opacity: .8 }
+#fundo:after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, #0d0b0bea, #0d0b0b33 70%), linear-gradient(#0d0b0b99, #0d0b0b22 25%, #0d0b0b 66%) }
+
+#topo { position: fixed; z-index: 5; inset: 0 0 auto; height: 74px; padding: 0 24px; display: flex; gap: 12px; align-items: center }
+#topo.solido { background: rgba(13,11,11,.94) }
+.marca { font-weight: 800; font-size: 18px; display: flex; gap: 9px; align-items: center } .marca i { width: 32px; height: 32px; border-radius: 10px; background: var(--o); display: grid; place-items: center; color: #1c0d02 }
+.pilula { display: flex; background: rgba(20,17,16,.78); border: 1px solid var(--l); border-radius: 99px; padding: 4px } .pilula button { padding: 7px 16px; border-radius: 99px; color: var(--s); font-weight: 600 } .pilula button:hover { color: var(--t) } .pilula .on, .pilula .on:hover { background: #fff; color: #171310 }
+#formBusca { margin-left: auto; flex: 0 1 330px; display: flex; align-items: center; gap: 9px; padding: 0 16px; height: 42px; border-radius: 99px; background: rgba(20,17,16,.78); border: 1px solid var(--l); color: var(--s) }
+#formBusca:focus-within { border-color: var(--o) } #busca { flex: 1; outline: 0; color: var(--t); user-select: text }
+input::placeholder { color: #a39b94 }
+
+#inicio { position: absolute; inset: 0; overflow-y: auto; padding: 0 40px 40px } #inicio.comMini { padding-bottom: 290px }
+.heroi { height: 50vh; min-height: 320px; padding-bottom: 6px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; max-width: 660px }
+.heroi h1 { font-size: 40px; line-height: 1.08; font-weight: 800; text-wrap: balance; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding-bottom: 3px }
+.heroi p { color: #d6cfc9; font-size: 16px } .acoes { display: flex; gap: 10px; margin-top: 8px }
+.vivo:before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 9px; background: #ff3b30; margin-right: 7px }
+.pagina { padding-top: 94px; display: flex; align-items: center; gap: 16px } .pagina h1 { font-size: 28px } .pagina .txt { flex: 1 } .pagina .txt p { color: var(--s); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 760px }
+h2 { font-size: 17px; margin: 30px 0 12px }
+.faixa { display: flex; align-items: center; gap: 14px; margin-top: 22px; padding: 12px 14px 12px 20px; border-radius: 16px; background: var(--p); color: var(--s) } .faixa span { flex: 1 }
+.fila { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px } .fila::-webkit-scrollbar { height: 10px }
+.pessoa { flex: 0 0 92px; padding: 8px 4px; border-radius: 14px; text-align: center; font-size: 12px } .pessoa:hover { background: var(--p2) } .pessoa .av { margin: 0 auto 6px } .pessoa b, .pessoa small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .pessoa small { color: var(--s) } .pessoa.off { opacity: .6 } .pessoa.on .av { box-shadow: 0 0 0 2px var(--f), 0 0 0 4px #ff3b30 }
+.av { width: 56px; height: 56px; border-radius: 50%; background: #4a3d35 center/cover; display: grid; place-items: center; font-weight: 700; font-size: 20px; flex: none } .av.g { width: 84px; height: 84px; font-size: 32px } .av.p { width: 44px; height: 44px; font-size: 17px }
+.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 24px 18px }
+.cartao { position: relative } .capa { display: block; width: 100%; aspect-ratio: 16/9; border-radius: 14px; background: var(--p2) center/cover; position: relative; transition: transform .16s, box-shadow .16s }
+.cartao:hover .capa { transform: translateY(-3px); box-shadow: 0 0 0 2px var(--o), 0 14px 30px #0009 }
+.selo { position: absolute; left: 9px; bottom: 9px; background: #0d0b0bd9; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 700 }
+.cartao b { display: block; margin-top: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .cartao .quem { display: block; max-width: 100%; color: var(--s); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .cartao .quem:hover { color: #ff9a4d }
+.cartao .mais { position: absolute; right: 9px; top: 9px; height: 36px; background: #0d0b0be6; opacity: 0 } .cartao:hover .mais, .cartao .mais:focus-visible { opacity: 1 }
+.linha { display: flex; align-items: center; gap: 12px; background: var(--p); border-radius: 16px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer } .linha:hover { background: var(--p2) } .linha .txt { flex: 1 } .linha small { color: var(--s); display: block }
+.vazio { padding: 60px 0; text-align: center; color: var(--s) } .vazio .bt { margin-top: 14px }
+
+#player { position: absolute; inset: 0 } #palco { position: absolute; left: 16px; top: 74px; right: calc(var(--lado) + 32px); bottom: 104px; background: #000 }
+#doca { position: absolute; left: 16px; right: calc(var(--lado) + 32px); bottom: 16px; height: 76px; background: var(--p); border-radius: 18px; display: flex; align-items: center; gap: 2px; padding: 0 12px }
+.semPainel #palco, .semPainel #doca { right: 16px } .semPainel #painel { display: none }
+#doca .nome { flex: 1; padding: 0 12px } #doca .nome b, #dCanal { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis } #dCanal { color: var(--s); font-size: 13px } #dCanal:hover { color: #ff9a4d }
+#pausar { width: 48px; height: 48px }
+.ac { min-width: 58px; height: 54px; padding: 0 5px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 11px; color: #cbc3bc; white-space: nowrap } .ac svg { color: var(--t) } .ac:hover:enabled { background: rgba(255,255,255,.1) } .ac.on { background: #3a322d }
+#linha { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--s) } #linha span { font-variant-numeric: tabular-nums }
+input[type=range] { -webkit-appearance: none; height: 22px; background: none; cursor: pointer; flex: 1 } input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 9px; background: linear-gradient(90deg, var(--o) var(--v, 0%), #453c36 var(--v, 0%)) } input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--t); margin-top: -5px }
+#volume { flex: 0 0 100px; margin-right: 8px }
+
+#painel { position: absolute; right: 16px; top: 74px; bottom: 16px; width: var(--lado); background: var(--p); border-radius: 18px; display: flex; flex-direction: column; overflow: hidden }
+.abas { display: flex; gap: 6px; padding: 12px } .abas button { flex: 1; height: 40px; border-radius: 12px; display: flex; gap: 8px; align-items: center; justify-content: center; font-weight: 700 } .abas button:hover { background: rgba(255,255,255,.07) } .abas .on { background: #3a322d }
+#abaChat { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative } #chatTitulo { padding: 0 18px 8px; font-size: 13px; color: var(--s) }
+#fixada { margin: 0 12px 8px; padding: 8px 12px; border-radius: 12px; background: #3a322d; font-size: 13px; max-height: 96px; overflow-y: auto; flex: none }
+#mensagens { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 0 18px; outline: 0; user-select: text; overflow-anchor: none } .m { padding: 4px 0; overflow-wrap: anywhere } .m b { margin-right: 6px } .m img { height: 26px; vertical-align: middle; margin: -3px 1px } .m a { color: #ff9a4d; cursor: pointer } .m.nota, .m small { color: #a99f97 } .m small { display: block; font-size: 12px } .m .erro { color: #ff7a6d } .m .sel { border-radius: 6px; padding: 1px 7px; font-size: 12px; font-weight: 700; color: #171310; margin-right: 5px } .m.pend { opacity: .6 }
+#novasBt { position: absolute; left: 50%; bottom: 74px; transform: translateX(-50%); height: 36px; box-shadow: 0 6px 18px #000a }
+#escreve { display: flex; gap: 6px; padding: 12px } #msg { flex: 1; height: 46px; padding: 0 15px; border-radius: 13px; background: var(--p2); user-select: text; outline-offset: 0 } #entrarChat { margin: 12px; height: 46px }
+#emotes { height: 240px; flex: none; margin: 6px 12px 0; padding: 8px; overflow-y: auto; background: var(--p2); border-radius: 14px } #emotes p { font-size: 12px; color: var(--s); margin: 4px } #emotes div { display: grid; grid-template-columns: repeat(7, 1fr) } #emotes button { height: 38px; border-radius: 8px; display: grid; place-items: center } #emotes button:hover { background: #4a3d35 } #emotes img { max-width: 30px; max-height: 30px }
+#abaAjustes { flex: 1; overflow-y: auto; padding: 0 16px 16px } #abaAjustes h2 { font-size: 14px; margin: 16px 0 8px } #abaAjustes h2:first-child { margin-top: 4px } .opcoes { display: flex; flex-wrap: wrap; gap: 6px } .opcoes .bt { height: 36px; padding: 0 14px } .larga { width: 100%; margin-bottom: 6px }
+.tela { display: flex; align-items: center; border-radius: 12px; padding: 2px 4px 2px 12px; cursor: pointer } .tela:hover { background: var(--p2) } .tela.on { background: #3a322d; font-weight: 700 } .tela button:first-child { flex: 1; height: 42px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+
+.telaCheia #topo, .telaCheia #painel, .telaCheia .so-janela { display: none } .telaCheia #palco { inset: 0 0 76px 0 } .telaCheia #doca { inset: auto 0 0 0; border-radius: 0 } .telaCheia.semBarra #palco { bottom: 0 } .telaCheia.semBarra #doca { display: none } .telaCheia.semBarra { cursor: none }
+#mini { position: fixed; z-index: 4; right: 24px; bottom: 20px; width: 352px; border-radius: 16px; background: #3a322d; padding: 8px; box-shadow: 0 14px 40px #000b } #miniPalco { aspect-ratio: 16/9; background: #000 } .miniBarra { display: flex; align-items: center; padding: 4px 0 0 6px } #miniNome { flex: 1; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 40px }
+#aviso { position: fixed; z-index: 9; left: 24px; bottom: 24px; max-width: 520px; padding: 12px 18px; border-radius: 14px; background: #4a3d35; box-shadow: 0 10px 30px #000a; cursor: pointer } #aviso.erro { background: #7a2f24 } .noPlayer #aviso { left: 86px; bottom: 26px; max-width: 440px } #abaAjustes .bt:disabled { opacity: .4 }
+@media (max-width: 1180px) { :root { --lado: 290px } #doca .ac { min-width: 50px; font-size: 10px } #volume { flex-basis: 70px } .marca span { display: none } #inicio { padding: 0 24px 30px } .heroi h1 { font-size: 32px } }
+#doca { container-type: inline-size }
+.dentro { flex: 1; display: flex; align-items: center; gap: 2px }
+@container (max-width: 800px) { #doca .dentro .ac { font-size: 0; gap: 0; min-width: 42px } #volume { flex-basis: 76px; margin-right: 4px } .dentro .nome { padding: 0 8px } }
+@container (max-width: 600px) { #nova, #rever, #volume { display: none } }
+@media (max-width: 1040px) { #irPlayer span { display: none } #conta { max-width: 130px; overflow: hidden } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+#fixada b { margin-right: 6px }

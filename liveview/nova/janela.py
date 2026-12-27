@@ -1,0 +1,196 @@
+"""Janela da interface nova: a página HTML ocupa tudo e o vídeo fica por cima dela, no retângulo
+que a própria página pede. No Linux o vídeo é uma janela nativa do mpv; no Windows e no macOS o
+libmpv pinta no próprio widget (`video.py`). Nos dois casos nada da página pode ser desenhado
+sobre o vídeo.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QWidget
+
+from .. import __version__, config
+from ..images import ImageLoader
+from ..theme import build_qss
+from .ponte import Ponte
+
+PAGINA = Path(__file__).resolve().parent / "pagina" / "index.html"
+FUNDO = "#0d0b0b"
+SOME_BARRA_MS = 2600
+TECLAS = {Qt.Key_Space: "espaco", Qt.Key_M: "m", Qt.Key_F: "f", Qt.Key_C: "c", Qt.Key_Escape: "esc",
+          Qt.Key_Left: "esquerda", Qt.Key_Right: "direita", Qt.Key_Up: "cima", Qt.Key_Down: "baixo",
+          Qt.Key_1: "1", Qt.Key_2: "2", Qt.Key_3: "3", Qt.Key_4: "4"}
+
+
+class Pagina(QWebEnginePage):
+    def acceptNavigationRequest(self, url, _tipo, _principal) -> bool:  # noqa: N802
+        return url.isLocalFile()   # a ponte dá acesso às contas: só a nossa página entra
+
+    def javaScriptConsoleMessage(self, _nivel, msg, linha, _origem) -> None:  # noqa: N802
+        print(f"[LiveView] página, linha {linha}: {msg[:300]}", file=sys.stderr)
+
+
+class Janela(QWidget):
+    def __init__(self, *, startup_channel: str = "") -> None:
+        super().__init__()
+        self.titulo("")
+        cores = self.palette()
+        cores.setColor(cores.ColorRole.Window, QColor(FUNDO))
+        self.setPalette(cores)
+        self.cheia = False
+        self.barra_visivel = True
+        self._max = False
+        self._parado = 0
+        self._cursor = QPoint()
+        self._quedas = 0
+        self._encerrada = False
+        self.loader = ImageLoader(self)      # usado pela janela de login
+        self.ponte = Ponte(self, startup_channel)
+        self._cria_pagina()
+        self.ponte.mv.setStyleSheet(build_qss())
+        self.ponte.mv.raise_()
+        self._vigia = QTimer(self)
+        self._vigia.setInterval(200)
+        self._vigia.timeout.connect(self._mouse)
+        self._restaura_geometria()
+
+    def titulo(self, canal: str) -> None:
+        self.setWindowTitle(f"{canal} – LiveView {__version__}" if canal else f"LiveView {__version__}")
+
+    # ---- página ------------------------------------------------------------------
+    def _cria_pagina(self) -> None:
+        self._perfil = QWebEngineProfile()             # sem nome = nada gravado em disco
+        self._perfil.setHttpCacheMaximumSize(48 * 1024 * 1024)
+        self.ui = QWebEngineView(self)
+        self._pagina = Pagina(self._perfil, self.ui)
+        self._pagina.setBackgroundColor(QColor(FUNDO))
+        self._pagina.renderProcessTerminated.connect(self._pagina_caiu)
+        self.ui.setPage(self._pagina)
+        self.ui.setContextMenuPolicy(Qt.NoContextMenu)
+        ajustes = self._pagina.settings()
+        ajustes.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)   # miniaturas e emotes
+        ajustes.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)     # estilo.css e app.js
+        canal = QWebChannel(self._pagina)
+        canal.registerObject("ponte", self.ponte.canal)
+        self._pagina.setWebChannel(canal)
+        self.ui.load(QUrl.fromLocalFile(str(PAGINA)))
+
+    def _pagina_caiu(self, situacao, codigo: int) -> None:
+        if self._encerrada or situacao == QWebEnginePage.NormalTerminationStatus:
+            return
+        self._quedas += 1
+        print(f"[LiveView] a página caiu (código {codigo}), tentativa {self._quedas}", file=sys.stderr)
+        if self._quedas <= 3:
+            QTimer.singleShot(500, self.ui.reload)     # o vídeo e o chat continuam no Python
+
+    # ---- geometria ----------------------------------------------------------------
+    def _restaura_geometria(self) -> None:
+        salvo = config.load_settings()
+        g = salvo.get("geometry")
+        g = g if isinstance(g, list) and len(g) == 4 and all(isinstance(v, int) for v in g) else None
+        tela = (QGuiApplication.screenAt(QPoint(g[0] + g[2] // 2, g[1] + g[3] // 2)) if g else None) or QGuiApplication.primaryScreen()
+        area = tela.availableGeometry()
+        # em telas com escala alta a área útil pode ser menor que o mínimo: a janela nunca passa dela
+        larg, alt = max(480, area.width() - 16), max(360, area.height() - 56)
+        self.setMinimumSize(min(900, larg), min(560, alt))
+        w, h = (g[2], g[3]) if g else (1480, 900)
+        w, h = max(self.minimumWidth(), min(w, larg)), max(self.minimumHeight(), min(h, alt))
+        self.resize(w, h)
+        if g:
+            self.move(max(area.x(), min(g[0], area.right() - w)), max(area.y(), min(g[1], area.bottom() - h)))
+        if salvo.get("maximized"):
+            self.setWindowState(Qt.WindowMaximized)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        self.ui.setGeometry(self.rect())
+        super().resizeEvent(ev)
+
+    # ---- vídeo --------------------------------------------------------------------
+    def posiciona_video(self, x, y, w, h, visivel) -> None:
+        mv = self.ponte.mv
+        if visivel and w > 8 and h > 8:
+            mv.setGeometry(round(x), round(y), round(w), round(h))
+            if not mv.isVisible():
+                mv.show()
+                mv.raise_()
+            mv.sync_native_video()
+        elif mv.isVisible():
+            mv.hide()
+
+    # ---- tela cheia ---------------------------------------------------------------
+    def alterna_cheia(self) -> None:
+        if self.cheia:
+            self.sai_da_cheia()
+        elif not self.ponte.mv.is_empty():
+            self.cheia, self.barra_visivel, self._parado = True, True, 0
+            self._max = self.isMaximized()
+            self.showFullScreen()
+            self._vigia.start()
+            self.ponte.agenda_estado()
+
+    def sai_da_cheia(self) -> None:
+        if not self.cheia:
+            return
+        self._fim_da_cheia()
+        self.showMaximized() if self._max else self.showNormal()
+
+    def _fim_da_cheia(self) -> None:
+        self.cheia, self.barra_visivel = False, True
+        self._vigia.stop()
+        self.ponte.agenda_estado()
+
+    def _mouse(self) -> None:
+        p = QCursor.pos()
+        mexeu = (p - self._cursor).manhattanLength() > 3
+        self._cursor = p
+        self._parado = 0 if mexeu else self._parado + self._vigia.interval()
+        # com o ponteiro sobre a barra ela não some
+        na_barra = self.mapFromGlobal(p).y() > self.height() - 90 and self.barra_visivel
+        visivel = na_barra or self._parado < SOME_BARRA_MS
+        if visivel != self.barra_visivel:
+            self.barra_visivel = visivel
+            self.ponte.agenda_estado()
+
+    def changeEvent(self, ev) -> None:  # noqa: N802
+        if ev.type() == QEvent.WindowStateChange and self.cheia and not self.isFullScreen() and not self.isMinimized():
+            self._fim_da_cheia()   # o gerenciador de janelas tirou da tela cheia
+        super().changeEvent(ev)
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        # o foco está no vídeo: a página decide o que a tecla faz
+        nome = TECLAS.get(ev.key())
+        if nome and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            self.ponte.emite("tecla", nome)
+        else:
+            super().keyPressEvent(ev)
+
+    # ---- fim ------------------------------------------------------------------------
+    def closeEvent(self, ev) -> None:  # noqa: N802
+        g = self.normalGeometry() if self.isMaximized() or self.isFullScreen() else self.geometry()
+        config.save_settings({**config.load_settings(), "geometry": [g.x(), g.y(), g.width(), g.height()],
+                              "maximized": self._max if self.cheia else self.isMaximized()})
+        self.shutdown()
+        super().closeEvent(ev)
+
+    def shutdown(self) -> None:
+        if self._encerrada:
+            return
+        self._encerrada = True
+        self._vigia.stop()
+        self.ponte.encerrar()
+        self.loader.close()
+
+    def libera_pagina(self) -> None:
+        """Depois do laço de eventos: a página precisa morrer antes do perfil, e os dois antes do app."""
+        import shiboken6
+
+        for obj in (self._pagina, self._perfil):
+            if shiboken6.isValid(obj):
+                shiboken6.delete(obj)

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file: qrc:; style-src file: 'unsafe-inline'; img-src https: data:">
+<meta name="referrer" content="no-referrer">
+<title>LiveView</title>
+<link rel="stylesheet" href="estilo.css">
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div id="fundo" aria-hidden="true"></div>
+
+<header id="topo">
+  <button class="marca" id="marca" aria-label="Início"><i data-i="play"></i><span>LiveView</span></button>
+  <nav class="pilula" id="plataformas" aria-label="Plataformas"></nav>
+  <button class="bt" id="irPlayer" hidden><i data-i="grade"></i><span>Player</span></button>
+  <form id="formBusca" role="search"><i data-i="buscar"></i><input id="busca" autocomplete="off" spellcheck="false" aria-label="Buscar"></form>
+  <button class="ic" id="atualizar" aria-label="Atualizar" title="Atualizar"><i data-i="atualizar"></i></button>
+  <button class="bt" id="conta"></button>
+</header>
+
+<main id="inicio">
+  <section id="cabeca"></section>
+  <section id="seguidos"></section>
+  <section id="corpo" aria-live="polite"></section>
+</main>
+
+<section id="player" hidden>
+  <div id="palco"></div>
+  <div id="doca"><div class="dentro">
+    <button class="ic forte" id="pausar" aria-label="Reproduzir ou pausar"><i></i></button>
+    <div class="nome"><b id="dTitulo"></b><button id="dCanal"></button>
+      <div id="linha"><span id="tPos"></span><input type="range" id="tempo" min="0" value="0" aria-label="Posição do vídeo"><span id="tDur"></span></div></div>
+    <button class="ac" id="rever"><i data-i="rever"></i>Do início</button>
+    <button class="ac" id="mudo"><i></i><span></span></button>
+    <input type="range" id="volume" min="0" max="100" aria-label="Volume">
+    <button class="ac" id="destaque"><i></i><span></span></button>
+    <button class="ac so-janela" id="nova"><i data-i="mais"></i>Nova tela</button>
+    <button class="ac so-janela" id="painelBt"><i data-i="chat"></i>Painel</button>
+    <button class="ac" id="cheia"><i data-i="cheia"></i><span></span></button>
+    <button class="ac" id="fecharTela"><i data-i="fechar"></i>Fechar</button>
+  </div></div>
+  <aside id="painel">
+    <div class="abas" role="tablist"><button role="tab" data-aba="chat"><i data-i="chat"></i>Chat</button><button role="tab" data-aba="ajustes"><i data-i="ajustes"></i>Ajustes</button></div>
+    <div id="abaChat">
+      <p id="chatTitulo"></p>
+      <div id="fixada" hidden></div>
+      <div id="mensagens" tabindex="-1"></div>
+      <button class="bt forte" id="novasBt" hidden>Ver as mais novas</button>
+      <div id="emotes" hidden></div>
+      <form id="escreve" hidden><input id="msg" autocomplete="off" aria-label="Mensagem"><button type="button" class="ic" id="emoteBt" aria-label="Emotes" title="Emotes"><i data-i="emoji"></i></button></form>
+      <button class="bt" id="entrarChat" hidden>Entrar para conversar</button>
+    </div>
+    <div id="abaAjustes" hidden></div>
+  </aside>
+</section>
+
+<div id="mini" hidden>
+  <div id="miniPalco"></div>
+  <div class="miniBarra"><button id="miniNome"></button>
+    <button class="ic" id="miniPausa" aria-label="Pausar"><i></i></button><button class="ic" id="miniAbre" aria-label="Voltar ao player"><i data-i="cheia"></i></button><button class="ic" id="miniFecha" aria-label="Fechar tela"><i data-i="fechar"></i></button></div>
+</div>
+<div id="aviso" role="status" hidden></div>
+</body>
+</html>

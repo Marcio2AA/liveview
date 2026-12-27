@@ -1,0 +1,219 @@
+"""Converte os dados das plataformas nos cartões que a página desenha."""
+
+from __future__ import annotations
+
+import re
+import time
+
+from .. import workspace_kick as wk
+from .. import workspace_twitch as wt
+from ..util import format_count, format_duration
+from ..workspace_youtube import _yt_item
+
+YT_LINK = re.compile(r"(?:youtube\.com|youtu\.be)\S*?(?:watch\?(?:\S*&)?v=|youtu\.be/|shorts/|live/|/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+CANAL_LINK = re.compile(r"(?:https?://)?(?:www\.|m\.)?(kick\.com|twitch\.tv)/([A-Za-z0-9_-]+)", re.I)
+ID_VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
+RESERVADOS = {"videos", "video", "directory", "browse", "categories", "search", "following", "category"}
+
+
+class Registro:
+    """Guarda o item completo aqui; a interface só recebe a chave e o que ela desenha."""
+
+    LIMITE = 4000
+
+    def __init__(self) -> None:
+        self._itens: dict[str, dict] = {}
+
+    def pega(self, chave: str) -> dict | None:
+        return self._itens.get(str(chave))
+
+    def cartao(self, item: dict) -> dict:
+        plat, tipo = item["platform"], item.get("kind") or "live"
+        ref = str(item.get("channel_slug") or item.get("channel_id") or "")
+        ident = str(item.get("id") or "")
+        chave = f"{plat}:{tipo}:{ident or ref}"
+        self._itens.pop(chave, None)
+        self._itens[chave] = item
+        while len(self._itens) > self.LIMITE:
+            self._itens.pop(next(iter(self._itens)))
+        vivo = bool(item.get("live"))
+        n = item.get("viewers")
+        if plat == "youtube":
+            publico = str(item.get("category") or "")
+        elif n:
+            publico = f"{format_count(n)} {'assistindo' if vivo else 'visualizações'}"
+        else:
+            publico = ""
+        dur = str(item.get("duration_text") or "")
+        if not dur and item.get("duration"):
+            dur = format_duration(item["duration"])
+        mini = str(item.get("thumbnail") or "")
+        if plat == "twitch" and vivo and mini:
+            # a capa da Twitch tem endereço fixo: muda a cada 5 min para não ficar velha no cache
+            mini += ("&" if "?" in mini else "?") + f"t={int(time.time() // 300)}"
+        return {
+            "chave": chave, "plataforma": plat, "tipo": tipo, "aovivo": vivo,
+            "titulo": str(item.get("title") or ""), "canal": str(item.get("channel") or ref), "ref": ref,
+            "avatar": str(item.get("avatar") or ""), "miniatura": mini,
+            "publico": publico, "numero": format_count(n) if n else "",
+            "categoria": "" if plat == "youtube" else str(item.get("category") or ""),
+            "duracao": dur, "publicado": str(item.get("published") or ""),
+            "tocavel": vivo or bool(ident),
+        }
+
+
+def _yt_lista(brutos) -> list[dict]:
+    # a busca devolve alguns anúncios/Shorts sem título nem canal: não há o que mostrar
+    return [_yt_item(v) for v in brutos or [] if v.get("video_id") and (v.get("channel") or v.get("title") != "Sem título")]
+
+
+def vitrine(ad, reg: Registro) -> dict:
+    if ad.id == "kick":
+        itens = [wk.live_item_from_featured(i) for i in ad.get_featured("pt") if i.get("slug")]
+        return {"titulo": "Ao vivo na Kick", "itens": [reg.cartao(i) for i in itens]}
+    if ad.id == "twitch":
+        itens = [wt.live_item_from_stream(i) for i in ad.top_streams()]
+        return {"titulo": "Ao vivo na Twitch", "itens": [reg.cartao(i) for i in itens]}
+    if ad.account:
+        return {"titulo": "Recomendados para você",
+                "itens": [reg.cartao(i) for i in _yt_lista(ad.home_bundle().get("items"))]}
+    itens = _yt_lista(ad.search_live("ao vivo").get("videos"))
+    return {"titulo": "Ao vivo no YouTube", "itens": [reg.cartao(i) for i in itens],
+            "aviso": "Entre na sua conta do YouTube para ver as suas recomendações."}
+
+
+def buscar(ad, reg: Registro, termo: str) -> dict:
+    if ad.id == "youtube":
+        res = ad.search(termo) or {}
+        canais = [{"plataforma": "youtube", "ref": str(c.get("channel_id") or ""), "canal": str(c.get("title") or ""),
+                   "avatar": str(c.get("avatar") or ""), "aovivo": False, "chave": "",
+                   "detalhe": str(c.get("subscriber_text") or "")}
+                  for c in (res.get("channels") or [])[:6] if c.get("channel_id")]
+        return {"canais": canais, "itens": [reg.cartao(i) for i in _yt_lista(res.get("videos"))[:40]]}
+    canais = []
+    for c in ad.search(termo)[:40]:
+        ref = str(c.get("slug") or c.get("login") or "")
+        if not ref:
+            continue
+        item = {"kind": "live", "platform": ad.id, "id": "", "title": "", "channel": str(c.get("username") or c.get("display_name") or ref),
+                "channel_slug": ref, "channel_id": c.get("channel_id") or "", "avatar": str(c.get("avatar") or ""),
+                "live": bool(c.get("is_live")), "viewers": c.get("viewers"), "category": str(c.get("category") or "")}
+        cartao = reg.cartao(item)
+        cartao["detalhe"] = f"{format_count(c.get('followers'))} seguidores"
+        canais.append(cartao)
+    canais.sort(key=lambda c: not c["aovivo"])
+    return {"canais": canais, "itens": []}
+
+
+def canal(ad, reg: Registro, ref: str) -> dict:
+    if ad.id == "youtube":
+        cid = ref if ref.startswith("UC") else ad.resolve_channel(ref)
+        ch = ad.get_channel(cid)
+        nome = str(ch.get("title") or ch.get("name") or ch.get("channel") or "")
+        avatar = str(ch.get("avatar") or "")
+        itens = []
+        for v in ch.get("items") or []:
+            v = dict(v)
+            v["channel"] = v.get("channel") or nome
+            v["channel_id"] = v.get("channel_id") or cid
+            v["avatar"] = v.get("avatar") or avatar
+            itens.append(v)
+        lista = _yt_lista(itens)
+        nome = nome or (lista[0]["channel"] if lista else ref)
+        vivos = [i for i in lista if i["live"]]
+        return {"plataforma": "youtube", "ref": cid, "nome": nome, "avatar": avatar,
+                "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("description") or ""),
+                "detalhe": str(ch.get("subscriber_text") or ""), "seguindo": ch.get("subscribed"),
+                "aovivo": reg.cartao(vivos[0]) if vivos else None,
+                "itens": [reg.cartao(i) for i in lista if not i["live"]]}
+    ch = ad.get_channel(ref)
+    modulo = wk if ad.id == "kick" else wt
+    if ad.id == "kick":
+        videos = [wk.vod_item(ch, v) for v in _tenta(lambda: ad.get_channel_videos(ref, ch.get("id")))]
+    else:
+        videos = [wt.vod_item_tw(ch, v) for v in _tenta(lambda: ad.get_channel_videos(ref))]
+    vivo = reg.cartao(modulo.live_item_from_channel(ch)) if ch.get("is_live") else None
+    if vivo and ad.id == "twitch":
+        vivo["miniatura"] = (f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{ref.lower()}-640x360.jpg"
+                             f"?t={int(time.time() // 300)}")
+    seguindo = None
+    if ad.account:
+        seguindo = _tenta(lambda: ad.is_following(ref), None)
+    return {"plataforma": ad.id, "ref": ref, "nome": str(ch.get("username") or ref), "avatar": str(ch.get("avatar") or ""),
+            "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("bio") or ""),
+            "detalhe": f"{format_count(ch.get('followers'))} seguidores" + ("" if vivo else " · offline agora"), "seguindo": seguindo,
+            "aovivo": vivo, "itens": [reg.cartao(i) for i in videos if i["id"]]}
+
+
+def _tenta(fn, padrao=()):
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001 - parte opcional da página
+        return padrao
+
+
+def seguidos(ad, reg: Registro) -> list[dict]:
+    if not ad.account:
+        return []
+    if ad.id == "youtube":
+        por_canal: dict[str, dict] = {}
+        for i in _yt_lista(ad.subscriptions_feed()):
+            k = i["channel_id"] or i["channel_slug"] or i["channel"]
+            if k and (k not in por_canal or (i["live"] and not por_canal[k]["live"])):
+                por_canal[k] = i
+        itens = sorted(por_canal.values(), key=lambda i: (not i["live"], i["channel"].lower()))
+        saida = []
+        for i in itens:
+            c = reg.cartao(i)
+            c["tocavel"] = i["live"]
+            saida.append(c)
+        return saida
+    conv = wk.live_item_from_followed if ad.id == "kick" else wt.live_item_from_followed
+    itens = [conv(i) for i in ad.get_followed()]
+    itens.sort(key=lambda i: (not i["live"], -(i["viewers"] or 0), i["channel"].lower()))
+    return [reg.cartao(i) for i in itens if i["channel_slug"]]
+
+
+def video_do_link(ad, reg: Registro, vid: str) -> dict:
+    info = _tenta(lambda: ad.video_details(vid), {}) or {}
+    return reg.cartao({**_yt_item({**info, "video_id": vid, "live": bool(info.get("is_live"))}), "id": vid})
+
+
+def ler_abertura(valor: str) -> tuple[str, str, str] | None:
+    """Canal/vídeo da linha de comando -> ("video"|"canal"|"busca", plataforma, alvo)."""
+    valor = (valor or "").strip().lstrip("@/")
+    if not valor:
+        return None
+    plataforma, _, resto = valor.partition(":")
+    plataforma = plataforma.lower()
+    if plataforma in ("kick", "twitch", "youtube") and resto:
+        alvo = resto.strip().strip("/")
+    else:
+        link = ler_link(valor)
+        if link:
+            return link
+        plataforma, alvo = ("youtube", valor) if "youtube.com" in valor.lower() or ID_VIDEO.fullmatch(valor) else ("kick", valor)
+    if not alvo:
+        return None
+    link = ler_link(alvo)
+    if link:
+        return link
+    if plataforma != "youtube":
+        return "canal", plataforma, alvo.lower() if plataforma == "twitch" else alvo
+    if ID_VIDEO.fullmatch(alvo):
+        return "video", "youtube", alvo
+    if "@" in alvo or "/channel/" in alvo or re.fullmatch(r"UC[\w-]{22}", alvo):
+        return "canal", "youtube", alvo
+    return "busca", "youtube", alvo
+
+
+def ler_link(texto: str) -> tuple[str, str, str] | None:
+    """URL colada na busca -> ("video"|"canal", plataforma, alvo)."""
+    texto = texto.strip()
+    m = YT_LINK.search(texto)
+    if m:
+        return "video", "youtube", m.group(1)
+    m = CANAL_LINK.search(texto)
+    if m and m.group(2).lower() not in RESERVADOS:
+        return "canal", "kick" if "kick" in m.group(1).lower() else "twitch", m.group(2).lower()
+    return None

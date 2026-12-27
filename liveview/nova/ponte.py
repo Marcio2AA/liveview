@@ -1,0 +1,549 @@
+"""Ponte entre a página HTML e o motor do LiveView.
+
+A página chama `chamar(metodo, argumentos_json, id)` e recebe tudo por um único sinal,
+`evento(nome, dados_json)`. Cada comando é um método `m_*` da `Ponte`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+
+from .. import __version__, config
+from ..multiview import SPEED_OPTIONS, MultiViewWidget
+from ..platforms.base import StreamRequest
+from ..platforms.kick import KickAdapter
+from ..platforms.twitch import TwitchAdapter
+from ..platforms.youtube import YouTubeAdapter
+from ..playerpage import LIVE_CHECK_INTERVAL_MS, GlobalAdapter
+from ..workers import run_async
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
+
+from . import itens
+from .conversa import Conversa
+
+ERRO_SESSAO = re.compile(r"sess[aã]o.*expirou|unauth|forbidden|autenticad", re.I)
+
+
+class Canal(QObject):
+    """O único objeto que a interface enxerga.
+
+    Fica separado da `Ponte` porque o PySide refaz o metaobjeto de um QObject quando um método
+    dele é ligado a um sinal depois de criado; o QWebChannel então deixa de entregar os sinais.
+    Não ligue métodos desta classe a sinal nenhum.
+    """
+
+    evento = Signal(str, str)
+
+    def __init__(self, ponte) -> None:
+        super().__init__(ponte)
+        self._ponte = ponte
+
+    @Slot(str, str, int)
+    def chamar(self, metodo: str, argumentos: str, ident: int) -> None:
+        self._ponte.chamar(metodo, argumentos, ident)
+
+
+class Ponte(QObject):
+    def __init__(self, janela, abrir: str = "") -> None:
+        super().__init__(janela)
+        self.canal = Canal(self)
+        self.janela = janela
+        self._abrir = itens.ler_abertura(abrir)
+        self._validadas: set[str] = set()
+        self._renovando: set[str] = set()
+        self.registro = itens.Registro()
+        self.adaptadores: dict = {}
+        for classe in (KickAdapter, TwitchAdapter, YouTubeAdapter):
+            ad = classe()
+            try:
+                ad.load_saved_account()
+            except Exception:  # noqa: BLE001
+                pass
+            self.adaptadores[ad.id] = ad
+        self.conversas: dict[int, Conversa] = {}
+        self._ocupadas: set[int] = set()
+        self._estado_ant = self._tempo_ant = ""
+        self._login_aberto = False
+
+        mv = self.mv = MultiViewWidget(GlobalAdapter(self.adaptadores), janela)
+        mv._autohide_enabled = False
+        mv._apply_autohide()
+        mv.bar.hide()
+        mv.hide()
+        mv._volume = int(config.load_settings().get("volume", 100))
+        resolve = mv._run_resolve
+
+        def resolve_do_inicio(*a, initial, start_pos, **k) -> None:
+            # a gravação de uma live ainda no ar abriria no fim: o mpv só respeita um início explícito
+            if initial and a[2].kind == "vod":
+                start_pos = 0.6
+            resolve(*a, initial=initial, start_pos=start_pos, **k)
+
+        mv._run_resolve = resolve_do_inicio
+        mv.loadStarted.connect(self._carregando)
+        mv.streamStarted.connect(lambda i, req, _p: self._abre_conversa(i, req))
+        mv.slotClosed.connect(self._fechou)
+        mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
+        mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
+        mv.toastRequested.connect(self.aviso)
+        mv.fullscreenRequested.connect(janela.alterna_cheia)
+        mv.selectionChanged.connect(self._selecao)
+        for sinal in (mv.streamReloaded, mv.emptyChanged):
+            sinal.connect(self.agenda_estado)
+        for s in mv.slots:
+            s.activated.connect(lambda i: self.emite("clique", {"tela": i}))
+            s.statusChanged.connect(lambda i, _s: QTimer.singleShot(0, lambda: self._so_audio(i)))
+            for sinal in (s.statusChanged, s.player.pauseChanged, s.player.volumeChanged, s.player.muteChanged):
+                sinal.connect(self.agenda_estado)
+
+        self._junta = QTimer(self)
+        self._junta.setSingleShot(True)
+        self._junta.setInterval(40)
+        self._junta.timeout.connect(self._envia_estado)
+        self._relogio = QTimer(self)
+        self._relogio.setInterval(500)
+        self._relogio.timeout.connect(self._envia_tempo)
+        self._vivas = QTimer(self)
+        self._vivas.setInterval(LIVE_CHECK_INTERVAL_MS)
+        self._vivas.timeout.connect(self._confere_lives)
+        self._vivas.start()
+
+    @staticmethod
+    def _e_so_audio(s) -> bool:
+        v = next((v for v in (s.plan.variants if s.plan else ()) if v.id == s.variant_id), None)
+        return bool(v and (v.extra.get("audio_only") or "áudio" in v.label.lower()))
+
+    def _so_audio(self, tela: int) -> None:
+        s = self.mv.slots[tela]
+        if s.occupied and s.status == "playing" and s.request is not None and self._e_so_audio(s):
+            s._show_placeholder("Somente áudio", s.request.channel or s.request.title)
+
+    # ---- saída ---------------------------------------------------------------
+    def emite(self, nome: str, dados) -> None:
+        self.canal.evento.emit(nome, json.dumps(dados, ensure_ascii=False))
+
+    def aviso(self, texto: str, tom: str = "info") -> None:
+        if texto:
+            self.emite("aviso", {"texto": str(texto)[:260], "tom": tom})
+
+    def agenda_estado(self, *_a) -> None:
+        if not self._junta.isActive():
+            self._junta.start()
+
+    def _conta(self, ad) -> dict | None:
+        return {"nome": ad.display_name(), "avatar": str((ad.account or {}).get("avatar") or "")} if ad.account else None
+
+    def _envia_estado(self) -> None:
+        mv, telas = self.mv, []
+        for s in mv.slots:
+            if not s.occupied or s.request is None:
+                continue
+            r = s.request
+            estado = "paused" if s.status == "playing" and s.player.paused else s.status
+            telas.append({
+                "tela": s.idx, "sel": s.idx == mv.selected, "estado": estado, "soaudio": self._e_so_audio(s), "erro": s.last_error,
+                "titulo": r.title, "canal": r.channel or r.channel_slug, "plataforma": r.platform,
+                "ref": r.channel_slug or r.channel_id, "avatar": r.avatar, "categoria": str(r.extra.get("category") or ""),
+                "aovivo": bool(s.plan.is_live) if s.plan else r.live, "link": r.share_url(),
+                "pronta": bool(s._started and s.plan and s.status not in ("error", "resolving", "loading")),
+            })
+        s = mv.selected_slot()
+        plano = s.plan if s.occupied else None
+        dados = {
+            "telas": telas, "volume": mv._volume, "mudo": mv._muted, "destaque": mv.video_area.mode == "focus",
+            "cheia": self.janela.cheia, "barra": self.janela.barra_visivel,
+            "qualidades": ([{"id": "", "nome": "Automática"}] + [{"id": v.id, "nome": v.label} for v in plano.variants]) if plano else [],
+            "qualidade": (s.variant_id or "") if plano else "",
+            "audios": [{"id": a.id, "nome": a.label} for a in plano.audio_tracks] if plano else [],
+            "audio": (s.audio_id or plano.selected_audio or "") if plano else "",
+            "velocidades": list(SPEED_OPTIONS), "velocidade": float(s.speed or 1),
+            "contas": {k: self._conta(ad) for k, ad in self.adaptadores.items()},
+        }
+        r = s.request if s.occupied else None
+        self.janela.titulo((r.channel or r.channel_slug or r.title) if r else "")
+        texto = json.dumps(dados, ensure_ascii=False)
+        if texto != self._estado_ant:
+            self._estado_ant = texto
+            self.canal.evento.emit("estado", texto)
+        if telas and not self._relogio.isActive():
+            self._relogio.start()
+        elif not telas:
+            self._relogio.stop()
+
+    def _envia_tempo(self) -> None:
+        s = self.mv.selected_slot()
+        if not s.occupied or s.plan is None or s.plan.is_live:
+            return
+        texto = json.dumps({"pos": int(s.player.time_pos or 0), "dur": int(s.player.duration or s.plan.duration or 0)})
+        if texto != self._tempo_ant:
+            self._tempo_ant = texto
+            self.canal.evento.emit("tempo", texto)
+
+    # ---- entrada ---------------------------------------------------------------
+    def chamar(self, metodo: str, argumentos: str, ident: int) -> None:
+        fn = getattr(self, "m_" + metodo, None)
+        try:
+            args = json.loads(argumentos) if argumentos else []
+            if fn is None:
+                raise ValueError(f"comando desconhecido: {metodo}")
+            fn(ident, *args)
+        except Exception as exc:  # noqa: BLE001 - um comando ruim não derruba a janela
+            self._falha(ident, str(exc))
+
+    def _responde(self, ident: int, dados=None) -> None:
+        if ident:
+            self.emite("resposta", {"id": ident, "ok": True, "dados": dados})
+
+    def _falha(self, ident: int, erro: str) -> None:
+        if re.search(r"not found", str(erro), re.I):
+            erro = "Canal ou vídeo não encontrado."
+        if ident:
+            self.emite("resposta", {"id": ident, "ok": False, "erro": str(erro)[:300] or "Não foi possível carregar."})
+
+    def _busca(self, ident: int, plataforma: str, fn) -> None:
+        ad = self.adaptadores[plataforma]
+
+        def falhou(msg, _tb) -> None:
+            if ad.account and ERRO_SESSAO.search(msg or ""):
+                self._sessao_invalida(plataforma)
+            self._falha(ident, msg)
+
+        run_async(lambda: fn(ad), on_done=lambda d: self._responde(ident, d), on_error=falhou)
+
+    # navegação
+    def m_iniciar(self, ident) -> None:
+        s = config.load_settings()
+        abrir, self._abrir = self._abrir, None
+        self._responde(ident, {
+            "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
+            "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
+            "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
+        })
+        self._estado_ant = ""
+        self.agenda_estado()
+        self._mostra_conversa()          # a página pode ter sido recarregada com uma live aberta
+        for i, p in enumerate(self.adaptadores):
+            QTimer.singleShot(600 + 700 * i, lambda p=p: self._valida_sessao(p))
+
+    def m_plataforma(self, ident, plataforma: str) -> None:
+        config.save_settings({**config.load_settings(), "last_platform": plataforma})
+        self._responde(ident)
+
+    def m_vitrine(self, ident, plataforma: str) -> None:
+        self._busca(ident, plataforma, lambda ad: itens.vitrine(ad, self.registro))
+
+    def m_canal(self, ident, plataforma: str, ref: str) -> None:
+        self._busca(ident, plataforma, lambda ad: itens.canal(ad, self.registro, ref))
+
+    def m_seguidos(self, ident, plataforma: str) -> None:
+        self._busca(ident, plataforma, lambda ad: itens.seguidos(ad, self.registro))
+
+    def m_buscar(self, ident, plataforma: str, termo: str) -> None:
+        link = itens.ler_link(termo)
+        if link and link[0] == "video":
+            self._busca(ident, "youtube", lambda ad: {"abrir": itens.video_do_link(ad, self.registro, link[2])["chave"]})
+        elif link:
+            self._responde(ident, {"canal": {"plataforma": link[1], "ref": link[2]}})
+        else:
+            self._busca(ident, plataforma, lambda ad: itens.buscar(ad, self.registro, termo))
+
+    def m_seguir(self, ident, plataforma: str, ref: str, seguir: bool) -> None:
+        def faz(ad):
+            if plataforma == "youtube":
+                return bool(ad.set_subscription(ref, seguir))
+            alvo = ad.get_channel(ref).get("id") if plataforma == "twitch" else ref
+            (ad.follow if seguir else ad.unfollow)(str(alvo))
+            return seguir
+        self._busca(ident, plataforma, faz)
+
+    # reprodução
+    def m_tocar(self, ident, chave: str, nova: bool = False) -> None:
+        item = self.registro.pega(chave)
+        if item is None:
+            raise ValueError("Esse item não está mais na lista. Atualize a página.")
+        req = self.adaptadores[item["platform"]].request_from_item(item)
+        tela = self.mv.add_to_multiview(req) if nova else self._toca_na_atual(req)
+        self.agenda_estado()
+        self._responde(ident, tela)
+
+    def _toca_na_atual(self, req) -> int | None:
+        aberta = self.mv.find_slot_for_request(req)
+        if aberta is not None and self.mv.slots[aberta].status not in ("error", "ended"):
+            self.mv.select_slot(aberta)
+            return aberta
+        return self.mv.load_stream(req)
+
+    def m_selecionar(self, _id, tela: int) -> None:
+        self.mv.select_slot(int(tela))
+
+    def m_fechar(self, _id, tela: int) -> None:
+        self.mv.close_slot(int(tela))
+
+    def m_recarregar(self, _id, tela: int) -> None:
+        s = self.mv.slots[int(tela)]
+        if s.occupied and s.plan is not None and s.status not in ("error", "ended", "resolving"):
+            self.mv.reload_slot(int(tela), variant_id=None, audio_id=None)   # mantém qualidade e posição
+        elif s.occupied and s.request is not None:
+            self.mv.load_stream(s.request, slot=int(tela))
+
+    def m_pausar(self, _id) -> None:
+        self.mv._toggle_play()
+        self.agenda_estado()
+
+    def m_mudo(self, _id) -> None:
+        self.mv._toggle_mute()
+        self.agenda_estado()
+
+    def m_volume(self, _id, valor: float) -> None:
+        self.mv._on_volume_slider(max(0, min(100, round(valor))))
+        self.agenda_estado()
+
+    def m_volume_passo(self, ident, passo: float) -> None:
+        self.m_volume(ident, self.mv._volume + passo)
+
+    def m_posicao(self, _id, segundos: float) -> None:
+        s = self.mv.selected_slot()
+        if s.occupied and s._started and s.plan and not s.plan.is_live and math.isfinite(segundos):
+            s.player.seek(max(0.0, float(segundos)))
+
+    def m_pular(self, _id, segundos: float) -> None:
+        self.mv._seek_relative(float(segundos))
+
+    def m_rever(self, _id) -> None:
+        self.mv._replay_selected()
+
+    def m_qualidade(self, _id, valor: str) -> None:
+        s = self.mv.selected_slot()
+        if (valor or None) != s.variant_id and s.occupied and s.plan is not None:
+            self.mv.reload_slot(s.idx, variant_id=valor or None, audio_id=s.audio_id, variant_changed=True)
+
+    def m_audio(self, _id, valor: str) -> None:
+        s = self.mv.selected_slot()
+        if valor != s.audio_id:
+            self.mv.reload_slot(s.idx, variant_id=s.variant_id, audio_id=valor, audio_changed=True)
+
+    def m_velocidade(self, _id, valor: float) -> None:
+        self.mv._on_speed_changed(SPEED_OPTIONS.index(float(valor)))
+        self.agenda_estado()
+
+    def m_destaque(self, _id) -> None:
+        self.mv._toggle_layout_mode()
+        self.agenda_estado()
+
+    def m_cheia(self, _id) -> None:
+        self.janela.alterna_cheia()
+
+    def m_video(self, _id, x: float, y: float, w: float, h: float, visivel: bool) -> None:
+        self.janela.posiciona_video(x, y, w, h, visivel)
+
+    def m_link(self, _id, url: str) -> None:
+        if str(url).startswith(("https://", "http://")):
+            QDesktopServices.openUrl(QUrl(url))
+
+    def m_copiar(self, _id, texto: str) -> None:
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(str(texto))
+
+    # contas
+    def m_entrar(self, _id, plataforma: str) -> None:
+        QTimer.singleShot(0, lambda: self._login(plataforma))   # exec() fora da chamada da interface
+
+    def _login(self, plataforma: str) -> None:
+        if self._login_aberto:
+            return
+        from ..auth import LoginDialog
+        ad = self.adaptadores[plataforma]
+        self._login_aberto = True
+        self.janela.sai_da_cheia()
+        dlg = LoginDialog(ad.login_spec(), self.janela, loader=self.janela.loader)
+        dlg.authenticated.connect(self._entrou)
+        try:
+            dlg.exec()
+        finally:
+            self._login_aberto = False
+            dlg.deleteLater()
+
+    def _entrou(self, plataforma: str, credenciais: dict, conta: dict) -> None:
+        ad = self.adaptadores[plataforma]
+        try:
+            ad.apply_login(credenciais, conta)
+        except Exception as exc:  # noqa: BLE001
+            self.aviso(f"Login aceito, mas a sessão não foi salva: {exc}", "erro")
+        self._conta_mudou(plataforma)
+        self.aviso(f"Conectado ao {ad.name} como {ad.display_name()}")
+
+    def m_sair(self, _id, plataforma: str) -> None:
+        self.adaptadores[plataforma].logout()
+        self._conta_mudou(plataforma)
+
+    def _valida_sessao(self, plataforma: str) -> None:
+        """Confere uma vez por execução se a conta salva ainda vale (igual à interface atual)."""
+        ad = self.adaptadores[plataforma]
+        if ad.account is None or plataforma in self._validadas:
+            return
+        self._validadas.add(plataforma)
+        antes = ad.account
+
+        def feito(conta) -> None:
+            if ad.account is not antes:
+                return                       # entrou ou saiu enquanto a conferência rodava
+            if isinstance(conta, dict) and conta:
+                ad.account = conta
+                if conta != antes:
+                    self._conta_mudou(plataforma)
+            else:
+                self._sessao_expirou(plataforma)
+
+        run_async(ad.validate_session, on_done=feito, on_error=lambda *_a: self._validadas.discard(plataforma))
+
+    def _sessao_invalida(self, plataforma: str) -> None:
+        """Um pedido foi recusado: tenta renovar a sessão antes de pedir novo login."""
+        ad = self.adaptadores[plataforma]
+        if not ad.account or plataforma in self._renovando:
+            return
+        self._renovando.add(plataforma)
+        antes = ad.account
+
+        def feito(ok) -> None:
+            self._renovando.discard(plataforma)
+            if ok and ad.account:
+                self._conta_mudou(plataforma)
+            elif ad.account is antes:
+                self._sessao_expirou(plataforma)
+
+        def falhou(*_a) -> None:
+            self._renovando.discard(plataforma)
+            if ad.account is antes:
+                self.aviso(f"Não foi possível renovar agora a sessão do {ad.name}. Tentando de novo na próxima ação.", "erro")
+
+        run_async(ad.recover_session, on_done=feito, on_error=falhou)
+
+    def _sessao_expirou(self, plataforma: str) -> None:
+        self.adaptadores[plataforma].logout()
+        self._conta_mudou(plataforma)
+        self.aviso(f"Sua sessão do {self.adaptadores[plataforma].name} expirou. Entre na sua conta novamente.", "erro")
+
+    def _conta_mudou(self, plataforma: str) -> None:
+        for c in list(self.conversas.values()):
+            if c.adapter.platform == plataforma:
+                req = self.mv.slots[c.tela].request
+                if req is not None:
+                    self._abre_conversa(c.tela, req)
+        self.agenda_estado()
+        self.emite("conta", {"plataforma": plataforma})
+
+    # ---- chat --------------------------------------------------------------------
+    def _carregando(self, tela: int, _req) -> None:
+        self._fecha_conversa(tela)
+        self._mostra_conversa()
+        self.agenda_estado()
+
+    def _selecao(self, _tela: int) -> None:
+        self._tempo_ant = ""
+        self._mostra_conversa()
+        self.agenda_estado()
+
+    def _fechou(self, tela: int) -> None:
+        self._fecha_conversa(tela)
+        self._mostra_conversa()
+        if self.mv.is_empty():
+            self.janela.sai_da_cheia()
+        self.agenda_estado()
+
+    def _fecha_conversa(self, tela: int) -> None:
+        c = self.conversas.pop(tela, None)
+        if c is not None:
+            c.fechar()
+
+    def _abre_conversa(self, tela: int, req: StreamRequest) -> None:
+        self._fecha_conversa(tela)
+        ad = self.adaptadores[req.platform]
+        try:
+            chat = ad.create_chat(req)
+        except Exception:  # noqa: BLE001
+            chat = None
+        if chat is not None:
+            canal = req.chat.get("channel")
+            canal = dict(canal if isinstance(canal, dict) else req.chat)
+            for k, v in {"slug": req.channel_slug, "username": req.channel or req.channel_slug,
+                         "title": req.title, "id": req.channel_id}.items():
+                if not canal.get(k):
+                    canal[k] = v
+            if req.platform == "youtube":
+                canal["video_id"] = canal.get("video_id") or req.id
+                canal["channel_id"] = canal.get("channel_id") or req.channel_id
+            c = Conversa(tela, chat, canal, ad.account, self)
+            self.conversas[tela] = c
+            c.novas.connect(lambda t, m: self._se_atual(t, "chat", {"tela": t, "novas": m}))
+            c.apagada.connect(lambda t, i: self._se_atual(t, "chat-apaga", {"tela": t, "id": i}))
+            c.limpa.connect(lambda t: self._se_atual(t, "chat-limpa", {"tela": t}))
+            c.mudou.connect(self._resumo)
+            c.encerrada.connect(self._chat_acabou)
+            c.sessaoInvalida.connect(lambda _m, p=req.platform: self._sessao_invalida(p))
+            c.aviso.connect(lambda m: self.aviso(m, "erro"))
+        if tela == self.mv.selected:
+            self._mostra_conversa()
+
+    def _se_atual(self, tela: int, nome: str, dados: dict) -> None:
+        if tela == self.mv.selected:
+            self.emite(nome, dados)
+
+    def _resumo(self, tela: int) -> None:
+        c = self.conversas.get(tela)
+        if c is not None:
+            self._se_atual(tela, "chat-info", c.resumo())
+
+    def _mostra_conversa(self) -> None:
+        c = self.conversas.get(self.mv.selected)
+        self.emite("chat-abre", {**c.resumo(), "mensagens": c.mensagens()} if c else None)
+
+    def _chat_acabou(self, tela: int, motivo: str) -> None:
+        s = self.mv.slots[tela]
+        if s.occupied and s.plan is not None and s.plan.is_live and s.request.kind == "live":
+            self.mv.end_live_slot(tela, motivo)
+        else:
+            QTimer.singleShot(0, lambda: (self._fecha_conversa(tela), self._mostra_conversa()))
+
+    def m_enviar(self, ident, texto: str) -> None:
+        c = self.conversas.get(self.mv.selected)
+        if c is None or not c.conta:
+            raise ValueError("Entre na sua conta para participar do chat.")
+        c.enviar(str(texto))
+        self._responde(ident)
+
+    def m_emotes(self, ident) -> None:
+        c = self.conversas.get(self.mv.selected)
+        self._responde(ident, c.emotes() if c else [])
+
+    # ---- lives que terminam ------------------------------------------------------
+    def _confere_lives(self) -> None:
+        for i, s in enumerate(self.mv.slots):
+            if not s.occupied or s.request is None or s.request.kind != "live" or i in self._ocupadas:
+                continue
+            ad, req, g = self.adaptadores[s.request.platform], s.request, s.generation
+            self._ocupadas.add(i)
+
+            def feito(viva, i=i, req=req, g=g) -> None:
+                self._ocupadas.discard(i)
+                t = self.mv.slots[i]
+                if viva is False and t.occupied and t.generation == g and t.request is req:
+                    self.mv.end_live_slot(i)
+
+            run_async(lambda ad=ad, req=req: ad.is_live(req), on_done=feito,
+                      on_error=lambda *_a, i=i: self._ocupadas.discard(i))
+
+    def encerrar(self) -> None:
+        for t in (self._junta, self._relogio, self._vivas):
+            t.stop()
+        config.save_settings({**config.load_settings(), "volume": self.mv._volume})
+        for tela in list(self.conversas):
+            self._fecha_conversa(tela)
+        self.mv.shutdown()
+        try:
+            from ..adblock import shutdown_proxy
+            shutdown_proxy()
+        except Exception:  # noqa: BLE001
+            pass

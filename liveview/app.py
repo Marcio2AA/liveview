@@ -39,6 +39,19 @@ def _build_app_icon():
     return QIcon(pix)
 
 
+def _load_new_interface():
+    """Classe da janela nova, ou None (abre a atual) se o QtWebEngine não estiver instalado.
+
+    O QtWebEngine precisa ser importado antes de o QApplication existir.
+    """
+    try:
+        from .nova.janela import Janela
+    except ImportError as exc:
+        print(f"A interface nova precisa do QtWebEngine ({exc}). Abrindo a interface atual.", file=sys.stderr)
+        return None
+    return Janela
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="liveview",
@@ -49,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Canal/vídeo para abrir ao iniciar (ex.: xqc, twitch:alanzoka, youtube:dQw4w9WgXcQ ou uma URL)",
     )
     parser.add_argument("--channel", "-c", dest="channel_opt", default="", help="Canal/vídeo para abrir ao iniciar")
+    parser.add_argument(
+        "--nova-interface", action="store_true",
+        help="Abre a interface nova, ainda em construção (a atual continua sendo a padrão)",
+    )
     parser.add_argument("--version", action="store_true", help="Mostra a versão e sai")
     parser.add_argument(
         "--self-test", nargs="?", const="", default=None, metavar="MIDIA",
@@ -114,8 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
+    nova = _load_new_interface() if args.nova_interface else None
     try:
         QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+        if nova is not None:
+            # a janela nativa do vídeo não pode transformar a página em janela nativa também
+            QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
     except Exception:  # noqa: BLE001
         pass
     app = QApplication(sys.argv[:1])
@@ -135,7 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001
         pass
 
-    from .mainwindow import MainWindow
+    if nova is None:
+        from .mainwindow import MainWindow
+    else:
+        MainWindow = nova
 
     # Permite Ctrl+C no terminal encerrando o app de forma limpa.
     try:
@@ -150,4 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(startup_channel=startup_channel)
     app.aboutToQuit.connect(window.shutdown)
     window.show()
-    return int(app.exec())
+    code = int(app.exec())
+    if nova is not None:
+        window.libera_pagina()
+    return code
