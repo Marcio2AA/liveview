@@ -2,13 +2,13 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 93 sim, 23 parcial, 71 não.**
+**187 funções: 94 sim, 22 parcial, 71 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
 | App e janela | 11 | 3 | 4 | 18 |
 | Contas | 8 | 2 | 2 | 12 |
-| Navegação Kick | 8 | 4 | 16 | 28 |
+| Navegação Kick | 9 | 3 | 16 | 28 |
 | Twitch | 7 | 1 | 8 | 16 |
 | YouTube | 8 | 4 | 10 | 22 |
 | Player | 19 | 1 | 4 | 24 |
@@ -18,7 +18,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
 | Atualização | 0 | 0 | 6 | 6 |
-| **Total** | **93** | **23** | **71** | **187** |
+| **Total** | **94** | **22** | **71** | **187** |
 
 ## Como usar
 
@@ -83,7 +83,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Lives da categoria: ordem (Mais espectadores, Recomendadas) | `workspace_kick.py:232` | não |
 | Página Seguindo com todos os canais, ao vivo primeiro | `workspace_kick.py:248` | parcial: há uma fila horizontal na página inicial, sem título, categoria nem Nova tela |
 | Lista de seguidos renovada sozinha (60 s e ao voltar para o app) | `mainwindow.py:104`, `mainwindow.py:587` | parcial: renova a cada 90 s; falta renovar ao voltar o foco |
-| Canal seguido: tocar, abrir a página do canal ou abrir em nova tela pela lista | `sidebar.py:142`, `sidebar.py:149` | parcial: ao vivo só toca, offline só abre o canal; falta Nova tela |
+| Canal seguido: tocar, abrir a página do canal ou abrir em nova tela pela lista | `sidebar.py:142`, `sidebar.py:149` | sim |
 | Canal que está tocando marcado na lista de seguidos | `sidebar.py:557` | não |
 | Lista de seguidos: textos de "sem conta" e "não segue ninguém" | `mainwindow.py:579` | não: a área fica vazia, sem explicação |
 | Lista de seguidos: erro com nova tentativa | `mainwindow.py:769` | sim |

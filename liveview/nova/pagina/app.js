@@ -89,6 +89,7 @@ function recebeEstado(d) {
   pinta();
 }
 function mostra(v) {
+  fechaMenu();
   A.vista = v === "player" && A.st.telas.length ? "player" : "inicio";
   if (document.activeElement) document.activeElement.blur();
   pinta();
@@ -218,6 +219,34 @@ function pintaCanal(d) {
   $("corpo").replaceChildren(...(d.aovivo ? [e("h2", {}, "Ao vivo agora"), grade([d.aovivo])] : []), e("h2", {}, d.itens.length ? "Vídeos" : d.falhou ? "Os vídeos deste canal não carregaram. Atualize a página para tentar de novo." : "Nenhum vídeo publicado neste canal."), grade(d.itens));
 }
 
+// com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
+function abreSeguido(c, botao) {
+  if (!c.aovivo) return abreCanal(c.plataforma, c.ref);
+  const { telas } = A.st, igual = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+  if (!telas.length || telas.some(t => t.plataforma === c.plataforma && igual(t.ref, c.ref))) return toca(c.chave);
+  const cheio = telas.length > 3;
+  abreMenu(botao, [
+    { icone: "mais", nome: cheio ? "Nova tela (limite de 4)" : "Abrir em nova tela", fora: cheio, faz: () => toca(c.chave, true) },
+    { icone: "play", nome: `Trocar ${A.sel ? A.sel.canal || "a tela atual" : "a tela atual"}`, faz: () => toca(c.chave) },
+    { icone: "conta", nome: "Ver canal", faz: () => abreCanal(c.plataforma, c.ref) }]);
+}
+let donoMenu = null;
+function abreMenu(botao, opcoes) {
+  const m = $("menu");
+  if (donoMenu === botao) return fechaMenu();
+  donoMenu = botao;
+  m.replaceChildren(...opcoes.map(o => e("button", { role: "menuitem", disabled: o.fora, onclick: () => { fechaMenu(); o.faz(); } }, ic(o.icone), e("span", {}, o.nome))));
+  m.hidden = false;
+  const b = botao.getBoundingClientRect(), r = m.getBoundingClientRect(), v = $("mini").getBoundingClientRect();
+  let x = Math.max(12, Math.min(b.x + b.width / 2 - r.width / 2, innerWidth - r.width - 12));
+  let y = b.bottom + 4 + r.height > innerHeight - 8 ? Math.max(8, b.y - r.height - 4) : b.bottom + 4;
+  // o minivídeo é nativo e ficaria por cima do menu
+  if (v.width && x + r.width > v.x && y + r.height > v.y && y < v.bottom) x = Math.max(12, v.x - r.width - 8);
+  m.style.left = x + "px"; m.style.top = y + "px";
+  m.querySelector("button:enabled").focus({ focusVisible: false });
+}
+function fechaMenu() { donoMenu = null; $("menu").hidden = true; }
+
 async function carregaSeguidos(limpa) {
   const p = A.plataforma, alvo = $("seguidos");
   if (limpa) alvo.replaceChildren();
@@ -226,7 +255,7 @@ async function carregaSeguidos(limpa) {
   if (p !== A.plataforma) return;
   if (erro) return alvo.replaceChildren(e("div.faixa", {}, e("span", {}, `Os canais seguidos não carregaram. ${erro}`), e("button.bt", { onclick: () => carregaSeguidos() }, "Tentar de novo")));
   const rolagem = alvo.querySelector(".fila")?.scrollLeft || 0;
-  alvo.replaceChildren(...(lista.length ? [e("h2", {}, p === "youtube" ? "Inscrições" : "Canais seguidos"), e("div.fila", {}, lista.map(c => e("button.pessoa" + (c.aovivo ? ".on" : ".off"), { title: c.titulo || c.canal, onclick: () => c.aovivo ? toca(c.chave) : abreCanal(c.plataforma, c.ref) }, avatar(c.avatar, c.canal), e("b", {}, c.canal), e("small", {}, c.aovivo ? c.numero || "ao vivo" : "offline"))))] : []));
+  alvo.replaceChildren(...(lista.length ? [e("h2", {}, p === "youtube" ? "Inscrições" : "Canais seguidos"), e("div.fila", {}, lista.map(c => e("button.pessoa" + (c.aovivo ? ".on" : ".off"), { title: c.titulo || c.canal, "aria-haspopup": c.aovivo ? "menu" : null, onclick: ev => abreSeguido(c, ev.currentTarget) }, avatar(c.avatar, c.canal), e("b", {}, c.canal), e("small", {}, c.aovivo ? c.numero || "ao vivo" : "offline"))))] : []));
   if (rolagem) alvo.querySelector(".fila").scrollLeft = rolagem;
 }
 
@@ -272,7 +301,7 @@ function insere(t) { const i = $("msg"); i.value += (i.value && !i.value.endsWit
 
 // ---- teclado ----
 function atalho(t) {
-  if (t === "esc") { if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
+  if (t === "esc") { if (donoMenu) fechaMenu(); else if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
   if (!A.sel) return;
   const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], r: ["rever"], p: ["pip"], n: ["estatisticas"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
   if (passo) manda(...passo);
@@ -316,6 +345,9 @@ function liga() {
   const cx = $("mensagens"); cx.onscroll = () => { grudado = cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40; $("novasBt").hidden = grudado; };
   cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
   $("inicio").onscroll = () => { const y = $("inicio").scrollTop; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
+  addEventListener("pointerdown", ev => { if (donoMenu && !$("menu").contains(ev.target) && !donoMenu.contains(ev.target)) fechaMenu(); });
+  addEventListener("scroll", () => { if (donoMenu) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
+  $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
   new ResizeObserver(() => { if (grudado) cx.scrollTop = cx.scrollHeight; }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (logado()) carregaSeguidos(); }, 90000);
