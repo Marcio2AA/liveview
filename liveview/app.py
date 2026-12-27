@@ -89,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"LiveView {__version__}")
         return 0
+    if args.self_test is not None and args.nova_interface:
+        from .nova.autoteste import roda
+
+        return roda(args.self_test, args.self_test_out)
     if args.self_test is not None:
         from .selftest import run_selftest
 

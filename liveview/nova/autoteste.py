@@ -1,0 +1,112 @@
+"""Autoteste da interface nova: `liveview --nova-interface --self-test [MIDIA]`.
+
+Abre a janela com uma plataforma de mentira (sem rede e sem as contas do usuário), espera a página
+desenhar os cartões e, com um vídeo local, clica em um deles e confere se a imagem aparece no lugar
+que a página pediu. Roda no CI e nos pacotes de Linux, Windows e macOS.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+
+
+def roda(midia: str, saida: str = "") -> int:
+    r: dict = {"ok": False, "sistema": sys.platform, "etapa": "abrir"}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as pasta:
+        os.environ["LIVEVIEW_CONFIG_DIR"] = pasta
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        if os.environ["QT_QPA_PLATFORM"] == "offscreen":
+            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")   # não há tela para a GPU
+        os.environ.setdefault("LIVEVIEW_VIDEO_BACKEND", "libmpv")   # no Linux o mpv externo exige X11
+        try:
+            _testa(midia, r)
+        except Exception as exc:  # noqa: BLE001
+            r["erro"] = f"{type(exc).__name__}: {exc}"
+    if saida:
+        with open(saida, "w", encoding="utf-8") as fh:
+            json.dump(r, fh, ensure_ascii=False, indent=2)
+    print("SELFTEST " + json.dumps(r, ensure_ascii=False), flush=True)
+    return 0 if r["ok"] else 1
+
+
+def _testa(midia: str, r: dict) -> None:
+    if midia and not os.path.isfile(midia):
+        raise FileNotFoundError(midia)
+    from .janela import Janela                       # o QtWebEngine vem antes do QApplication
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from ..platforms.base import PlaybackPlan, StreamRequest
+    from . import itens, ponte
+
+    class Plataforma:
+        color, account = "#53fc18", None
+
+        def load_saved_account(self): return None
+        def request_from_item(self, i): return StreamRequest(platform=i["platform"], kind="vod", id=i["id"], title=i["title"], channel="teste")
+        def resolve(self, _req, **_k): return PlaybackPlan(url=os.path.abspath(midia), is_live=False, title="Vídeo de teste")
+        def create_chat(self, _req): return None
+        def is_live(self, _req): return True
+
+    def plataforma(ident):
+        return type(ident, (Plataforma,), {"id": ident, "name": ident.title()})
+
+    ponte.KickAdapter, ponte.TwitchAdapter, ponte.YouTubeAdapter = map(plataforma, ("kick", "twitch", "youtube"))
+    itens.seguidos = lambda _ad, _reg: []
+    itens.vitrine = lambda ad, reg: {"titulo": "Teste", "itens": [
+        reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in range(3)]}
+
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
+    QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    janela = Janela()
+    janela.resize(1200, 760)
+    janela.show()
+
+    def espera(etapa: str, pronto, prazo: float = 30.0):
+        r["etapa"] = etapa
+        fim = time.monotonic() + prazo
+        while time.monotonic() < fim:
+            app.processEvents()
+            valor = pronto()
+            if valor:
+                return valor
+            time.sleep(0.02)
+        raise TimeoutError(f"não terminou: {etapa}")
+
+    def js(codigo: str):
+        caixa: list = []
+        janela._pagina.runJavaScript(codigo, caixa.append)
+        espera(r["etapa"], lambda: caixa, 10)
+        return caixa[0]
+
+    try:
+        r["etapa"] = "página"
+        espera("página", lambda: js("document.querySelectorAll('.cartao').length") == 3)
+        r["cartoes"] = 3
+        if midia:
+            mv = janela.ponte.mv
+            js("document.querySelector('.cartao .capa').click()")
+            espera("vídeo tocando", lambda: mv.slots[0].status == "playing" and mv.isVisible())
+            lugar = json.loads(js("JSON.stringify(document.getElementById('palco').getBoundingClientRect())"))
+            g = mv.geometry()
+            r["pedido"], r["video"] = [round(lugar[k]) for k in ("x", "y", "width", "height")], [g.x(), g.y(), g.width(), g.height()]
+            r["etapa"] = "posição do vídeo"
+            if any(abs(a - b) > 2 for a, b in zip(r["pedido"], r["video"])):
+                raise AssertionError("o vídeo não está onde a página pediu")
+
+            def imagem() -> bool:
+                q = mv.grab().toImage()
+                return any(q.pixel(x, y) & 0xFFFFFF for x in range(20, q.width() - 20, 40) for y in range(20, q.height() - 20, 40))
+
+            espera("imagem do vídeo", imagem)
+            js("document.getElementById('fecharTela').click()")
+            espera("fechar a tela", lambda: mv.is_empty() and not mv.isVisible())
+        r["ok"], r["etapa"] = True, "fim"
+    finally:
+        janela.close()
+        janela.libera_pagina()

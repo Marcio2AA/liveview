@@ -192,6 +192,12 @@ if [ "$RC" -ne 0 ]; then
   exit "$RC"
 fi
 
+echo "== autoteste da interface nova (página + vídeo local)"
+if ! "$BIN" --nova-interface --self-test "$ROOT/tests/assets/sample.mp4"; then
+  echo "ERRO: autoteste da interface nova falhou" >&2
+  exit 1
+fi
+
 echo "== criando o DMG"
 STAGE="$WORK/dmg"
 rm -rf "$STAGE"
