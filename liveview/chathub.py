@@ -276,7 +276,8 @@ class ChatHub(QFrame):
             tab.set_active(s == slot)
         self._update_tabs_bar()
 
-    # redesenha as abas conforme o painel ativo e a contagem
+    # redesenha as abas conforme o painel ativo e a contagem (sem mostrar o painel: ele pode ter
+    # sido ocultado pelo usuário, e quem controla isso é o PlayerController)
     def _update_tabs_bar(self) -> None:
         if self._current is not None and self._current in self.tabs:
             tab = self.tabs[self._current]
@@ -293,7 +294,6 @@ class ChatHub(QFrame):
         self.tabs_hint.setText("")
         for tab in self.tabs.values():
             tab._update_label()
-        self.setVisible(bool(self.panels))
 
     # -- conta ---------------------------------------------------------------
     def set_account(self, account: dict | None, *, platform: str | None = None) -> None:
