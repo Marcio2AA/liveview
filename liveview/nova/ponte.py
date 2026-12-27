@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import traceback
 
-from .. import __version__, config
+from .. import __version__, config, relatorio
 from ..category_page import LANGUAGES
 from ..multiview import SPEED_OPTIONS, MultiViewWidget
 from ..platforms.base import StreamRequest
@@ -72,6 +73,7 @@ class Ponte(QObject):
                 pass
             self.adaptadores[ad.id] = ad
         self.conversas: dict[int, Conversa] = {}
+        self._no_chat: dict[int, tuple] = {}               # tela -> live ou vídeo que já mostrou o chat
         self._ocupadas: set[int] = set()
         self._pedidas: dict[int, tuple[str, int]] = {}     # tela -> qualidade pedida que ainda carrega
         self._estado_ant = self._tempo_ant = ""
@@ -118,7 +120,7 @@ class Ponte(QObject):
 
         mv._on_resolve_error = troca_falhou
         mv.loadStarted.connect(self._carregando)
-        mv.streamStarted.connect(lambda i, req, _p: self._abre_conversa(i, req))
+        mv.streamStarted.connect(lambda i, req, _p: (self._abre_conversa(i, req), self._chat_novo(i, req)))
         mv.slotClosed.connect(self._fechou)
         mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
         mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
@@ -236,6 +238,8 @@ class Ponte(QObject):
                 raise ValueError(f"comando desconhecido: {metodo}")
             fn(ident, *args)
         except Exception as exc:  # noqa: BLE001 - um comando ruim não derruba a janela
+            if isinstance(exc, relatorio.DE_PROGRAMA):
+                relatorio.registra(f"Comando {metodo}", exc, traceback.format_exc())
             self._falha(ident, str(exc))
 
     def _responde(self, ident: int, dados=None) -> None:
@@ -266,6 +270,7 @@ class Ponte(QObject):
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
             "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
+            "largura": config.load_settings().get("nova_chat_largura"),
             "contas": self._contas(), "ordens": itens.ORDENS,
             "idiomas": [[v, n] for n, v in LANGUAGES], "idiomasDestaque": [[v, n] for n, v in LANG_OPTIONS],
         })
@@ -687,7 +692,16 @@ class Ponte(QObject):
         self._mostra_conversa()
         self.agenda_estado()
 
+    def _chat_novo(self, tela: int, req: StreamRequest) -> None:
+        """Uma live nova sempre mostra o chat; recarregar a mesma respeita o chat oculto."""
+        chave = (req.platform, req.kind, req.id or req.channel_slug)
+        if self._no_chat.get(tela) != chave:
+            self._no_chat[tela] = chave
+            if tela in self.conversas:
+                self.emite("chat-novo", {})
+
     def _fechou(self, tela: int) -> None:
+        self._no_chat.pop(tela, None)
         self._fecha_conversa(tela)
         self._mostra_conversa()
         if self.mv.is_empty():
@@ -740,6 +754,8 @@ class Ponte(QObject):
 
     def _mostra_conversa(self) -> None:
         c = self.conversas.get(self.mv.selected)
+        for outra in self.conversas.values():
+            outra.na_tela(outra is c)
         self.emite("chat-abre", {**c.resumo(), "mensagens": c.mensagens()} if c else None)
 
     def _chat_acabou(self, tela: int, motivo: str) -> None:
@@ -759,6 +775,28 @@ class Ponte(QObject):
     def m_emotes(self, ident) -> None:
         c = self.conversas.get(self.mv.selected)
         self._responde(ident, c.emotes() if c else [])
+
+    def m_relatar(self, _ident) -> None:
+        relatorio.abre(self.janela, "nova")
+
+    def m_partes(self, ident, texto: str) -> None:
+        c = self.conversas.get(self.mv.selected)
+        self._responde(ident, c.partes(str(texto)) if c else None)
+
+    def m_esconder_fixada(self, _ident) -> None:
+        if c := self.conversas.get(self.mv.selected):
+            c.esconde_fixada()
+
+    def m_votar(self, _ident, opcao: int) -> None:
+        if c := self.conversas.get(self.mv.selected):
+            c.votar(int(opcao))
+
+    def m_esconder_enquete(self, _ident) -> None:
+        if c := self.conversas.get(self.mv.selected):
+            c.esconde_enquete()
+
+    def m_largura(self, _ident, px: int) -> None:
+        config.save_settings({**config.load_settings(), "nova_chat_largura": max(300, min(460, int(px)))})
 
     # ---- lives que terminam ------------------------------------------------------
     def _confere_lives(self) -> None:

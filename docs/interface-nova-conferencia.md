@@ -2,11 +2,11 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 145 sim, 12 parcial, 30 não.**
+**188 funções: 172 sim, 5 parcial, 11 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
-| App e janela | 11 | 3 | 4 | 18 |
+| App e janela | 12 | 3 | 4 | 19 |
 | Contas | 12 | 0 | 0 | 12 |
 | Navegação Kick | 28 | 0 | 0 | 28 |
 | Twitch | 15 | 0 | 1 | 16 |
@@ -14,11 +14,11 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Player | 19 | 1 | 4 | 24 |
 | Várias telas | 8 | 1 | 2 | 11 |
 | PiP | 6 | 0 | 0 | 6 |
-| Chat | 14 | 5 | 8 | 27 |
-| Emotes | 4 | 2 | 4 | 10 |
-| Enquetes | 0 | 0 | 7 | 7 |
+| Chat | 27 | 0 | 0 | 27 |
+| Emotes | 10 | 0 | 0 | 10 |
+| Enquetes | 7 | 0 | 0 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **145** | **12** | **30** | **187** |
+| **Total** | **172** | **5** | **11** | **188** |
 
 ## Como usar
 
@@ -43,6 +43,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Ocultar a barra lateral por botão, menu ou Ctrl+B, com a escolha salva (`sidebar_visible`) | `mainwindow.py:803`, `mainwindow.py:1212` | não: a interface nova não tem barra lateral; decidir se vale ocultar outra parte |
 | Tela cheia (F, botão, clique duplo no vídeo), saída por Esc/F e volta ao tamanho anterior | `mainwindow.py:834`, `multiview.py:574` | sim |
 | Avisos curtos na tela | `mainwindow.py:1227` | sim |
+| "Relatar problema" no menu e aviso quando o app encontra uma falha; a pessoa confere o texto e envia pelo GitHub | `relatorio.py` | sim |
 | Busca com botão de limpar o texto | `sidebar.py:301` | parcial: a busca existe; falta o botão de limpar |
 | Atualizar a página atual | `workspace_kick.py:174` | sim |
 | Atalhos não disparam enquanto a pessoa digita | `mainwindow.py:1217` | sim |
@@ -212,28 +213,28 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Hora de cada mensagem | `chat_utils.py:349` | sim |
 | Respostas com a mensagem original | `chat_utils.py:351` | sim |
 | Destaques (mensagens pagas, avisos) com selo | `chat_utils.py:376` | sim |
-| Mensagem fixada | `chat.py:832` | parcial: falta o botão para esconder |
-| Mensagens apagadas e chat limpo pelo moderador | `chat.py:814`, `chat.py:824` | parcial: limpa a lista; falta o aviso "O chat foi limpo" |
-| Avisos do chat com cor conforme o tipo | `chat.py:839` | parcial: o texto aparece, sem diferença de cor |
+| Mensagem fixada | `chat.py:832` | sim |
+| Mensagens apagadas e chat limpo pelo moderador | `chat.py:814`, `chat.py:824` | sim |
+| Avisos do chat com cor conforme o tipo | `chat.py:839` | sim |
 | Links clicáveis | `chat.py:128` | sim |
 | Rolagem para ao ler mensagens antigas | `chat.py:1306` | sim |
-| Botão com o número de mensagens novas | `chat.py:1254` | parcial: há "Ver as mais novas", sem o número |
-| Quantidade guardada (400 mensagens; 80 em segundo plano) | `chat.py:57`, `chat.py:58` | parcial: 250 em todos os chats |
+| Botão com o número de mensagens novas | `chat.py:1254` | sim |
+| Quantidade guardada (400 mensagens; 80 em segundo plano) | `chat.py:57`, `chat.py:58` | sim |
 | Situação da conexão | `chat.py:705` | sim |
-| Regras do chat no cabeçalho (seguidores, inscritos, lento) | `chat.py:617` | não |
-| Texto quando não há mensagens ainda | `chat.py:743` | não |
+| Regras do chat no cabeçalho (seguidores, inscritos, lento) | `chat.py:617` | sim |
+| Texto quando não há mensagens ainda | `chat.py:743` | sim |
 | Enviar com Enter | `chat.py:294` | sim |
-| Shift+Enter quebra linha | `chat.py:295` | não: o campo tem uma linha só |
+| Shift+Enter quebra linha | `chat.py:295` | sim |
 | Mensagem longa dividida em partes | `chat.py:1399`, `chat_utils.py:472` | sim |
 | Intervalo entre as partes e uma parte por vez | `chat.py:59`, `chat.py:1418` | sim |
-| Contador de caracteres e aviso de quantas partes serão enviadas | `chat.py:1366` | não |
-| Botão Enviar com progresso | `chat.py:524`, `chat.py:1391` | não: só pelo Enter |
+| Contador de caracteres e aviso de quantas partes serão enviadas | `chat.py:1366` | sim |
+| Botão Enviar com progresso | `chat.py:524`, `chat.py:1391` | sim |
 | Mensagem aparece como pendente até a confirmação | `chat.py:1637` | sim |
-| Aviso de envio lento (3 s) e cancelamento sem resposta (60 s) | `chat.py:1438`, `chat.py:1451` | não: sem resposta, fica pendente para sempre |
+| Aviso de envio lento (3 s) e cancelamento sem resposta (60 s) | `chat.py:1438`, `chat.py:1451` | sim |
 | Texto que falhou volta para o campo | `chat.py:1557` | sim |
 | Entrar na conta pelo chat | `chat.py:517` | sim |
-| Largura do chat ajustável arrastando (300–460 px) | `playerpage.py:380`, `playerpage.py:482` | não: largura fixa |
-| Chat novo reaparece se estava oculto | `playerpage.py:306` | não |
+| Largura do chat ajustável arrastando (300–460 px) | `playerpage.py:380`, `playerpage.py:482` | sim |
+| Chat novo reaparece se estava oculto | `playerpage.py:306` | sim |
 | Fim da live encerra o chat e a tela | `chat.py:892`, `playerpage.py:247` | sim |
 
 ## Emotes
@@ -243,25 +244,25 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Emotes da plataforma nas mensagens | `chat_utils.py:149` | sim |
 | Emotes 7TV, BTTV e FFZ nas mensagens | `emote_providers.py:309` | sim |
 | Emotes animados | `chat.py:1080` | sim |
-| Animação para quando o app perde o foco | `chat.py:1097` | não: a página anima sempre |
+| Animação para quando o app perde o foco | `chat.py:1097` | sim |
 | Seletor de emotes | `emotes.py:267` | sim |
-| Abas por origem, com contagem | `emotes.py:361` | parcial: as seções aparecem em sequência, sem abas |
-| Buscar emote pelo nome | `emotes.py:389` | não |
-| Emojis Unicode no seletor | `emotes.py:68` | não |
-| Mostrar mais quando a lista é longa | `emotes.py:485` | não: corta em 240 por seção |
-| Inserir o emote na posição do cursor | `chat.py:1349` | parcial: sempre entra no fim do texto |
+| Abas por origem, com contagem | `emotes.py:361` | sim |
+| Buscar emote pelo nome | `emotes.py:389` | sim |
+| Emojis Unicode no seletor | `emotes.py:68` | sim |
+| Mostrar mais quando a lista é longa | `emotes.py:485` | sim |
+| Inserir o emote na posição do cursor | `chat.py:1349` | sim |
 
 ## Enquetes
 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
-| Mostrar a enquete da live do YouTube, com autor, votos e opções | `poll_widget.py:214`, `chat.py:906` | não |
-| Aviso de nova enquete no chat | `chat.py:936` | não |
-| Votar, com marcação imediata e desfeita se falhar | `chat.py:944`, `chat.py:974` | não |
-| Porcentagens e resultado final | `poll_widget.py:361` | não |
-| "Entrar para votar" sem conta | `poll_widget.py:292` | não |
-| "Tentar de novo" quando o voto falha | `poll_widget.py:286` | não |
-| Ocultar a enquete | `poll_widget.py:250` | não |
+| Mostrar a enquete da live do YouTube, com autor, votos e opções | `poll_widget.py:214`, `chat.py:906` | sim |
+| Aviso de nova enquete no chat | `chat.py:936` | sim |
+| Votar, com marcação imediata e desfeita se falhar | `chat.py:944`, `chat.py:974` | sim |
+| Porcentagens e resultado final | `poll_widget.py:361` | sim |
+| "Entrar para votar" sem conta | `poll_widget.py:292` | sim |
+| "Tentar de novo" quando o voto falha | `poll_widget.py:286` | sim |
+| Ocultar a enquete | `poll_widget.py:250` | sim |
 
 ## Atualização
 
@@ -310,12 +311,9 @@ As listas e os detalhes do vídeo ficam em `nova/youtube.py`. A página do víde
 
 - **Falta conferir com conta de verdade:** histórico, Assistir mais tarde, Gostei e inscrição.
 
-### 5. Chat, emotes e enquetes
+### 5. Chat, emotes e enquetes (pronta)
 
-Enquetes, abas de chat, contador, regras do canal, número de mensagens novas, largura ajustável, busca e abas de emotes, Unicode e pausa das animações.
-
-- **Reaproveita:** `polls.py`, os sinais `pollUpdated` e `voteFinished`, o método `vote`, `unicode_emotes` e as seções já normalizadas de `emotes.py`.
-- **Preso a Widgets:** `PollCard`, `ChatHub` e `EmotesPanel`. A regra de voto (marcar, confirmar, desfazer) está dentro de `ChatPanel` e precisa sair de lá.
+A regra de voto e de envio fica em `nova/conversa.py`; a página só desenha. Falta conferir o voto com uma conta real do YouTube.
 
 ### 6. Player e PiP
 

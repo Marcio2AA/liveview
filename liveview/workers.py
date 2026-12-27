@@ -7,6 +7,8 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
+from . import relatorio
+
 _keepalive: set["_TaskSignals"] = set()
 
 
@@ -26,6 +28,7 @@ class _Task(QRunnable):
         try:
             result = self.fn()
         except Exception as exc:  # noqa: BLE001
+            relatorio.registra_tarefa(exc)
             try:
                 self.signals.failed.emit(str(exc), traceback.format_exc())
             except RuntimeError:

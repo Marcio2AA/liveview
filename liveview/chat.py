@@ -610,11 +610,8 @@ class ChatPanel(QFrame):
         label = channel.get("username") or channel.get("title") or channel.get("slug") or "Chat"
         prefix = getattr(adapter, "panel_title_prefix", "Chat") or "Chat"
         self.title_label.setText(f"{prefix} · {label}" if label else prefix)
-        modes = channel.get("chat_modes") or []
-        if isinstance(modes, str):
-            modes = [modes] if modes else []
-        self.mode_label.setText(" · ".join(str(m) for m in modes))
-        self.mode_label.setToolTip("Regras do chat deste canal" if modes else "")
+        self._show_modes(channel.get("chat_modes"))
+        adapter.streamEvent.connect(lambda kind, data: self._show_modes(data) if kind == "modes" else None)
 
         self._stick_bottom = True
         self._has_history = False
@@ -702,6 +699,11 @@ class ChatPanel(QFrame):
         self.close()
 
     # -- status da conexão -------------------------------------------------
+    def _show_modes(self, modes) -> None:
+        modes = [modes] if isinstance(modes, str) and modes else list(modes or [])
+        self.mode_label.setText(" · ".join(str(m) for m in modes))
+        self.mode_label.setToolTip("Regras do chat deste canal" if modes else "")
+
     def _set_status(self, key: str, text: str = "") -> None:
         dot, col = _STATUS_COLORS.get(key, _STATUS_COLORS["offline"])
         self.status_dot.setStyleSheet(f"color: {dot}; font-size: 10px;")

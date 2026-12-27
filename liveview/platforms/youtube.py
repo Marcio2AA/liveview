@@ -15,6 +15,7 @@ import re
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 import uuid
 from collections import OrderedDict
@@ -35,7 +36,7 @@ from .base import (
     StreamRequest,
     Variant,
 )
-from .. import browsers, config
+from .. import browsers, config, relatorio
 from ..chat_utils import body_from_parts, chips_html
 from ..polls import POLL_TYPE_VIDEO, merge_poll, parse_poll_renderer, poll_from_action
 from ..util import ellipsis
@@ -2340,8 +2341,9 @@ class YouTubeChatAdapter(ChatAdapter):
         def work() -> None:
             try:
                 self._poll_loop(gen, stop, vid)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                if not relatorio.e_da_rede(exc):
+                    relatorio.registra("Chat do YouTube parou", exc, traceback.format_exc())
 
         self._thread = threading.Thread(target=work, name="liveview-yt-chat", daemon=True)
         self._thread.start()

@@ -16,7 +16,7 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngin
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget
 
-from .. import __version__, config
+from .. import __version__, config, relatorio
 from ..images import ImageLoader
 from ..theme import build_qss
 from .ponte import Ponte
@@ -33,7 +33,9 @@ class Pagina(QWebEnginePage):
     def acceptNavigationRequest(self, url, _tipo, _principal) -> bool:  # noqa: N802
         return url.isLocalFile()   # a ponte dá acesso às contas: só a nossa página entra
 
-    def javaScriptConsoleMessage(self, _nivel, msg, linha, _origem) -> None:  # noqa: N802
+    def javaScriptConsoleMessage(self, nivel, msg, linha, _origem) -> None:  # noqa: N802
+        if nivel == QWebEnginePage.ErrorMessageLevel and "Error" in msg and "Refused to" not in msg:
+            relatorio.registra("Página da interface nova", f"linha {linha}: {msg[:300]}")
         print(f"[LiveView] página, linha {linha}: {msg[:300]}", file=sys.stderr)
 
 
@@ -41,6 +43,7 @@ class Janela(QWidget):
     def __init__(self, *, startup_channel: str = "") -> None:
         super().__init__()
         self.titulo("")
+        self._avisou_problema = False
         cores = self.palette()
         cores.setColor(cores.ColorRole.Window, QColor(FUNDO))
         self.setPalette(cores)
@@ -64,6 +67,12 @@ class Janela(QWidget):
     def titulo(self, canal: str) -> None:
         self.setWindowTitle(f"{canal} – LiveView {__version__}" if canal else f"LiveView {__version__}")
 
+    def avisa_problema(self) -> None:
+        """Chamado quando o app anota uma falha própria (uma vez por uso, para não incomodar)."""
+        if not self._avisou_problema:
+            self._avisou_problema = True
+            self.ponte.aviso("O LiveView encontrou um problema. Clique aqui para relatar.", "bug")
+
     # ---- página ------------------------------------------------------------------
     def _cria_pagina(self) -> None:
         self._perfil = QWebEngineProfile()             # sem nome = nada gravado em disco
@@ -77,15 +86,24 @@ class Janela(QWidget):
         ajustes = self._pagina.settings()
         ajustes.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)   # miniaturas e emotes
         ajustes.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)     # estilo.css e app.js
+        QGuiApplication.instance().applicationStateChanged.connect(self._anima)
         canal = QWebChannel(self._pagina)
         canal.registerObject("ponte", self.ponte.canal)
         self._pagina.setWebChannel(canal)
         self.ui.load(QUrl.fromLocalFile(str(PAGINA)))
 
+    def _anima(self, estado) -> None:
+        """Emotes animados param quando o app perde o foco (o Qt 6.7 ainda não oferece isso)."""
+        ajustes = self._pagina.settings()
+        if hasattr(ajustes, "setImageAnimationPolicy"):
+            politica = QWebEngineSettings.ImageAnimationPolicy
+            ajustes.setImageAnimationPolicy(politica.Disallow if estado == Qt.ApplicationInactive else politica.Allow)
+
     def _pagina_caiu(self, situacao, codigo: int) -> None:
         if self._encerrada or situacao == QWebEnginePage.NormalTerminationStatus:
             return
         self._quedas += 1
+        relatorio.registra("A página da interface nova caiu", f"código {codigo}")
         print(f"[LiveView] a página caiu (código {codigo}), tentativa {self._quedas}", file=sys.stderr)
         if self._quedas <= 3:
             QTimer.singleShot(500, self.ui.reload)     # o vídeo e o chat continuam no Python

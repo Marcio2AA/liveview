@@ -405,6 +405,11 @@ class LibMpvVideoSurface(_ClickMixin, QWidget):
                 painted = False
         if not painted:
             painter.fillRect(self.rect(), QColor("#000000"))
+        elif self.window().windowFlags() & Qt.FramelessWindowHint:
+            # O mpv deixa zerado o byte de transparência ("bgr0"). O macOS respeita esse byte em
+            # janelas sem moldura: a PiP ficava transparente e os cliques passavam por ela.
+            painter.setCompositionMode(QPainter.CompositionMode_DestinationOver)
+            painter.fillRect(self.rect(), QColor("#000000"))
         painter.end()
 
 

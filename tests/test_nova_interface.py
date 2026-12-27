@@ -19,7 +19,7 @@ from liveview import app as entrada
 from liveview import updater, video
 from liveview.nova import historico, youtube
 from liveview.nova import ponte as modulo_ponte
-from liveview.nova.conversa import Conversa, cor_legivel, partes_de
+from liveview.nova.conversa import Conversa, cor_legivel, partes_de, regras_do_chat
 from liveview.nova.itens import Registro, buscar, canal, categorias, ler_abertura, ler_link, lives_da_categoria, seguidos
 from liveview.nova.seguir import segue
 from liveview.platforms.youtube import YouTubeAdapter, parse_channel_renderer
@@ -116,10 +116,10 @@ class NovaInterfaceTests(unittest.TestCase):
 
     def test_limite_e_limpeza(self):
         c, a, _ = self.conversa()
-        a.historyReady.emit([{"id": str(i), "platform": "twitch", "content": "m"} for i in range(400)])
-        self.assertEqual(len(c.mensagens()), 250)
+        a.historyReady.emit([{"id": str(i), "platform": "twitch", "content": "m"} for i in range(450)])
+        self.assertEqual(len(c.mensagens()), 400)
         a.chatCleared.emit()
-        self.assertEqual(c.mensagens(), [])
+        self.assertEqual([m.get("nota") for m in c.mensagens()], ["O chat foi limpo pelo moderador."])
 
     def test_registro(self):
         r = Registro()
@@ -375,12 +375,14 @@ class ChatFalso(QObject):
     pinnedChanged, noticeReceived, statusChanged = Signal(object), Signal(str, str), Signal(str, str)
     emotesReady, sendSucceeded, sendFailed = Signal(list), Signal(str, str), Signal(str, str)
     streamEvent, chatEnded, authInvalid = Signal(str, object), Signal(str), Signal(str)
+    pollUpdated, voteFinished = Signal(dict), Signal(str, int, bool, str)
     message_limits = (10, 100)
     platform = "kick"
 
     def start(self, _canal, _conta): self.enviadas = []
     def stop(self): pass
     def send(self, texto, ref): self.enviadas.append((texto, ref))
+    def vote(self, pid, opcao): self.votos = [*getattr(self, "votos", []), (pid, opcao)]
     def pending_message(self, texto, _conta): return {"content": texto, "sender": {"username": "eu"}}
 
 
@@ -432,6 +434,92 @@ class EnvioTests(unittest.TestCase):
         self.chat.empty_history_text = "Os comentários estão desativados neste vídeo."
         self.chat.historyReady.emit([])
         self.assertIn("desativados", self.c.resumo()["vazio"])
+
+
+    def test_envio_mostra_progresso_e_demora(self):
+        self.c.enviar("primeira segunda")
+        self.assertEqual(self.c.resumo()["envio"], [1, 2])
+        self.c._esta_lento()
+        self.assertIn("demorando", self.c.mensagens()[0]["rodape"])
+        self.chat.sendSucceeded.emit(self.chat.enviadas[0][1], "s1")
+        self.assertEqual(self.c.mensagens()[0]["rodape"], "")
+        self.c._envia_parte()
+        self.chat.sendSucceeded.emit(self.chat.enviadas[1][1], "s2")
+        self.assertEqual(self.c.resumo()["envio"], [0, 0])
+        self.assertEqual(self.c.partes("primeira segunda")["partes"], 2)
+
+    def test_chat_de_tras_guarda_menos(self):
+        for i in range(120):
+            self.chat.messageReceived.emit({"id": str(i), "content": "x"})
+        self.c.na_tela(False)
+        self.assertEqual(len(self.c.mensagens()), 80)
+
+    def test_limpar_avisa_e_fixada_escondida_nao_volta(self):
+        fixa = {"content": "leia", "sender": {"username": "mod"}}
+        self.chat.pinnedChanged.emit(fixa)
+        self.c.esconde_fixada()
+        self.chat.pinnedChanged.emit(fixa)
+        self.assertIsNone(self.c.resumo()["fixada"])
+        self.chat.pinnedChanged.emit({**fixa, "content": "outra"})
+        self.assertIsNotNone(self.c.resumo()["fixada"])
+        self.chat.chatCleared.emit()
+        self.assertIsNone(self.c.resumo()["fixada"])
+        self.assertIn("limpo", self.c.mensagens()[-1]["nota"])
+
+    def test_regras_do_chat(self):
+        self.assertEqual(regras_do_chat({"chat_modes": ["só emotes", "modo lento 5s"]}), "só emotes · modo lento 5s")
+        self.assertEqual(regras_do_chat({"chatroom": {"followers_mode": True, "slow_mode": True, "message_interval": 9}}), "só seguidores · modo lento 9s")
+        self.assertEqual(regras_do_chat(None), "")
+
+
+class EnqueteTests(unittest.TestCase):
+    def setUp(self):
+        self.chat = ChatFalso()
+        self.c = Conversa(0, self.chat, {"username": "canal"}, {"username": "eu"})
+        self.addCleanup(self.c.fechar)
+
+    def manda(self, evento="open", marcada=-1, **extra):
+        self.chat.pollUpdated.emit({"id": "p", "event": evento, "question": "Qual?", "total_votes": 4, "meta_text": "4 votos", "choices": [
+            {"index": i, "text": t, "percent": p, "has_vote_data": True, "selected": i == marcada} for i, (t, p) in enumerate((("A", 75), ("B", 25)))], **extra})
+
+    def cartao(self):
+        return self.c.resumo()["enquete"]
+
+    def marcadas(self):
+        return [o["i"] for o in self.cartao()["opcoes"] if o["minha"]]
+
+    def test_mostra_e_avisa_uma_vez(self):
+        self.manda()
+        self.manda("update")
+        q = self.cartao()
+        self.assertEqual((q["sobre"], [o["pct"] for o in q["opcoes"]], q["pode"]), ("4 votos", [75, 25], True))
+        self.assertEqual(len([m for m in self.c.mensagens() if "Nova enquete" in m.get("nota", "")]), 1)
+
+    def test_voto_marca_na_hora_e_confirma(self):
+        self.manda()
+        self.c.votar(1)
+        self.c.votar(0)                       # um voto por vez
+        self.manda("update")                  # a contagem que chega no meio não desmarca
+        self.assertEqual((self.chat.votos, self.marcadas(), self.cartao()["pode"]), ([("p", 1)], [1], False))
+        self.chat.voteFinished.emit("p", 1, True, "")
+        self.assertEqual((self.marcadas(), self.cartao()["pode"]), ([1], True))
+
+    def test_voto_recusado_volta_ao_anterior_e_oferece_tentar(self):
+        self.manda(marcada=0)
+        self.c.votar(1)
+        self.manda("update", marcada=1)
+        self.chat.voteFinished.emit("p", 1, False, "sem rede")
+        q = self.cartao()
+        self.assertEqual((self.marcadas(), q["texto"], q["refazer"]), ([0], "sem rede", 1))
+
+    def test_ocultar_encerrar_e_sem_conta(self):
+        self.c.conta = None
+        self.manda()
+        self.assertFalse(self.cartao()["pode"])
+        self.manda("close")
+        self.assertTrue(self.cartao()["fechada"])
+        self.c.esconde_enquete()
+        self.assertIsNone(self.cartao())
 
 
 class HistoricoTests(unittest.TestCase):

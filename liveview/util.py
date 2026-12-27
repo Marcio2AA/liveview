@@ -3,8 +3,36 @@
 from __future__ import annotations
 
 import re
+import ssl
 import unicodedata
 from datetime import datetime, timezone
+from functools import lru_cache
+
+
+def app_certificates() -> str:
+    """Certificados que vão dentro do app (os mesmos do `requests`); vazio se não houver."""
+    try:
+        import certifi
+        return certifi.where()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@lru_cache(maxsize=1)
+def tls_context() -> ssl.SSLContext:
+    """TLS para os WebSockets do chat.
+
+    No macOS o Python embutido no app não encontra os certificados do sistema: as páginas
+    abrem (o `requests` leva os dele), mas o chat ficava "conectando" para sempre.
+    """
+    ctx = ssl.create_default_context()
+    arquivo = app_certificates()
+    if arquivo:
+        try:
+            ctx.load_verify_locations(arquivo)
+        except (OSError, ssl.SSLError):
+            pass
+    return ctx
 
 
 def format_count(n) -> str:

@@ -109,6 +109,10 @@ def main(argv: list[str] | None = None) -> int:
         "--self-test-update-out", default=os.environ.get("LIVEVIEW_UPDATE_SELFTEST_OUT", ""),
         help="Arquivo para gravar o resultado JSON do --self-test-update",
     )
+    parser.add_argument(
+        "--self-test-chat", action="store_true",
+        help="Conecta nos chats da Twitch e da Kick sem conta, mostra o resultado e sai (usado no CI)",
+    )
     args = parser.parse_args(argv)
     if args.version:
         from . import __version__
@@ -123,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
         from .selftest import run_selftest
 
         return run_selftest(args.self_test, args.self_test_out)
+    if args.self_test_chat:
+        from .selftest import run_chat_selftest
+
+        return run_chat_selftest(args.self_test_out)
     if args.self_test_update is not None:
         from .selftest import run_update_selftest
 
@@ -186,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001
         pass
 
+    from . import relatorio
+    relatorio.instala()
+
     if nova is None:
         from .mainwindow import MainWindow
     else:
@@ -204,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(startup_channel=startup_channel)
     app.aboutToQuit.connect(window.shutdown)
     window.show()
+    relatorio.sino.novo.connect(window.avisa_problema)
+    if relatorio.queda_nova:
+        QTimer.singleShot(4000, window.avisa_problema)
     code = int(app.exec())
     if nova is not None:
         window.libera_pagina()

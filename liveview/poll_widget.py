@@ -480,7 +480,6 @@ class PollCard(QFrame):
         if self._last_failed_index is None or not self._poll:
             return
         self._error = ""
-        self._last_failed_index = None
         self.voteRequested.emit(str(self._poll.get("id") or ""), int(self._last_failed_index))
 
     def _on_login(self) -> None:

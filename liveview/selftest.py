@@ -47,6 +47,12 @@ def run_selftest(media_path: str, out_path: str = "") -> int:
     result["version"] = __version__
     app = QApplication.instance() or QApplication(sys.argv[:1])
 
+    # sem os certificados no pacote, o chat não conecta em sistemas como o macOS
+    from .util import app_certificates
+    if not os.path.isfile(app_certificates()):
+        result["error"] = "os certificados do chat não estão no pacote"
+        return finish(6)
+
     try:
         from .libmpv_backend import LibMpvController, find_libmpv, load_libmpv
         from .video import LibMpvVideoSurface
@@ -122,6 +128,70 @@ def run_selftest(media_path: str, out_path: str = "") -> int:
     except Exception:  # noqa: BLE001
         pass
     return finish(0 if ok else 1)
+
+
+def run_chat_selftest(out_path: str = "", limite: float = 25.0) -> int:
+    """Conecta de verdade nos chats, sem conta, e compara com a conexão sem os certificados do app."""
+    import asyncio
+    import ssl
+
+    import websockets
+    from PySide6.QtCore import QCoreApplication
+
+    from .platforms.kick import KickAdapter
+    from .platforms.twitch import TwitchAdapter, TwitchChatAdapter
+    from .realtime import ChatRealtime
+
+    app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+    inicio = time.monotonic()
+    r: dict = {"ok": False, "platform": sys.platform, "twitch": {"mensagens": 0}, "kick": {"mensagens": 0}}
+
+    async def sem_correcao() -> str:
+        try:
+            async with websockets.connect("wss://irc-ws.chat.twitch.tv:443", ssl=ssl.create_default_context(), open_timeout=10):
+                return "conecta"
+        except Exception as exc:  # noqa: BLE001
+            return f"{type(exc).__name__}: {exc}"
+
+    r["sem_a_correcao"] = asyncio.run(sem_correcao())
+
+    def estado(nome):
+        def anota(valor, *_a) -> None:
+            r[nome]["estado"] = str(valor)
+            if str(valor) == "connected":
+                r[nome].setdefault("segundos", round(time.monotonic() - inicio, 1))
+        return anota
+
+    def conta(nome):
+        return lambda *_a: r[nome].__setitem__("mensagens", r[nome]["mensagens"] + 1)
+
+    canal = {"slug": "gaules", "login": "gaules", "username": "gaules", "id": ""}
+    twitch = TwitchChatAdapter(TwitchAdapter().client)
+    twitch.statusChanged.connect(estado("twitch"))
+    twitch.messageReceived.connect(conta("twitch"))
+    twitch.start(canal, None)
+    sala, dono = 668, 668                     # sala usada quando a Kick recusa a consulta (comum no CI)
+    try:
+        info = KickAdapter().get_channel("xqc")
+        sala, dono = int(info["chatroom_id"]), int(info["id"])
+    except Exception as exc:  # noqa: BLE001
+        r["kick"]["consulta"] = str(exc)
+    kick = ChatRealtime(sala, dono)
+    kick.status.connect(estado("kick"))
+    kick.publication.connect(conta("kick"))
+    kick.start()
+    while time.monotonic() - inicio < limite:
+        app.processEvents()
+        time.sleep(0.02)
+    twitch.stop()
+    kick.stop()
+    r["ok"] = all("segundos" in r[n] for n in ("twitch", "kick"))
+    texto = json.dumps(r, ensure_ascii=False)
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(texto)
+    print("CHAT_SELFTEST " + texto, flush=True)
+    return 0 if r["ok"] else 1
 
 
 def run_update_selftest(kind: str = "", out_path: str = "") -> int:

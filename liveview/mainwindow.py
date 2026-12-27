@@ -1020,10 +1020,23 @@ class MainWindow(QMainWindow):
         act_update = QAction("Buscar atualização", menu)
         act_update.triggered.connect(lambda _c=False: self._check_updates(interactive=True))
         menu.addAction(act_update)
+        act_bug = QAction("Relatar problema", menu)
+        act_bug.triggered.connect(lambda _c=False: self._report_problem())
+        menu.addAction(act_bug)
         act_new = QAction("Experimentar a interface nova", menu)
         act_new.triggered.connect(lambda _c=False: self._open_new_interface())
         menu.addAction(act_new)
         menu.exec(pos)
+
+    def _report_problem(self) -> None:
+        from . import relatorio
+        relatorio.abre(self, "atual")
+
+    def avisa_problema(self) -> None:
+        """Chamado quando o app anota uma falha própria (uma vez por uso, para não incomodar)."""
+        if not getattr(self, "_problem_told", False):
+            self._problem_told = True
+            self.show_toast("O LiveView encontrou um problema. No menu da conta, use “Relatar problema”.", 8000)
 
     def _open_new_interface(self) -> None:
         """Reabre o app na interface nova; ao abrir normalmente de novo, volta para esta."""

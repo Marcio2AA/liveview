@@ -33,10 +33,10 @@ from .base import (
     StreamRequest,
     Variant,
 )
-from .. import browsers, config
+from .. import browsers, config, relatorio
 from ..chat_utils import body_from_parts, chips_html, image_res_url
 from ..emote_providers import load_external_emotes
-from ..util import ellipsis, format_clock
+from ..util import ellipsis, format_clock, tls_context
 from ..workers import run_async
 
 ACCENT = "#9146ff"
@@ -1035,6 +1035,7 @@ class TwitchChatAdapter(ChatAdapter):
         self._gen = 0
         self._sent: list[tuple[str, str]] = []   # (conteúdo enviado, ref) aguardando eco
         self._joined = False
+        self._room_tags: dict = {}
         self._external_items: list = []
 
     # -- ciclo de vida ---------------------------------------------------------
@@ -1043,6 +1044,7 @@ class TwitchChatAdapter(ChatAdapter):
         self._gen += 1
         gen = self._gen
         self.channel = channel
+        self._room_tags = {}
         self.account = account
         self._channel_login = str(channel.get("slug") or channel.get("login") or "").lower()
         acc = account or {}
@@ -1123,10 +1125,11 @@ class TwitchChatAdapter(ChatAdapter):
         self._send_q = asyncio.Queue()
         backoff = 2.0
         first = True
+        falhas = 0
         while not stop_event.is_set() and gen == self._gen:
             ws = None
             try:
-                ws = await websockets.connect(IRC_URL, ping_interval=None, close_timeout=2, max_size=2 ** 20)
+                ws = await websockets.connect(IRC_URL, ssl=tls_context(), ping_interval=None, close_timeout=2, max_size=2 ** 20)
                 self._ws = ws
                 await ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands twitch.tv/membership")
                 if token:
@@ -1140,6 +1143,7 @@ class TwitchChatAdapter(ChatAdapter):
                 if not first:
                     self.reconnected.emit()
                 first = False
+                falhas = 0
                 backoff = 2.0
                 try:
                     while not stop_event.is_set() and gen == self._gen:
@@ -1159,8 +1163,9 @@ class TwitchChatAdapter(ChatAdapter):
                         pass
             except asyncio.CancelledError:
                 break
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                falhas += 1
+                relatorio.registra_conexao("Chat da Twitch não conecta", exc, falhas)
             finally:
                 self._ws = None
                 if ws is not None:
@@ -1291,6 +1296,8 @@ class TwitchChatAdapter(ChatAdapter):
                 self.noticeReceived.emit(f"Twitch: {text}", tone)
             return
         if cmd == "ROOMSTATE":
+            self._room_tags.update(tags)        # depois da entrada, a Twitch só manda a regra que mudou
+            tags = self._room_tags
             modes: list[str] = []
             if tags.get("emote-only") == "1":
                 modes.append("só emotes")
@@ -1306,9 +1313,10 @@ class TwitchChatAdapter(ChatAdapter):
                     pass
             if tags.get("slow") and tags.get("slow") != "0":
                 modes.append(f"modo lento {tags.get('slow')}s")
-            if not self._joined and self.channel is not None:
+            if self.channel is not None:
                 self.channel["chat_modes"] = modes
                 self._joined = True
+                self.streamEvent.emit("modes", modes)
             return
 
     # -- envio ----------------------------------------------------------------------

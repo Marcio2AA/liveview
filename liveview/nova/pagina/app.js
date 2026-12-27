@@ -14,6 +14,8 @@ const ICONES = {
   gostei: "M1 21h4V9H1zM23 10a2 2 0 00-2-2h-6.3l1-4.6v-.3a1.5 1.5 0 00-.5-1L14.2 1 7.6 7.6A2 2 0 007 9v10a2 2 0 002 2h9a2 2 0 001.8-1.2l3-7a2 2 0 00.2-.8z",
   naogostei: "M23 3h-4v12h4zM1 14a2 2 0 002 2h6.3l-1 4.6v.3a1.5 1.5 0 00.5 1l1 1.1 6.6-6.6A2 2 0 0017 15V5a2 2 0 00-2-2H6a2 2 0 00-1.8 1.2l-3 7A2 2 0 001 12z",
   depois: "M12 3a9 9 0 100 18 9 9 0 000-18zM13.2 7.5v4.6l3.5 2.1-1.2 2-4.7-2.9V7.5z",
+  enviar: "M3 20.5V14l8-2-8-2V3.5L22 12z",
+  problema: "M12 2 1 21h22zM11 9h2v6h-2zm0 8h2v2h-2z",
   certo: "M9.5 16.2L5.3 12l-1.8 1.8 6 6L21 8.3l-1.8-1.8z",
   buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
 };
@@ -58,6 +60,7 @@ const eventos = {
   estado: recebeEstado,
   tempo(d) { A.dur = d.dur; if (!A.arrasta) A.pos = d.pos; pintaTempo(); },
   aviso(d) { avisa(d.texto, d.tom); },
+  "chat-novo"() { if (!A.painel) { A.painel = true; pinta(); } },
   clique() { mostra("player"); },
   tecla(t) { if (valeAqui(t)) atalho(t); },
   conta(d) {
@@ -72,14 +75,14 @@ const eventos = {
   "chat-info"(d) { if (A.chat && A.chat.tela === d.tela) { A.chat = d; pintaChat(); } },
   chat(d) { if (A.chat && A.chat.tela === d.tela) poe(d.novas); },
   "chat-apaga"(d) { const m = linhas.get(d.id); if (m) { m.remove(); linhas.delete(d.id); } },
-  "chat-devolve"(d) { const i = $("msg"); if (A.chat && A.chat.tela === d.tela && !i.value.includes(d.texto)) i.value = (i.value.trimEnd() + " " + d.texto).trim(); },
+  "chat-devolve"(d) { const i = $("msg"); if (A.chat && A.chat.tela === d.tela && !i.value.includes(d.texto)) { i.value = (i.value.trimEnd() + " " + d.texto).trim(); mudouTexto(); } },
   "chat-limpa"() { $("mensagens").textContent = ""; linhas.clear(); },
 };
 
 let relogioAviso;
 function avisa(texto, tom) {
-  const a = $("aviso"); a.textContent = texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false;
-  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, 5000);
+  const a = $("aviso"); a.textContent = texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.tom = tom || "";
+  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, tom === "bug" ? 15000 : 5000);
 }
 const tenta = p => p.catch(x => avisa(x.message, "erro"));
 
@@ -447,7 +450,7 @@ function menuContas() {
       const c = A.st.contas[p.id];
       return e("div.conta", {}, avatar(c && c.avatar, c ? c.nome : p.nome, ".m"), e("div.txt", {}, e("b", {}, c ? c.nome : p.nome), e("small", { title: c && c.detalhe }, c ? [p.nome, c.detalhe].filter(Boolean).join(" · ") : "Sem conta conectada")),
         c ? [acao("Trocar", p.id === "youtube" ? "Trocar de conta ou canal" : `Trocar de conta: ${p.nome}`, () => manda("entrar", p.id)), acao("Sair", `Sair da conta: ${p.nome}`, () => manda("sair", p.id))] : acao("Entrar", `Entrar: ${p.nome}`, () => manda("entrar", p.id)));
-    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }], true);
+    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }, { icone: "problema", nome: "Relatar problema", faz: () => manda("relatar") }], true);
 }
 
 // com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
@@ -536,18 +539,22 @@ function corpoMsg(m) {
   return [m.hora && e("time", {}, m.hora), m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
     ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.rodape && e("small.rodape", {}, m.rodape), m.erro && e("small.erro", {}, m.erro)];
 }
+let naoLidas = 0;
+function pintaNovas() { if (grudado) naoLidas = 0; $("novasBt").hidden = grudado; $("novasBt").textContent = naoLidas > 1 ? `${naoLidas} mensagens novas` : naoLidas ? "1 mensagem nova" : "Ver as mais novas"; }
 function poe(novas) {
   const cx = $("mensagens");
   for (const m of novas) {
-    const el = e("div.m" + (m.nota ? ".nota" : "") + (m.pendente ? ".pend" : ""), {}, corpoMsg(m)), velho = linhas.get(m.id);
+    if (!grudado && !m.nota && !linhas.has(m.id)) naoLidas++;
+    const el = e("div.m" + (m.nota ? ".nota." + m.tom : "") + (m.pendente ? ".pend" : ""), {}, corpoMsg(m)), velho = linhas.get(m.id);
     if (velho) velho.replaceWith(el); else cx.append(el);
     linhas.set(m.id, el);
   }
-  while (linhas.size > 250 && grudado) { const [k, el] = linhas.entries().next().value; el.remove(); linhas.delete(k); }
+  pintaNovas();
+  while (linhas.size > 400 && grudado) { const [k, el] = linhas.entries().next().value; el.remove(); linhas.delete(k); }
   if (grudado) cx.scrollTop = cx.scrollHeight;
 }
 function abreChat(d) {
-  A.chat = d; A.emotes = null; $("emotes").hidden = true; linhas.clear(); $("mensagens").textContent = ""; grudado = true; $("novasBt").hidden = true;
+  A.chat = d; A.emotes = null; $("emotes").hidden = true; linhas.clear(); $("mensagens").textContent = ""; grudado = true; pintaNovas(); mudouTexto();
   if (d) poe(d.mensagens);
   pintaChat();
 }
@@ -555,18 +562,77 @@ function pintaChat() {
   const c = A.chat, abrindo = A.sel && (A.sel.estado === "resolving" || A.sel.estado === "loading");
   $("chatTitulo").textContent = c ? c.titulo + (c.estado === "connected" ? "" : c.estado === "offline" ? " (desconectado)" : " (conectando…)") : abrindo ? "O chat abre junto com o vídeo." : "Este vídeo não tem chat.";
   $("mensagens").dataset.vazio = c ? c.vazio : "";
-  const f = c && c.fixada; $("fixada").hidden = !f; if (f) $("fixada").replaceChildren("📌 ", ...corpoMsg(f).filter(Boolean));
-  $("escreve").hidden = !(c && c.logado); $("entrarChat").hidden = !c || c.logado; $("emoteBt").hidden = !(c && c.temEmotes); if (c) $("msg").placeholder = c.dica;
+  const f = c && c.fixada; $("fixada").hidden = !f; if (f) $("fixada").replaceChildren(e("div", {}, "📌 ", corpoMsg(f)), e("button.ic", { title: "Esconder", "aria-label": "Esconder a mensagem fixada", onclick: () => manda("esconder_fixada") }, ic("fechar")));
+  $("regras").hidden = !(c && c.regras); $("regras").textContent = c ? c.regras : "";
+  pintaEnquete(c && c.enquete); pintaEnvio();
+  if (c && A.emotes && A.nEmotes !== c.nEmotes) { A.emotes = null; if (!$("emotes").hidden) carregaEmotes(); }
+  $("escreve").hidden = !(c && c.logado); $("entrarChat").hidden = !c || c.logado; $("emoteBt").hidden = !c; if (c) $("msg").placeholder = c.dica;
 }
-async function abreEmotes() {
-  const cx = $("emotes"); cx.hidden = !cx.hidden;
-  if (cx.hidden || A.emotes) return;
-  cx.replaceChildren(e("p", {}, "Carregando…"));
-  const chat = A.chat; A.emotes = await pede("emotes").catch(() => []);
-  if (chat !== A.chat && !A.chat) return;
-  cx.replaceChildren(...(A.emotes.length ? A.emotes.flatMap(s => [e("p", {}, s.titulo), e("div", {}, s.emotes.map(m => e("button", { type: "button", title: m.nome, onclick: () => insere(m.insere) }, e("img", { src: m.u, alt: m.nome, loading: "lazy" }))))]) : [e("p", {}, "Este chat não tem emotes.")]));
+function largura(px) { A.largura = Math.max(300, Math.min(460, Math.round(px))); document.documentElement.style.setProperty("--largura", A.largura + "px"); }
+
+// ---- escrever ----
+let relogioTexto;
+function mudouTexto() {
+  const i = $("msg"); i.style.height = "auto"; i.style.height = Math.min(130, i.scrollHeight) + "px";
+  $("enviarBt").disabled = !i.value.trim();
+  clearTimeout(relogioTexto);
+  if (!i.value.trim()) { A.conta = null; return pintaEnvio(); }
+  relogioTexto = setTimeout(async () => { const t = i.value, c = await pede("partes", t).catch(() => null); if (i.value === t) { A.conta = c; pintaEnvio(); } }, 120);
 }
-function insere(t) { const i = $("msg"); i.value += (i.value && !i.value.endsWith(" ") ? " " : "") + t + " "; i.focus(); }
+function pintaEnvio() {
+  const el = $("conta-letras"), c = A.conta, [feitas, total] = A.chat ? A.chat.envio : [0, 0];
+  el.textContent = total > 1 ? `Enviando ${feitas} de ${total}…` : c && c.partes > 1 ? `Texto longo: será enviado em ${c.partes} partes` : c && c.partes ? `${c.letras} de ${c.limite} caracteres` : "";
+  el.classList.toggle("longo", total > 1 || !!(c && c.partes > 1)); el.hidden = !el.textContent;
+}
+
+// ---- enquete ----
+let enqueteAnt = "";
+const partes = l => l.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v }) : p.v);
+function pintaEnquete(q) {
+  const chave = JSON.stringify(q || null);
+  if (chave === enqueteAnt) return;                  // refazer a cada voto perderia o clique em andamento
+  enqueteAnt = chave; $("enquete").hidden = !q;
+  if (!q) return $("enquete").replaceChildren();
+  $("enquete").replaceChildren(
+    e("div.cabE", {}, e("b", {}, q.fechada ? "Resultado" : "Enquete"), e("small", {}, q.sobre), e("button.ic", { title: "Ocultar esta enquete", "aria-label": "Ocultar esta enquete", onclick: () => manda("esconder_enquete") }, ic("fechar"))),
+    e("p", {}, partes(q.pergunta)),
+    ...q.opcoes.map(o => e("button.opcao" + (o.minha ? ".minha" : ""), { disabled: !q.pode, "aria-pressed": o.minha, style: `--pct:${Math.max(0, o.pct)}%`, onclick: () => manda("votar", o.i) }, e("span", {}, o.minha && ic("certo"), partes(o.partes)), o.pct >= 0 && e("small", {}, o.pct + "%"))),
+    e("div.pe" + (q.erro ? ".erro" : ""), {}, e("small", {}, q.texto), q.refazer >= 0 && e("button.bt", { onclick: () => manda("votar", q.refazer) }, "Tentar de novo"), !q.logado && !q.fechada && e("button.bt.forte", { onclick: () => manda("entrar", "youtube") }, "Entrar para votar")));
+}
+
+// ---- emotes ----
+function abreEmotes() { const cx = $("emotes"); cx.hidden = !cx.hidden; if (!cx.hidden) { if (A.emotes) pintaEmotes(); else carregaEmotes(); } }
+async function carregaEmotes() {
+  $("emotes").replaceChildren(e("p", {}, "Carregando…"));
+  const chat = A.chat, n = chat && chat.nEmotes, l = await pede("emotes").catch(() => []);
+  if (chat && A.chat && chat.tela !== A.chat.tela) return;
+  A.emotes = l; A.nEmotes = n; A.emoteAba = 0; pintaEmotes();
+}
+function pintaEmotes() {
+  const cx = $("emotes"), area = e("div.gradeE"), pe = e("div");
+  if (!A.emotes.length) return cx.replaceChildren(e("p", {}, "Este chat não tem emotes."));
+  let mostrados = 0, lista = [];
+  const mais = () => {
+    area.append(...lista.slice(mostrados, mostrados + 240).map(m => e("button" + (m.u ? "" : ".uni"), { type: "button", title: m.nome + (m.inscritos ? " (apenas inscritos)" : ""), onclick: () => insere(m) }, m.u ? e("img", { src: m.u, alt: m.nome, loading: "lazy" }) : m.nome)));
+    mostrados = Math.min(lista.length, mostrados + 240);
+    pe.replaceChildren(...(mostrados < lista.length ? [e("button.bt.larga", { type: "button", onclick: mais }, `Mostrar mais (${lista.length - mostrados})`)] : []));
+  };
+  const enche = () => {
+    const t = busca.value.trim().toLowerCase();
+    lista = t ? A.emotes.flatMap(s => s.emotes).filter(m => m.nome.toLowerCase().includes(t)) : A.emotes[A.emoteAba].emotes;
+    abas.forEach((b, i) => b.classList.toggle("on", !t && i === A.emoteAba));
+    mostrados = 0; area.replaceChildren(); mais();
+    if (!lista.length) pe.replaceChildren(e("p", {}, `Nenhum emote encontrado para “${busca.value.trim()}”.`));
+  };
+  const busca = e("input", { type: "search", placeholder: "Buscar emote", "aria-label": "Buscar emote", oninput: enche });
+  const abas = A.emotes.map((s, i) => e("button", { type: "button", onclick: () => { A.emoteAba = i; busca.value = ""; enche(); } }, `${s.titulo} (${s.emotes.length})`));
+  cx.replaceChildren(busca, e("div.abasE", {}, abas), e("div.rolaE", {}, area, pe)); enche();
+}
+function insere(m) {                                 // entra onde está o cursor
+  const i = $("msg"), antes = i.value.slice(0, i.selectionStart);
+  i.setRangeText(m.u ? (antes && !/\s$/.test(antes) ? " " : "") + m.insere + " " : m.insere, i.selectionStart, i.selectionEnd, "end");
+  i.focus(); mudouTexto();
+}
 
 // ---- teclado ----
 function atalho(t) {
@@ -583,7 +649,7 @@ const valeAqui = t => A.vista === "player" || ["esc", "m", "f", "p"].includes(t)
 // clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)
 addEventListener("click", ev => { const b = ev.target.closest && ev.target.closest("button"); if (b && ev.detail > 0 && document.activeElement === b) b.blur(); });
 addEventListener("keydown", ev => {
-  const t = TECLAS[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key], el = ev.target, texto = el.matches && el.matches("input:not([type=range]), select");
+  const t = TECLAS[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key], el = ev.target, texto = el.matches && el.matches("input:not([type=range]), select, textarea");
   if (!t || ev.ctrlKey || ev.altKey || ev.metaKey) return;
   if (texto) { if (t === "esc") el.blur(); return; }
   if (t === "espaco" && el.matches && el.matches("button")) return;        // espaço aciona o botão focado
@@ -598,15 +664,22 @@ function liga() {
     pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
-    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => $("aviso").hidden = true,
+    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.tom === "bug") manda("relatar"); },
     conta: menuContas, versaoBt: () => manda("atualizar_app"), versaoX: () => manda("dispensar_versao") };
   for (const [id, fn] of Object.entries(clique)) $(id).onclick = fn;
   document.querySelectorAll(".abas button").forEach(b => b.onclick = () => { A.aba = b.dataset.aba; pinta(); });
   $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (t) entra({ tipo: "busca", plataforma: A.plataforma, termo: t }); };
-  $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; $("emotes").hidden = true; grudado = true; tenta(pede("enviar", t)); } };
+  $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; mudouTexto(); $("emotes").hidden = true; grudado = true; pintaNovas(); tenta(pede("enviar", t)); } };
+  $("msg").oninput = mudouTexto;
+  $("msg").onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("escreve").requestSubmit(); } };
+  const b = $("borda"); b.onpointerdown = ev => {
+    b.setPointerCapture(ev.pointerId); b.classList.add("on");
+    b.onpointermove = m => { largura(innerWidth - 16 - m.clientX); ajusta(); };
+    b.onpointerup = b.onpointercancel = () => { b.onpointermove = b.onpointerup = b.onpointercancel = null; b.classList.remove("on"); manda("largura", A.largura); };
+  };
   const v = $("volume"); v.oninput = () => { A.arrastaVol = true; faixa(v, +v.value, 100); manda("volume", +v.value); }; v.onchange = () => { A.arrastaVol = false; v.blur(); };
   const t = $("tempo"); t.oninput = () => { A.arrasta = true; A.pos = +t.value; pintaTempo(); }; t.onchange = () => { A.arrasta = false; A.pos = +t.value; manda("posicao", A.pos); t.blur(); };
-  const cx = $("mensagens"); cx.onscroll = () => { grudado = cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40; $("novasBt").hidden = grudado; };
+  const cx = $("mensagens"); cx.onscroll = () => { grudado = cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40; pintaNovas(); };
   cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
   $("inicio").onscroll = () => { if (A.pagina.mais) A.pagina.mais(); const y = $("inicio").scrollTop; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
   addEventListener("pointerdown", ev => { if (donoMenu && !$("menu").contains(ev.target) && !donoMenu.contains(ev.target)) fechaMenu(); });
@@ -621,6 +694,7 @@ new QWebChannel(qt.webChannelTransport, async canal => {
   ponte.evento.connect((nome, json) => eventos[nome] && eventos[nome](JSON.parse(json)));
   liga();
   const d = await pede("iniciar");
+  if (d.largura) largura(d.largura);
   A.plataformas = d.plataformas; A.st.contas = d.contas; A.ordens = d.ordens; A.idiomas = d.idiomas; A.idiomasDestaque = d.idiomasDestaque;
   const a = d.abrir;                                  // canal ou vídeo pedido na linha de comando
   vaiPara(a ? a.plataforma : d.plataforma);

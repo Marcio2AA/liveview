@@ -23,6 +23,9 @@ import requests
 import websockets
 from PySide6.QtCore import QObject, Signal
 
+from . import relatorio
+from .util import tls_context
+
 UA = "Mozilla/5.0"
 RT_CONNECTION_URL = "https://web.kick.com/api/v1/realtime/connection"
 RT_AUTH_URL = "https://web.kick.com/api/v1/realtime/auth/connection"
@@ -164,9 +167,11 @@ class ChatRealtime(QObject):
 
     async def _main(self) -> None:
         backoff = 1.0
+        falhas = 0
         while not self._stop_flag.is_set():
             try:
                 self._emit_status("connecting")
+                self._abriu = False
                 await self._run_session()
                 if self._stop_flag.is_set():
                     break
@@ -176,6 +181,8 @@ class ChatRealtime(QObject):
             except Exception as exc:  # noqa: BLE001 - qualquer falha leva a reconexão
                 if self._stop_flag.is_set():
                     break
+                falhas = 1 if self._abriu else falhas + 1
+                relatorio.registra_conexao("Chat da Kick não conecta", exc, falhas)
                 self.disconnected.emit(self._short_error(exc))
             if self._stop_flag.is_set():
                 break
@@ -193,6 +200,7 @@ class ChatRealtime(QObject):
             return
         async with websockets.connect(
             ws_url,
+            ssl=tls_context() if ws_url.startswith("wss:") else None,
             origin=WS_ORIGIN,
             additional_headers={"User-Agent": UA},
             ping_interval=20,
@@ -236,6 +244,7 @@ class ChatRealtime(QObject):
             if self._stop_flag.is_set():
                 return
 
+            self._abriu = True
             self.connected.emit()
             self._emit_status("connected")
 

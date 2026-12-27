@@ -10,7 +10,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from liveview import multiview, pip, video
@@ -42,6 +42,33 @@ class GeometryTests(unittest.TestCase):
             r = initial_geometry(ruim, [TELA], TELA)
             self.assertTrue(TELA.contains(r), ruim)
             self.assertGreater(r.x(), 960)
+
+
+class OpacaTests(unittest.TestCase):
+    def test_video_do_mpv_nao_deixa_a_janela_transparente(self) -> None:
+        """O quadro vem com o byte de transparência zerado; no macOS isso deixava a PiP transparente e sem arrasto."""
+        QApplication.instance() or QApplication([])
+        dados = bytearray(b"\x10\x20\xc8\x00" * (64 * 36))
+        quadro = QImage(dados, 64, 36, 64 * 4, QImage.Format_RGB32)
+
+        class Player:
+            def paint_current(self, painter, rect):
+                painter.drawImage(rect, quadro)
+                return True
+
+        for sem_moldura in (False, True):
+            tela = video.LibMpvVideoSurface()
+            tela.setWindowFlag(Qt.FramelessWindowHint, sem_moldura)
+            tela.resize(64, 36)
+            tela.set_player(Player())
+            destino = QImage(64, 36, QImage.Format_ARGB32_Premultiplied)
+            destino.fill(0)
+            tela.render(destino)
+            ponto = destino.pixelColor(30, 18)
+            if sem_moldura:
+                self.assertEqual((ponto.red(), ponto.green(), ponto.blue(), ponto.alpha()), (0xC8, 0x20, 0x10, 255))
+            else:
+                self.assertEqual(ponto.alpha(), 0, "sem a correção o defeito precisa aparecer neste teste")
 
 
 class _Backends:

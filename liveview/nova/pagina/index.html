@@ -47,14 +47,17 @@
     <button class="ac" id="fecharTela"><i data-i="fechar"></i>Fechar</button>
   </div></div>
   <aside id="painel">
+    <div id="borda" title="Arraste para mudar a largura do chat"></div>
     <div class="abas" role="tablist"><button role="tab" data-aba="chat"><i data-i="chat"></i>Chat</button><button role="tab" data-aba="video" id="abaBtVideo" hidden><i data-i="play"></i>Vídeo</button><button role="tab" data-aba="ajustes"><i data-i="ajustes"></i>Ajustes</button></div>
     <div id="abaChat">
       <p id="chatTitulo"></p>
+      <p id="regras" title="Regras do chat deste canal" hidden></p>
       <div id="fixada" hidden></div>
+      <div id="enquete" hidden></div>
       <div id="mensagens" tabindex="-1"></div>
       <button class="bt forte" id="novasBt" hidden>Ver as mais novas</button>
       <div id="emotes" hidden></div>
-      <form id="escreve" hidden><input id="msg" autocomplete="off" aria-label="Mensagem"><button type="button" class="ic" id="emoteBt" aria-label="Emotes" title="Emotes"><i data-i="emoji"></i></button></form>
+      <form id="escreve" hidden><p id="conta-letras" hidden></p><textarea id="msg" rows="1" aria-label="Mensagem"></textarea><button type="button" class="ic" id="emoteBt" aria-label="Emotes" title="Emotes"><i data-i="emoji"></i></button><button class="ic" id="enviarBt" aria-label="Enviar" title="Enviar (Enter)" disabled><i data-i="enviar"></i></button></form>
       <button class="bt" id="entrarChat" hidden>Entrar para conversar</button>
     </div>
     <div id="abaVideo" hidden></div>
