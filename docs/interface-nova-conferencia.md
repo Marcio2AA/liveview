@@ -2,7 +2,7 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (`liveview --nova-interface`).
 
-**187 funções: 131 sim, 16 parcial, 40 não.**
+**187 funções: 145 sim, 12 parcial, 30 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
@@ -10,7 +10,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Contas | 12 | 0 | 0 | 12 |
 | Navegação Kick | 28 | 0 | 0 | 28 |
 | Twitch | 15 | 0 | 1 | 16 |
-| YouTube | 8 | 4 | 10 | 22 |
+| YouTube | 22 | 0 | 0 | 22 |
 | Player | 19 | 1 | 4 | 24 |
 | Várias telas | 8 | 1 | 2 | 11 |
 | PiP | 6 | 0 | 0 | 6 |
@@ -18,7 +18,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Emotes | 4 | 2 | 4 | 10 |
 | Enquetes | 0 | 0 | 7 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **131** | **16** | **40** | **187** |
+| **Total** | **145** | **12** | **30** | **187** |
 
 ## Como usar
 
@@ -126,26 +126,26 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
 | Início com recomendações da conta | `workspace_youtube.py:176`, `workspace_youtube.py:347` | sim |
-| Assuntos do Início (Tudo, Ao vivo, Música…) | `workspace_youtube.py:239`, `workspace_youtube.py:312` | não |
-| Prateleira de Shorts no Início | `workspace_youtube.py:215`, `cards.py:919` | não |
-| Inscrições: vídeos e lives recentes dos canais | `workspace_youtube.py:404` | parcial: a fila mostra um item por canal; faltam os vídeos recentes |
-| Inscrições renovadas sozinhas e quando uma live começa ou termina | `workspace_youtube.py:420`, `workspace_youtube.py:433` | parcial: só a renovação a cada 90 s |
-| Histórico da conta, com Shorts | `workspace_youtube.py:497` | não |
+| Assuntos do Início (Tudo, Ao vivo, Música…) | `workspace_youtube.py:239`, `workspace_youtube.py:312` | sim |
+| Prateleira de Shorts no Início | `workspace_youtube.py:215`, `cards.py:919` | sim |
+| Inscrições: vídeos e lives recentes dos canais | `workspace_youtube.py:404` | sim |
+| Inscrições renovadas sozinhas e quando uma live começa ou termina | `workspace_youtube.py:420`, `workspace_youtube.py:433` | sim |
+| Histórico da conta, com Shorts | `workspace_youtube.py:497` | sim |
 | Registrar no histórico do YouTube o que foi assistido | `workspace_youtube.py:1596`, `workspace_youtube.py:1655` | sim |
-| Página Assistir mais tarde | `workspace_youtube.py:591` | não |
-| Salvar e remover de Assistir mais tarde (cartão e página do vídeo) | `workspace_youtube.py:693`, `cards.py:239` | não |
+| Página Assistir mais tarde | `workspace_youtube.py:591` | sim |
+| Salvar e remover de Assistir mais tarde (cartão e página do vídeo) | `workspace_youtube.py:693`, `cards.py:239` | sim |
 | Buscar canais e vídeos | `workspace_youtube.py:751` | sim |
-| Filtro Só ao vivo na busca | `workspace_youtube.py:766` | não |
+| Filtro Só ao vivo na busca | `workspace_youtube.py:766` | sim |
 | Página do canal: foto, inscritos, descrição | `workspace_youtube.py:865` | sim |
-| Abas do canal (Vídeos, Ao Vivo, Sobre) com contagem | `workspace_youtube.py:914`, `workspace_youtube.py:957` | parcial: a live no ar aparece no topo; faltam as abas e a contagem |
-| Botão Assistir do canal: live no ar ou vídeo mais recente | `workspace_youtube.py:1060` | parcial: a live no ar aparece no topo; falta o botão para o vídeo mais recente |
+| Abas do canal (Vídeos, Ao Vivo, Sobre) com contagem | `workspace_youtube.py:914`, `workspace_youtube.py:957` | sim |
+| Botão Assistir do canal: live no ar ou vídeo mais recente | `workspace_youtube.py:1060` | sim |
 | Inscrever-se e cancelar na página do canal | `workspace_youtube.py:902`, `workspace_youtube.py:1072` | sim |
-| Página do vídeo com descrição e dados | `workspace_youtube.py:1120` | não |
-| Próximos vídeos | `workspace_youtube.py:1191`, `workspace_youtube.py:1268` | não |
-| Gostei e Não gostei na página do vídeo, com contagem | `workspace_youtube.py:1168`, `workspace_youtube.py:1445` | não |
+| Página do vídeo com descrição e dados | `workspace_youtube.py:1120` | sim |
+| Próximos vídeos | `workspace_youtube.py:1191`, `workspace_youtube.py:1268` | sim |
+| Gostei e Não gostei na página do vídeo, com contagem | `workspace_youtube.py:1168`, `workspace_youtube.py:1445` | sim |
 | Colar link de vídeo e abrir direto | `workspace_youtube.py:1715` | sim |
 | Comentários do vídeo no lugar do chat, com envio | `platforms/youtube.py:3146` | sim |
-| Data e curtidas de cada comentário | `chat_utils.py:389`, `platforms/youtube.py:3236` | não |
+| Data e curtidas de cada comentário | `chat_utils.py:389`, `platforms/youtube.py:3236` | sim |
 | Texto "comentários desativados", "nenhum comentário" ou motivo da falha | `chat.py:745`, `platforms/youtube.py:3258` | sim |
 
 ## Player
@@ -304,12 +304,11 @@ As páginas ficam em `paginada()` (`app.js`), que carrega mais ao rolar e filtra
 
 - **Falta conferir com conta de verdade:** seguir pelo navegador e a página Seguindo com muitos canais.
 
-### 4. YouTube completo
+### 4. YouTube completo (pronta)
 
-Inscrições em lista, Histórico, Assistir mais tarde, assuntos do Início, Shorts, Só ao vivo, abas do canal e página do vídeo com Gostei, inscrição e próximos vídeos.
+As listas e os detalhes do vídeo ficam em `nova/youtube.py`. A página do vídeo virou a aba **Vídeo**, ao lado do chat.
 
-- **Reaproveita:** `home_bundle` (já traz mais do que a página mostra), `home_chip`, `subscriptions_feed`, `history_feed`, `watch_later`, `search_live`, `video_details`, `set_rating` e `set_subscription`.
-- **Preso a Widgets:** o estado imediato dos botões e a sincronia entre player, vídeo e canal.
+- **Falta conferir com conta de verdade:** histórico, Assistir mais tarde, Gostei e inscrição.
 
 ### 5. Chat, emotes e enquetes
 

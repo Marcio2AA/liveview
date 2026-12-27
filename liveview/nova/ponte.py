@@ -24,7 +24,7 @@ from ..workspace_kick import LANG_OPTIONS
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
-from . import itens
+from . import itens, youtube
 from .conversa import Conversa
 from .historico import HistoricoYouTube
 from .seguir import SeguirNoNavegador
@@ -101,7 +101,10 @@ class Ponte(QObject):
             resolve(*a, initial=initial, start_pos=start_pos, **k)
 
         mv._run_resolve = resolve_do_inicio
-        self.historico = HistoricoYouTube(self.adaptadores["youtube"])
+        self._rele = QTimer(self)
+        self._rele.setSingleShot(True)
+        self._rele.timeout.connect(lambda: self.emite("historico", {}))
+        self.historico = HistoricoYouTube(self.adaptadores["youtube"], self._rele.start)
         mv.streamStarted.connect(lambda _i, req, _p: self.historico.comecou(req))
         mv.playbackProgress.connect(lambda _i, req, seg: self.historico.andou(req, seg))
         mv.slotClosedByUser.connect(lambda _i, req, seg: self.historico.acabou(req, seg))
@@ -187,7 +190,7 @@ class Ponte(QObject):
             estado = "paused" if s.status == "playing" and s.player.paused else s.status
             telas.append({
                 "tela": s.idx, "sel": s.idx == mv.selected, "estado": estado, "soaudio": self._e_so_audio(s), "erro": s.last_error,
-                "titulo": r.title, "canal": r.channel or r.channel_slug, "plataforma": r.platform,
+                "id": str(r.id or ""), "titulo": r.title, "canal": r.channel or r.channel_slug, "plataforma": r.platform,
                 "ref": r.channel_slug or r.channel_id, "avatar": r.avatar, "categoria": str(r.extra.get("category") or ""),
                 "aovivo": bool(s.plan.is_live) if s.plan else r.live, "link": r.share_url(),
                 "pronta": bool(s._started and s.plan and s.status not in ("error", "resolving", "loading")),
@@ -271,6 +274,7 @@ class Ponte(QObject):
             QTimer.singleShot(1800, lambda: self._procura_versao(False))
         self._estado_ant = ""
         self.agenda_estado()
+        QTimer.singleShot(1200, self._le_salvos)
         self._mostra_conversa()          # a página pode ter sido recarregada com uma live aberta
         for i, p in enumerate(self.adaptadores):
             QTimer.singleShot(600 + 700 * i, lambda p=p: self._valida_sessao(p))
@@ -299,7 +303,34 @@ class Ponte(QObject):
     def m_seguidos(self, ident, plataforma: str) -> None:
         self._busca(ident, plataforma, lambda ad: itens.seguidos(ad, self.registro))
 
-    def m_buscar(self, ident, plataforma: str, termo: str) -> None:
+    # YouTube
+    def m_lista_yt(self, ident, tipo: str) -> None:
+        self._busca(ident, "youtube", lambda ad: youtube.lista(ad, self.registro, tipo, self.historico))
+
+    def m_assunto(self, ident, token: str) -> None:
+        self._busca(ident, "youtube", lambda ad: youtube.assunto(ad, self.registro, token))
+
+    def m_detalhes(self, ident, vid: str) -> None:
+        self._busca(ident, "youtube", lambda ad: youtube.detalhes(ad, self.registro, vid))
+
+    def m_avaliar(self, ident, vid: str, acao: str) -> None:
+        self._busca(ident, "youtube", lambda ad: youtube.avalia(ad, vid, acao))
+
+    def m_salvar(self, ident, vid: str, salvar: bool) -> None:
+        def faz(ad) -> list[str]:
+            ad.set_watch_later(vid, salvar)
+            return sorted(ad._later_ids)
+        self._busca(ident, "youtube", faz)
+
+    def _le_salvos(self) -> None:
+        """Lê uma vez a lista Assistir mais tarde, para os cartões mostrarem o que já está salvo."""
+        ad = self.adaptadores["youtube"]
+        if ad.account:
+            run_async(ad.watch_later, on_done=lambda _i: self.emite("depois", {"ids": sorted(ad._later_ids)}), on_error=lambda *_a: None)
+        else:
+            self.emite("depois", {"ids": []})
+
+    def m_buscar(self, ident, plataforma: str, termo: str, so_vivo: bool = False) -> None:
         link = itens.ler_link(termo)
         if link and link[0] == "video":
             self._busca(ident, link[1], lambda ad: {"abrir": itens.video_do_link(ad, self.registro, link[2])["chave"]})
@@ -308,7 +339,7 @@ class Ponte(QObject):
         elif re.match(r"https?://\S+$", termo.strip(), re.I):
             raise ValueError("Este link não é de um canal, live ou vídeo que o LiveView consiga abrir.")
         else:
-            self._busca(ident, plataforma, lambda ad: itens.buscar(ad, self.registro, termo))
+            self._busca(ident, plataforma, lambda ad: itens.buscar(ad, self.registro, termo, so_vivo))
 
     def m_seguir(self, ident, plataforma: str, ref: str, seguir: bool) -> None:
         def faz(ad):
@@ -638,6 +669,9 @@ class Ponte(QObject):
                 if req is not None:
                     self._abre_conversa(c.tela, req)
         self.agenda_estado()
+        if plataforma == "youtube":
+            self.historico.limpa()
+            self._le_salvos()
         self.emite("conta", {"plataforma": plataforma})
 
     # ---- chat --------------------------------------------------------------------
@@ -744,7 +778,7 @@ class Ponte(QObject):
                       on_error=lambda *_a, i=i: self._ocupadas.discard(i))
 
     def encerrar(self) -> None:
-        for t in (self._junta, self._relogio, self._vivas):
+        for t in (self._junta, self._relogio, self._vivas, self._rele):
             t.stop()
         self._navegador.para()
         if self._stats is not None:

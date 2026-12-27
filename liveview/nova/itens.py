@@ -11,6 +11,7 @@ from .. import workspace_twitch as wt
 from ..category_page import fold_text
 from ..util import format_clock, format_count, format_datetime_pt, format_duration
 from ..workspace_youtube import _yt_item
+from . import youtube as yt
 from .seguir import segue
 
 YT_LINK = re.compile(r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:\S*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
@@ -57,7 +58,7 @@ class Registro:
             # a capa da Twitch tem endereço fixo: muda a cada 5 min para não ficar velha no cache
             mini += ("&" if "?" in mini else "?") + f"t={int(time.time() // 300)}"
         return {
-            "chave": chave, "plataforma": plat, "tipo": tipo, "aovivo": vivo,
+            "chave": chave, "id": ident if plat == "youtube" else "", "plataforma": plat, "tipo": tipo, "aovivo": vivo,
             "titulo": str(item.get("title") or ""), "canal": str(item.get("channel") or ref), "ref": ref,
             "avatar": str(item.get("avatar") or ""), "miniatura": mini,
             "publico": publico, "numero": format_count(n) if n else "",
@@ -65,11 +66,6 @@ class Registro:
             "duracao": dur, "publicado": str(item.get("published") or ""),
             "tocavel": vivo or bool(ident), "verificado": bool(item.get("verified")),
         }
-
-
-def _yt_lista(brutos) -> list[dict]:
-    # a busca devolve alguns anúncios/Shorts sem título nem canal: não há o que mostrar
-    return [_yt_item(v) for v in brutos or [] if v.get("video_id") and (v.get("channel") or v.get("title") != "Sem título")]
 
 
 # (valor da API, rótulo); as mesmas ordens da interface atual
@@ -115,21 +111,20 @@ def vitrine(ad, reg: Registro, idioma: str = "pt") -> dict:
         itens = [wt.live_item_from_stream(i) for i in ad.top_streams()]
         return {"titulo": "Ao vivo na Twitch", "itens": [reg.cartao(i) for i in itens]}
     if ad.account:
-        return {"titulo": "Recomendados para você",
-                "itens": [reg.cartao(i) for i in _yt_lista(ad.home_bundle().get("items"))]}
-    itens = _yt_lista(ad.search_live("ao vivo").get("videos"))
+        return yt.inicio(ad, reg)
+    itens = yt.itens_de(ad.search_live("ao vivo").get("videos"))
     return {"titulo": "Ao vivo no YouTube", "itens": [reg.cartao(i) for i in itens],
             "aviso": "Entre na sua conta do YouTube para ver as suas recomendações."}
 
 
-def buscar(ad, reg: Registro, termo: str) -> dict:
+def buscar(ad, reg: Registro, termo: str, so_vivo: bool = False) -> dict:
     if ad.id == "youtube":
-        res = ad.search(termo) or {}
+        res = (ad.search_live if so_vivo else ad.search)(termo) or {}
         canais = [{"plataforma": "youtube", "ref": str(c.get("channel_id") or ""), "canal": str(c.get("title") or ""),
                    "avatar": str(c.get("avatar") or ""), "aovivo": False, "chave": "",
-                   "detalhe": str(c.get("subscriber_text") or "")}
+                   "detalhe": " · ".join(str(x) for x in (c.get("subscriber_text"), c.get("video_count_text")) if x)}
                   for c in (res.get("channels") or [])[:6] if c.get("channel_id")]
-        return {"canais": canais, "itens": [reg.cartao(i) for i in _yt_lista(res.get("videos"))[:40]]}
+        return {"canais": canais, "itens": [reg.cartao(i) for i in yt.itens_de(res.get("videos"))[:40]]}
     canais = []
     for c in ad.search(termo)[:60]:
         ref = str(c.get("slug") or c.get("login") or "")
@@ -165,16 +160,21 @@ def canal(ad, reg: Registro, ref: str) -> dict:
             v["channel_id"] = v.get("channel_id") or cid
             v["avatar"] = v.get("avatar") or avatar
             itens.append(v)
-        lista = _yt_lista(itens)
+        lista = yt.itens_de(itens)
         nome = nome or (lista[0]["channel"] if lista else ref)
         vivos = [i for i in lista if i["live"]]
         if ad.account and lista and ad.cached_subscribed(cid) is None:
             _tenta(lambda: ad.video_details((vivos or lista)[0]["id"]))     # a inscrição vem nos detalhes de um vídeo
+        arroba, inscritos = str(ch.get("handle") or ""), str(ch.get("subscriber_text") or "")
+        linhas = [f"ID do canal: {cid}", f"Link: https://www.youtube.com/{arroba}" if arroba else "", f"Inscritos: {inscritos}" if inscritos else ""]
+        da_aba = [{**i, "channel": i.get("channel") or nome, "channel_id": i.get("channel_id") or cid, "avatar": i.get("avatar") or avatar}
+                  for i in ao_vivo.result()]
         return {"plataforma": "youtube", "ref": cid, "nome": nome, "avatar": avatar,
                 "capa": str(ch.get("banner") or ""), "sobre": str(ch.get("description") or ""),
-                "detalhe": str(ch.get("subscriber_text") or ""), "seguindo": ad.cached_subscribed(cid) if ad.account else None,
+                "linhas": [t for t in linhas if t], "redes": [], "vivos": [reg.cartao(i) for i in yt.itens_de(da_aba)[:30]],
+                "detalhe": " · ".join(t for t in (arroba, inscritos) if t), "seguindo": ad.cached_subscribed(cid) if ad.account else None,
                 "aovivo": reg.cartao(vivos[0]) if vivos else None,
-                "itens": [reg.cartao(i) for i in lista if not i["live"]]}
+                "itens": [reg.cartao(i) for i in lista if not i["live"]][:40]}
     ch = ad.get_channel(ref)
     modulo = wk if ad.id == "kick" else wt
     if ad.id == "kick":
@@ -240,8 +240,8 @@ def seguidos(ad, reg: Registro) -> list[dict]:
         return []
     if ad.id == "youtube":
         por_canal: dict[str, dict] = {}
-        for i in _yt_lista(ad.subscriptions_feed()):
-            k = i["channel_id"] or i["channel_slug"] or i["channel"]
+        for i in yt.itens_de(ad.subscriptions_feed()):
+            k = i["channel_id"] or i["channel_slug"]                      # os Shorts vêm sem o canal
             if k and (k not in por_canal or (i["live"] and not por_canal[k]["live"])):
                 por_canal[k] = i
         itens = sorted(por_canal.values(), key=lambda i: (not i["live"], i["channel"].lower()))

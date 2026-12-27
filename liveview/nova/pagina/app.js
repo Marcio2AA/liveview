@@ -11,6 +11,9 @@ const ICONES = {
   emoji: "M12 3a9 9 0 100 18 9 9 0 000-18zM8.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM15.5 8.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM7.5 14h9a4.7 4.7 0 01-9 0z",
   pip: "M3 4h18v7h-2.5V6.5h-13v11H11V20H3zM13 13h8v7h-8z", stats: "M4 11h4v9H4zM10 4h4v16h-4zM16 14h4v6h-4z",
   baixar: "M10.7 3h2.6v9l3.3-3.3 1.9 1.9L12 17.1l-6.5-6.5 1.9-1.9 3.3 3.3zM5 18.5h14V21H5z",
+  gostei: "M1 21h4V9H1zM23 10a2 2 0 00-2-2h-6.3l1-4.6v-.3a1.5 1.5 0 00-.5-1L14.2 1 7.6 7.6A2 2 0 007 9v10a2 2 0 002 2h9a2 2 0 001.8-1.2l3-7a2 2 0 00.2-.8z",
+  naogostei: "M23 3h-4v12h4zM1 14a2 2 0 002 2h6.3l-1 4.6v.3a1.5 1.5 0 00.5 1l1 1.1 6.6-6.6A2 2 0 0017 15V5a2 2 0 00-2-2H6a2 2 0 00-1.8 1.2l-3 7A2 2 0 001 12z",
+  depois: "M12 3a9 9 0 100 18 9 9 0 000-18zM13.2 7.5v4.6l3.5 2.1-1.2 2-4.7-2.9V7.5z",
   certo: "M9.5 16.2L5.3 12l-1.8 1.8 6 6L21 8.3l-1.8-1.8z",
   buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
 };
@@ -46,7 +49,7 @@ const pendentes = new Map();
 const manda = (m, ...args) => ponte.chamar(m, JSON.stringify(args), 0);
 const pede = (m, ...args) => new Promise((ok, erro) => { pendentes.set(++seq, [ok, erro]); ponte.chamar(m, JSON.stringify(args), seq); });
 
-const A = { idioma: "pt", plataforma: "", plataformas: [], vista: "inicio", pagina: null, trilha: [], st: { telas: [], contas: {} }, sel: null, painel: true, aba: "chat", chat: null, emotes: null, arrasta: false, pos: 0, dur: 0 };
+const A = { depois: new Set(), video: {}, idioma: "pt", plataforma: "", plataformas: [], vista: "inicio", pagina: null, trilha: [], st: { telas: [], contas: {} }, sel: null, painel: true, aba: "chat", chat: null, emotes: null, arrasta: false, pos: 0, dur: 0 };
 const nomePlat = (p = A.plataforma) => (A.plataformas.find(x => x.id === p) || {}).nome || "";
 const logado = () => A.st.contas[A.plataforma];
 
@@ -59,10 +62,12 @@ const eventos = {
   tecla(t) { if (valeAqui(t)) atalho(t); },
   conta(d) {
     for (const p of A.trilha) if (p.plataforma === d.plataforma) p.guardado = null;
-    if (d.plataforma === A.plataforma) { carregaSeguidos(); if (["vitrine", "canal", "seguindo"].includes(A.pagina.tipo)) carrega(); }
+    if (d.plataforma === A.plataforma) { carregaSeguidos(); if (["vitrine", "canal", "seguindo", ...Object.keys(LISTAS)].includes(A.pagina.tipo)) carrega(); }
   },
+  depois(d) { A.depois = new Set(d.ids); marcaDepois(); if (A.pagina && A.pagina.tipo === "depois") tiraRemovidos(); },
+  historico() { if (A.pagina && A.pagina.tipo === "historico") renova(); },
   foco() { if (logado() && Date.now() - segQuando > 10000) carregaSeguidos(); },
-  seguiu(d) { const p = A.pagina; if (p.tipo === "canal" && p.plataforma === d.plataforma && p.ref === d.ref && p.segue) p.segue(d.seguindo); if (d.plataforma === A.plataforma) { carregaSeguidos(); setTimeout(carregaSeguidos, 8000); } },   // a lista da plataforma demora um pouco mais
+  seguiu(d) { const p = A.pagina; if (A.video.dados && d.plataforma === "youtube" && A.video.dados.ref === d.ref) { A.video.dados.inscrito = d.seguindo; pintaVideo(); } if (p.tipo === "canal" && p.plataforma === d.plataforma && p.ref === d.ref && p.segue) p.segue(d.seguindo); if (d.plataforma === A.plataforma) { carregaSeguidos(); setTimeout(carregaSeguidos, 8000); } },   // a lista da plataforma demora um pouco mais
   "chat-abre": abreChat,
   "chat-info"(d) { if (A.chat && A.chat.tela === d.tela) { A.chat = d; pintaChat(); } },
   chat(d) { if (A.chat && A.chat.tela === d.tela) poe(d.novas); },
@@ -89,9 +94,13 @@ function ajusta() {
   });
 }
 
+let livesAnt = "";
 function recebeEstado(d) {
   const antes = A.st.telas.length;
   A.st = d; A.sel = d.telas.find(t => t.sel) || null;
+  // uma live do YouTube começou ou terminou aqui: as inscrições podem ter mudado
+  const lives = d.telas.filter(t => t.plataforma === "youtube" && t.aovivo && t.pronta).map(t => t.id).sort().join();
+  if (lives !== livesAnt) { livesAnt = lives; if (A.pagina && A.pagina.tipo === "inscricoes") renova(); }
   if (!d.telas.length) A.vista = "inicio"; else if (!antes || d.cheia) A.vista = "player";
   pinta(); marcaTocando();
 }
@@ -129,9 +138,11 @@ function pinta() {
     $("miniNome").textContent = (sel.canal || sel.titulo) + (st.telas.length > 1 ? ` +${st.telas.length - 1}` : "");
     pintaTempo();
   }
-  document.querySelectorAll(".abas button").forEach(x => { const on = x.dataset.aba === A.aba; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
-  $("abaChat").hidden = A.aba !== "chat"; $("abaAjustes").hidden = A.aba !== "ajustes";
-  if (A.aba === "ajustes" && noPlayer) pintaAjustes();
+  const doYt = !!(sel && sel.plataforma === "youtube" && sel.id), aba = A.aba === "video" && !doYt ? "chat" : A.aba;
+  document.querySelectorAll(".abas button").forEach(x => { const on = x.dataset.aba === aba; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
+  $("abaChat").hidden = aba !== "chat"; $("abaAjustes").hidden = aba !== "ajustes"; $("abaVideo").hidden = aba !== "video"; $("abaBtVideo").hidden = !doYt;
+  if (aba === "ajustes" && noPlayer) pintaAjustes();
+  if (aba === "video" && noPlayer) carregaVideo();
   pintaChat(); ajusta();
 }
 const faixa = (el, v, max) => { el.max = max; el.value = v; el.style.setProperty("--v", (max ? v / max * 100 : 0) + "%"); };
@@ -175,7 +186,7 @@ function entra(p) {
 }
 function pintaSecoes() {
   const atual = { categoria: "categorias" }[A.pagina.tipo] || A.pagina.tipo;
-  $("secoes").replaceChildren(...(A.plataforma === "youtube" ? [] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) =>
+  $("secoes").replaceChildren(...(A.plataforma === "youtube" ? [["vitrine", "Início"], ["inscricoes", "Inscrições"], ["historico", "Histórico"], ["depois", "Assistir mais tarde"]] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) =>
     e("button" + (tipo === atual ? ".on" : ""), { "aria-current": tipo === atual ? "page" : null, onclick: () => tipo === "vitrine" ? vaiPara(A.plataforma) : A.pagina.tipo !== tipo && entra({ tipo, plataforma: A.plataforma }) }, nome)));
 }
 function volta() { const p = A.trilha.pop(); if (p) { trocaPlataforma(p.plataforma); abrePagina(p); } }
@@ -192,30 +203,112 @@ async function carrega() {
   p.mais = p.segue = null;
   if (p.tipo === "seguindo") { $("fundo").classList.remove("on"); $("seguidos").hidden = true; pintaSeguindo(); return carregaSeguidos(); }
   if (p.tipo === "categorias" || p.tipo === "categoria") { $("fundo").classList.remove("on"); $("seguidos").hidden = true; $("atualizar").disabled = false; return p.tipo === "categoria" ? paginaCategoria(p) : paginaCategorias(p); }
-  $("cabeca").replaceChildren(titulo(p.tipo === "busca" ? `Busca: ${p.termo}` : p.tipo === "canal" ? "Canal" : `Ao vivo ${p.plataforma === "youtube" ? "no" : "na"} ${nomePlat(p.plataforma)}`));
+  $("cabeca").replaceChildren(titulo(LISTAS[p.tipo] ? LISTAS[p.tipo].nome : p.tipo === "busca" ? `Busca: ${p.termo}` : p.tipo === "canal" ? "Canal" : `Ao vivo ${p.plataforma === "youtube" ? "no" : "na"} ${nomePlat(p.plataforma)}`,
+    p.tipo === "busca" && p.plataforma === "youtube" && e("button.bt" + (p.soVivo ? ".forte" : ""), { "aria-pressed": !!p.soVivo, title: "Mostrar somente transmissões ao vivo", onclick: () => { p.soVivo = !p.soVivo; carrega(); } }, "Só ao vivo")));
+  if (LISTAS[p.tipo] && !logado()) { $("fundo").classList.remove("on"); $("seguidos").hidden = true; $("atualizar").disabled = false; return $("corpo").replaceChildren(convite(p.plataforma, LISTAS[p.tipo].convite)); }
   $("corpo").replaceChildren(e("div.vazio", {}, "Carregando…")); $("fundo").classList.remove("on"); $("seguidos").hidden = p.tipo !== "vitrine"; $("atualizar").disabled = true;
   try {
-    const d = await (p.tipo === "canal" ? pede("canal", p.plataforma, p.ref) : p.tipo === "busca" ? pede("buscar", p.plataforma, p.termo) : pede("vitrine", p.plataforma, A.idioma));
+    const d = await (p.tipo === "canal" ? pede("canal", p.plataforma, p.ref) : p.tipo === "busca" ? pede("buscar", p.plataforma, p.termo, !!p.soVivo) : LISTAS[p.tipo] ? pede("lista_yt", p.tipo) : pede("vitrine", p.plataforma, A.idioma));
     if (meu !== pedido) return;
     if (d.abrir || d.canal) {
       A.pagina = A.trilha.pop() || { tipo: "vitrine", plataforma: A.plataforma }; $("busca").value = "";
       if (d.canal) return abreCanal(d.canal.plataforma, d.canal.ref);
       carrega(); return toca(d.abrir);
     }
-    ({ vitrine: pintaVitrine, busca: pintaBusca, canal: pintaCanal })[p.tipo](d);
+    (({ vitrine: pintaVitrine, busca: pintaBusca, canal: pintaCanal })[p.tipo] || pintaLista)(d);
   } catch (x) {
     if (meu === pedido) $("corpo").replaceChildren(e("div.vazio", {}, `Não deu para carregar. ${x.message}`, e("br"), e("button.bt.forte", { onclick: carrega }, "Tentar de novo")));
   } finally { if (meu === pedido) $("atualizar").disabled = false; }
 }
 const btVoltar = () => A.trilha.length ? e("button.ic", { "aria-label": "Voltar", onclick: volta, style: "background:var(--p2)" }, ic("voltar")) : null;
-const titulo = (t, ...extra) => e("div.pagina", {}, btVoltar(), e("div.txt", {}, e("h1", {}, t)), extra);
+const titulo = (t, ...extra) => e("div.pagina", {}, btVoltar(), e("div.txt", {}, e("h1", {}, t)), extra.filter(Boolean));
+
+// ---- YouTube ----
+const LISTAS = {
+  inscricoes: { nome: "Inscrições", vazio: "Nenhum vídeo recente dos seus canais inscritos.", convite: "Entre para ver os vídeos e lives novos dos canais em que você se inscreveu." },
+  historico: { nome: "Histórico", vazio: "Você ainda não assistiu a nenhum vídeo ou Short nesta conta.", convite: "Entre para ver os vídeos e Shorts do seu histórico." },
+  depois: { nome: "Assistir mais tarde", vazio: "Sua lista está vazia. Use o botão “Depois” nos vídeos para salvar aqui.", convite: "Entre para ver e gerenciar a sua lista." },
+};
+const quantos = (n, nome) => n ? `${n} ${nome}${n > 1 ? "s" : ""}` : "";
+const contagem = d => [quantos(d.itens.length, "vídeo"), quantos((d.shorts || []).length, "Short")].filter(Boolean).join(" · ");
+const prateleira = l => l && l.length ? [e("h2", {}, "Shorts"), e("div.fila", {}, l.map(c => e("button.short", { title: c.titulo, onclick: () => toca(c.chave) }, fundo(e("span.vert"), c.miniatura), e("b", {}, c.titulo), e("small", {}, c.publico || c.canal))))] : [];
+function pintaLista(d) {
+  const l = LISTAS[A.pagina.tipo];
+  if (A.pagina.tipo === "depois") A.depois = new Set(d.itens.map(c => c.id));
+  $("corpo").replaceChildren(...(d.itens.length || d.shorts.length ? [e("div.situacao", {}, e("span", {}, contagem(d))), ...prateleira(d.shorts), d.shorts.length > 0 && d.itens.length > 0 && e("h2", {}, "Vídeos"), grade(d.itens)] : [e("div.vazio", {}, l.vazio)]).filter(Boolean));
+}
+async function renova() {                          // relê a lista aberta sem apagar o que está na tela
+  const p = A.pagina, meu = pedido;
+  if (!LISTAS[p.tipo] || !logado() || $("atualizar").disabled) return;
+  let d; try { d = await pede("lista_yt", p.tipo); } catch { return; }
+  if (A.pagina !== p || meu !== pedido) return;
+  const y = $("inicio").scrollTop; pintaLista(d); $("inicio").scrollTop = y; marcaTocando();
+}
+function salva(id) {
+  if (!A.st.contas.youtube) return manda("entrar", "youtube");
+  const quer = !A.depois.has(id);
+  tenta(pede("salvar", id, quer).then(ids => { eventos.depois({ ids }); avisa(quer ? "Vídeo salvo em “Assistir mais tarde”." : "Vídeo removido de “Assistir mais tarde”."); }));
+}
+function botaoDepois(id, classe) { const b = e("button.bt" + classe, { "data-depois": id, onclick: () => salva(id) }); pintaDepois(b); return b; }
+function pintaDepois(b) { const s = A.depois.has(b.dataset.depois); b.replaceChildren(ic(s ? "certo" : "depois"), s ? "Salvo" : "Depois"); b.title = s ? "Remover de Assistir mais tarde" : "Salvar em Assistir mais tarde"; b.setAttribute("aria-pressed", s); }
+function marcaDepois() { document.querySelectorAll("[data-depois]").forEach(pintaDepois); }
+function tiraRemovidos() {
+  document.querySelectorAll("#corpo .cartao[data-id]").forEach(c => { if (!A.depois.has(c.dataset.id)) c.remove(); });
+  const n = document.querySelectorAll("#corpo .cartao").length, s = $("corpo").querySelector(".situacao span");
+  if (n && s) s.textContent = quantos(n, "vídeo"); else if (!n && s) $("corpo").replaceChildren(e("div.vazio", {}, LISTAS.depois.vazio));
+}
+const comLinks = t => t.split(/(https?:\/\/[^\s]+)/).map((x, i) => i % 2 ? e("a", { onclick: () => manda("link", x), title: x }, x) : x);
+async function carregaVideo() {
+  const id = A.sel.id;
+  if (A.video.id === id && A.video.conta === A.st.contas.youtube?.nome) return;
+  A.video = { id, conta: A.st.contas.youtube?.nome }; pintaVideo();
+  const v = A.video;
+  try { v.dados = await pede("detalhes", id); } catch (x) { v.erro = x.message; }
+  if (A.video === v) pintaVideo();
+}
+function pintaVideo() {
+  const { dados: d, erro } = A.video, alvo = $("abaVideo");
+  if (!d) return alvo.replaceChildren(e("div.vazio", {}, erro ? `Não deu para carregar. ${erro}` : "Carregando…", erro && e("button.bt.forte", { onclick: () => { A.video = {}; carregaVideo(); } }, "Tentar de novo")));
+  const nota = (icone, texto, valor, acao, dica) => { const on = d.gostei === valor; return e("button.bt" + (on ? ".forte" : ""), { "aria-pressed": on, "aria-label": dica, title: on ? `Remover ${dica.toLowerCase()}` : dica, onclick: () => avalia(on ? "none" : acao) }, ic(icone), texto); };
+  const y = alvo.scrollTop;
+  alvo.replaceChildren(...[e("h2.tituloV", {}, d.titulo), e("p.fraco", {}, [d.aovivo && "Ao vivo", d.dados].filter(Boolean).join(" · ")),
+    e("div.canalV", {}, avatar(d.avatar, d.canal, ".p"), e("div.txt", {}, e("button", { disabled: !d.ref, onclick: () => abreCanal("youtube", d.ref) }, e("b", {}, d.canal)), e("small", {}, d.inscritos)),
+      d.ref && e("button.bt" + (d.inscrito ? "" : ".forte"), { onclick: ev => segue("youtube", d.ref, d.canal, !d.inscrito, ev.currentTarget) }, d.inscrito ? "Inscrito" : "Inscrever-se")),
+    e("div.opcoes", {}, nota("gostei", d.curtidas || "Gostei", "LIKE", "like", "Gostei"), nota("naogostei", "", "DISLIKE", "dislike", "Não gostei"), botaoDepois(d.id, "")),
+    d.sobre && e("details", { open: A.video.aberta, ontoggle: ev => A.video.aberta = ev.target.open }, e("summary", {}, "Descrição"), e("p", {}, comLinks(d.sobre))),
+    d.proximos.length > 0 && e("h2", {}, "Próximos vídeos"),
+    ...d.proximos.map(c => e("div.prox", {}, fundo(e("button.capa", { "aria-label": c.titulo, onclick: () => toca(c.chave) }, (c.duracao || c.aovivo) && e("span.selo" + (c.aovivo ? ".vivo" : ""), {}, c.aovivo ? "ao vivo" : c.duracao)), c.miniatura),
+      e("div.txt", {}, e("button", { title: c.titulo, onclick: () => toca(c.chave) }, e("b", {}, c.titulo)), e("small", {}, [c.canal, c.publico].filter(Boolean).join(" · ")),
+        e("div", {}, e("button.ic", { title: "Nova tela", "aria-label": "Abrir em nova tela", disabled: A.st.telas.length > 3, onclick: () => toca(c.chave, true) }, ic("mais")), botaoDepois(c.id, ".so")))))].filter(Boolean));
+  alvo.scrollTop = y;
+}
+let avaliando = false;
+async function avalia(acao) {
+  if (!A.st.contas.youtube) return manda("entrar", "youtube");
+  if (avaliando) return;
+  const v = A.video, d = v.dados, antes = d.gostei;
+  avaliando = true; d.gostei = { like: "LIKE", dislike: "DISLIKE", none: "INDIFFERENT" }[acao]; pintaVideo();        // o botão responde na hora
+  try { const r = await pede("avaliar", v.id, acao); d.gostei = r.gostei; if (r.curtidas !== null) d.curtidas = r.curtidas; }
+  catch (x) { d.gostei = antes; avisa(`Não foi possível avaliar o vídeo: ${x.message}`, "erro"); }
+  avaliando = false; if (A.video === v) pintaVideo();
+}
+// seguir ou se inscrever, de qualquer lugar da página
+function segue(plataforma, ref, nome, quer, bt) {
+  if (!A.st.contas[plataforma]) return manda("entrar", plataforma);
+  bt.disabled = true;
+  tenta(pede("seguir", plataforma, ref, quer).then(v => {
+    if (v === null) return;                        // a resposta vem depois do clique no navegador
+    avisa(plataforma === "youtube" ? (v ? `Inscrito em ${nome}.` : `Inscrição cancelada em ${nome}.`) : v ? `Agora você segue ${nome}.` : `Você deixou de seguir ${nome}.`);
+    eventos.seguiu({ plataforma, ref, seguindo: v });
+  })).then(() => bt.disabled = false);
+}
 
 function cartao(c) {
   const capa = fundo(e("button.capa", { onclick: () => toca(c.chave), "aria-label": `${c.titulo} ${c.canal}` }), c.miniatura);
   const selo = c.aovivo ? c.numero || c.publico || "ao vivo" : c.duracao;
   if (selo) capa.append(e("span.selo" + (c.aovivo ? ".vivo" : ""), {}, selo));
-  return e("article.cartao", {}, capa, e("button.bt.mais", { onclick: () => toca(c.chave, true) }, ic("mais"), "Nova tela"), e("b", { title: c.titulo }, c.titulo || c.canal),
-    e("button.quem", { onclick: () => abreCanal(c.plataforma, c.ref) }, c.verificado && e("span.verif", { title: "Canal verificado", role: "img", "aria-label": "Canal verificado" }, ic("certo")), [c.canal, c.categoria, c.aovivo ? "" : c.publico, c.publicado].filter(Boolean).join(" · ")));
+  return e("article.cartao", { "data-id": c.id || null }, capa, c.id && botaoDepois(c.id, ".guarda"), e("button.bt.mais", { onclick: () => toca(c.chave, true) }, ic("mais"), "Nova tela"), e("b", { title: c.titulo }, c.titulo || c.canal),
+    e("button.quem", { disabled: !c.ref, onclick: () => abreCanal(c.plataforma, c.ref) }, c.verificado && e("span.verif", { title: "Canal verificado", role: "img", "aria-label": "Canal verificado" }, ic("certo")), [c.canal === "Shorts" ? "" : c.canal, c.categoria, c.aovivo ? "" : c.publico, c.publicado].filter(Boolean).join(" · ")));
 }
 const grade = l => e("div.grade", {}, l.map(cartao));
 const escolha = (rotulo, opcoes, valor, muda) => { const s = e("select.bt", { "aria-label": rotulo, title: rotulo, onchange: () => { s.blur(); muda(s.value); } }, opcoes.map(([v, n]) => e("option", { value: v, selected: v === valor }, n))); return s; };
@@ -289,9 +382,25 @@ function pintaVitrine(d) {
   if (d.aviso) corpo.push(e("div.faixa", {}, e("span", {}, d.aviso), e("button.bt.forte", { onclick: () => manda("entrar", A.plataforma) }, "Entrar")));
   const resto = d.itens.filter(i => i !== h);
   const agora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  if (d.assuntos && d.assuntos.length) return pintaInicioYt(d, resto, agora);
   corpo.push(e("div.cabH2", {}, e("h2", {}, d.titulo), e("small", {}, `${d.itens.length} ${A.pagina.plataforma === "youtube" ? "vídeos" : "lives em destaque"} · atualizado às ${agora}`),
     A.pagina.plataforma === "kick" && escolha("Idioma das lives em destaque", A.idiomasDestaque, A.idioma, v => { A.idioma = v; carrega(); })), resto.length ? grade(resto) : e("div.vazio", {}, A.pagina.plataforma === "kick" ? "Nenhuma live em destaque encontrada para este idioma." : "Nada ao vivo agora."));
   $("corpo").replaceChildren(...corpo);
+}
+function pintaInicioYt(d, resto, agora) {
+  const conta = e("small"), area = e("div"); let vez = 0;
+  const mostra = (x, itens, nome) => {
+    conta.textContent = `${contagem(x) || "nada"} · atualizado às ${agora}`;
+    area.replaceChildren(...prateleira(x.shorts), ...(itens.length ? [x.shorts.length > 0 && e("h2", {}, "Vídeos"), grade(itens)].filter(Boolean) : [e("div.vazio", {}, x.shorts.length ? "Nenhum vídeo longo neste assunto." : nome ? `Nada em “${nome}” agora.` : "O YouTube não trouxe recomendações para esta conta agora. Veja as Inscrições.")]));
+  };
+  const chips = d.assuntos.map((a, i) => e("button" + (i ? "" : ".on"), { onclick: async ev => {
+    const meu = ++vez; chips.forEach(b => b.classList.toggle("on", b === ev.currentTarget));
+    if (!a.token) return mostra(d, resto);
+    conta.textContent = `Carregando “${a.nome}”…`;
+    try { const x = await pede("assunto", a.token); if (meu === vez) mostra(x, x.itens, a.nome); } catch (x) { if (meu === vez) conta.textContent = `Não deu para carregar “${a.nome}”: ${x.message}`; }
+  } }, a.nome));
+  mostra(d, resto);
+  $("corpo").replaceChildren(e("div.cabH2", {}, e("h2", {}, d.titulo), conta), e("div.secoes.assuntos", {}, chips), area);
 }
 function pintaBusca(d) {
   const linhasC = d.canais.map(c => linhaCanal(c, [c.aovivo ? "Ao vivo agora" : "", c.categoria, c.detalhe].filter(Boolean).join(" · ")));
@@ -299,20 +408,20 @@ function pintaBusca(d) {
 }
 function pintaCanal(d) {
   if (d.capa) { fundo($("fundo"), d.capa); $("fundo").classList.add("on"); }
-  const yt = d.plataforma === "youtube", bt = e("button.bt", { onclick: () => {
-    if (!A.st.contas[d.plataforma]) return manda("entrar", d.plataforma);
-    bt.disabled = true;
-    tenta(pede("seguir", d.plataforma, d.ref, !d.seguindo).then(v => { if (v === null) return; p.segue(v); avisa(v ? `Agora você segue ${d.nome}.` : `Você deixou de seguir ${d.nome}.`); carregaSeguidos(); })).then(() => bt.disabled = false);
-  } }), p = A.pagina;
+  const yt = d.plataforma === "youtube", bt = e("button.bt", { onclick: () => segue(d.plataforma, d.ref, d.nome, !d.seguindo, bt) }), p = A.pagina;
+  const principal = yt && (d.aovivo || d.itens[0]), oque = d.aovivo ? "a live" : "o vídeo mais recente";
   p.segue = v => { d.seguindo = v; bt.textContent = yt ? (v ? "Inscrito" : "Inscrever-se") : v ? "Seguindo" : "Seguir"; bt.classList.toggle("forte", !v); };
   p.segue(!!d.seguindo);
-  $("cabeca").replaceChildren(e("div.pagina", {}, btVoltar(), avatar(d.avatar, d.nome, ".g"), e("div.txt", {}, e("h1", {}, d.nome, d.verificado && e("span.verif", { title: "Canal verificado", role: "img", "aria-label": "Canal verificado" }, ic("certo"))), e("p", {}, d.detalhe), !d.linhas && e("p", {}, d.sobre)), bt));
+  $("cabeca").replaceChildren(e("div.pagina", {}, btVoltar(), avatar(d.avatar, d.nome, ".g"), e("div.txt", {}, e("h1", {}, d.nome, d.verificado && e("span.verif", { title: "Canal verificado", role: "img", "aria-label": "Canal verificado" }, ic("certo"))), e("p", {}, d.detalhe), !d.linhas && e("p", {}, d.sobre)),
+    principal && e("button.bt.forte", { title: `Assistir ${oque}`, onclick: () => toca(principal.chave) }, ic("play"), "Assistir"), principal && e("button.ic", { "aria-label": `Abrir ${oque} em nova tela`, title: `Abrir ${oque} em nova tela`, style: "background:var(--p2)", onclick: () => toca(principal.chave, true) }, ic("mais")), bt));
   const vivo = d.aovivo ? [e("div.cabH2", {}, e("h2", {}, "Ao vivo agora"), e("small", {}, d.live || "")), grade([d.aovivo])] : [];
   if (d.linhas) {
     const videos = e("div", {}, d.itens.length ? grade(d.itens) : e("div.vazio", {}, d.falhou ? "Os vídeos deste canal não carregaram. Atualize a página para tentar de novo." : "Nenhum vídeo publicado neste canal."));
     const sobre = e("div.sobre", { hidden: true }, e("p", {}, d.sobre || "Este canal não tem descrição."), d.linhas.map(t => e("p.fraco", {}, t)), d.redes.length > 0 && e("div.opcoes", {}, d.redes.map(r => e("button.bt", { title: r.url, onclick: () => manda("link", r.url) }, r.nome))));
-    const abas = [["Vídeos" + (d.itens.length ? ` (${d.itens.length})` : ""), videos], ["Sobre", sobre]].map(([nome, alvo], i) => e("button" + (i ? "" : ".on"), { role: "tab", onclick: ev => { abas.forEach(b => b.classList.toggle("on", b === ev.currentTarget)); videos.hidden = alvo !== videos; sobre.hidden = alvo !== sobre; } }, nome));
-    return $("corpo").replaceChildren(...vivo, e("div.secoes", { role: "tablist" }, abas), videos, sobre);
+    const vivos = d.vivos && e("div", { hidden: true }, d.vivos.length ? grade(d.vivos) : e("div.vazio", {}, "Nenhuma live neste canal."));
+    const alvos = [["Vídeos" + (d.itens.length ? ` (${d.itens.length})` : ""), videos], vivos && [`Ao Vivo (${d.vivos.length})`, vivos], ["Sobre", sobre]].filter(Boolean);
+    const abas = alvos.map(([nome, alvo], i) => e("button" + (i ? "" : ".on"), { role: "tab", onclick: ev => { abas.forEach(b => b.classList.toggle("on", b === ev.currentTarget)); alvos.forEach(([, x]) => x.hidden = x !== alvo); } }, nome));
+    return $("corpo").replaceChildren(...vivo, e("div.secoes", { role: "tablist" }, abas), ...alvos.map(x => x[1]));
   }
   $("corpo").replaceChildren(...vivo, e("h2", {}, d.itens.length ? "Vídeos" : d.falhou ? "Os vídeos deste canal não carregaram. Atualize a página para tentar de novo." : "Nenhum vídeo publicado neste canal."), grade(d.itens));
 }
@@ -371,11 +480,12 @@ function abreMenu(botao, opcoes, contas) {
 }
 function fechaMenu() { donoMenu = null; $("menu").hidden = true; document.body.classList.remove("menuContas"); }
 
-const convite = p => e("div.faixa", {}, e("span", {}, `Sem conta conectada: ${nomePlat(p)}. Entre para ver os canais que você segue e conversar no chat.`), e("button.bt.forte", { onclick: () => manda("entrar", p) }, "Conectar"));
+const convite = (p, texto = "Entre para ver os canais que você segue e conversar no chat.") => e("div.faixa", {}, e("span", {}, `Sem conta conectada: ${nomePlat(p)}. ${texto}`), e("button.bt.forte", { onclick: () => manda("entrar", p) }, "Conectar"));
 const ninguem = "Você ainda não segue ninguém aqui.";
 let seg = null, segQuando = 0;                 // última lista de seguidos: {p, lista, erro}
 function marcaTocando() {
   const abertos = new Set(A.st.telas.map(t => `${t.plataforma}:${(t.ref || "").toLowerCase()}`));
+  marcaDepois();
   document.querySelectorAll("[data-canal]").forEach(x => x.classList.toggle("tocando", abertos.has(x.dataset.canal)));
 }
 const chaveCanal = c => `${c.plataforma}:${(c.ref || "").toLowerCase()}`;
@@ -424,7 +534,7 @@ let grudado = true;
 function corpoMsg(m) {
   if (m.nota) return [m.nota];
   return [m.hora && e("time", {}, m.hora), m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
-    ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.erro && e("small.erro", {}, m.erro)];
+    ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.rodape && e("small.rodape", {}, m.rodape), m.erro && e("small.erro", {}, m.erro)];
 }
 function poe(novas) {
   const cx = $("mensagens");
@@ -504,7 +614,7 @@ function liga() {
   $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
   new ResizeObserver(() => { if (grudado) cx.scrollTop = cx.scrollHeight; }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
-  setInterval(() => { if (logado() && !document.hidden) carregaSeguidos(); }, 60000);
+  setInterval(() => { if (!logado() || document.hidden) return; if (A.pagina.tipo === "inscricoes") { if (A.vista === "inicio") renova(); } else carregaSeguidos(); }, 60000);
 }
 new QWebChannel(qt.webChannelTransport, async canal => {
   ponte = canal.objects.ponte;

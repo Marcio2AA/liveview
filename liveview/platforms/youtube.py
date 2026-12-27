@@ -252,6 +252,26 @@ def parse_lockup(lv: dict) -> dict | None:
     }
 
 
+def _channel_items(items: list[dict], channel: str) -> list[dict]:
+    """Na página do canal os cartões vêm sem o nome dele: as visualizações ocupam o lugar."""
+    for it in items:
+        if channel and it.get("channel") != channel and not it.get("published"):
+            if it.get("channel"):
+                it["published"], it["views_text"] = it.get("views_text") or "", it["channel"]
+            it["channel"] = channel
+    return items
+
+
+def _selected_tab_url(data: dict) -> str:
+    tabs = (((data.get("contents") or {}).get("twoColumnBrowseResultsRenderer")) or {}).get("tabs") or []
+    for tab in tabs:
+        r = (tab or {}).get("tabRenderer") or {}
+        if r.get("selected"):
+            meta = ((r.get("endpoint") or {}).get("commandMetadata") or {}).get("webCommandMetadata") or {}
+            return str(meta.get("url") or "")
+    return ""
+
+
 def parse_video_renderer(v: dict) -> dict | None:
     """Normaliza `videoRenderer`/`gridVideoRenderer` (resultados de busca e layouts antigos)."""
     if not isinstance(v, dict):
@@ -337,6 +357,8 @@ def parse_channel_renderer(c: dict) -> dict | None:
     subscriber_text = _text(c.get("subscriberCountText"))
     thumbs = (((c.get("thumbnail") or {}).get("thumbnails")) or [])
     thumb = str(thumbs[-1].get("url") or "") if thumbs else ""
+    if thumb.startswith("//"):
+        thumb = "https:" + thumb
     return {
         "channel_id": cid, "title": title or "Canal", "channel": title or "Canal",
         "handle": "", "subscriber_text": subscriber_text, "video_count_text": handle_txt,
@@ -1333,7 +1355,12 @@ class YouTubeClient:
         data = self.innertube("browse", body)
         header = _parse_channel_header(data)
         header["channel_id"] = header.get("channel_id") or channel_id
-        header["items"] = walk_items(data)
+        items = _channel_items(walk_items(data), str(header.get("title") or ""))
+        url = _selected_tab_url(data)
+        if tab == "live" and url and not url.endswith("/streams"):
+            # sem a aba de lives, o YouTube devolve a página inicial do canal: só serve o que está no ar
+            items = [i for i in items if i.get("live")]
+        header["items"] = items
         header["tab"] = tab
         return header
 

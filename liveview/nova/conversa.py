@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 import uuid
 from collections import OrderedDict
@@ -177,7 +178,7 @@ class Conversa(QObject):
             "id": chave, "hora": format_clock(m.get("created_at")) or str(m.get("time_text") or ""),
             "autor": str(m.get("display_name") or s.get("display_name") or s.get("username") or "desconhecido"),
             "cor": cor_legivel(m.get("color") or ident.get("color"), "#e8b48c"),
-            "partes": partes_de(corpo),
+            "partes": partes_de(corpo), "rodape": html.unescape(re.sub(r"<[^>]+>", "", str(m.get("meta_html") or ""))),
             "resposta": f"{resp.get('username') or '?'}: {str(resp.get('text') or '')[:140]}" if resp else "",
             "selo": str(alto.get("label") or ""), "seloCor": safe_color(alto.get("color"), "#f59e0b"),
             "pendente": bool(m.get("_pendente")), "erro": str(m.get("_erro") or ""),

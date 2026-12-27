@@ -17,11 +17,12 @@ from PySide6.QtWidgets import QApplication, QWidget
 from liveview.platforms.base import ChatAdapter, PlaybackPlan, StreamRequest
 from liveview import app as entrada
 from liveview import updater, video
-from liveview.nova import historico
+from liveview.nova import historico, youtube
 from liveview.nova import ponte as modulo_ponte
 from liveview.nova.conversa import Conversa, cor_legivel, partes_de
-from liveview.nova.itens import Registro, canal, categorias, ler_abertura, ler_link, lives_da_categoria
+from liveview.nova.itens import Registro, buscar, canal, categorias, ler_abertura, ler_link, lives_da_categoria, seguidos
 from liveview.nova.seguir import segue
+from liveview.platforms.youtube import YouTubeAdapter, parse_channel_renderer
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -453,6 +454,17 @@ class HistoricoTests(unittest.TestCase):
         self.assertEqual((c.record_playback_start.call_count, c.record_playback_watchtime.call_count,
                           c.record_playback_end.call_count), (1, 1, 1))
 
+    def test_visto_agora_fica_no_topo_ate_o_youtube_listar(self):
+        self.h.comecou(StreamRequest(platform="youtube", kind="video", id="abc", title="Novo"))
+        self.assertEqual([i["id"] for i in self.h.junta([{"id": "velho"}])], ["abc", "velho"])
+        self.assertEqual([i["id"] for i in self.h.junta([{"id": "abc"}, {"id": "velho"}])], ["abc", "velho"])
+        self.assertEqual([i["id"] for i in self.h.junta([{"id": "velho"}])], ["velho"])
+
+    def test_visto_agora_nao_fica_no_topo_para_sempre(self):
+        self.h.comecou(StreamRequest(platform="youtube", kind="video", id="abc"))
+        self.h._recentes = [(t - 1000, i) for t, i in self.h._recentes]
+        self.assertEqual(self.h.junta([]), [])
+
     def test_live_outra_plataforma_e_sem_conta_nao_registram(self):
         self.h.comecou(StreamRequest(platform="youtube", kind="live", id="abc"))
         self.h.comecou(StreamRequest(platform="twitch", kind="vod", id="1"))
@@ -477,6 +489,78 @@ class CanalTests(unittest.TestCase):
         ad.get_channel.return_value = {"username": "x", "id": 1}
         ad.get_channel_videos.side_effect = OSError("sem rede")
         self.assertTrue(canal(ad, Registro(), "x")["falhou"])
+
+
+class YouTubeTests(unittest.TestCase):
+    def setUp(self):
+        self.ad, self.reg = mock.Mock(id="youtube", account={"username": "eu"}), Registro()
+        self.v = {"video_id": "V" * 11, "title": "Vídeo", "channel": "Canal"}
+        self.s = {"video_id": "S" * 11, "title": "Curto", "channel": "Canal", "short": True}
+
+    def test_inicio_separa_shorts_e_traz_os_assuntos(self):
+        self.ad.home_bundle.return_value = {"items": [self.v, self.s], "chips": [{"title": "Tudo"}, {"title": "Música", "token": "m"}]}
+        d = youtube.inicio(self.ad, self.reg)
+        self.assertEqual(([i["titulo"] for i in d["itens"]], [i["titulo"] for i in d["shorts"]]), (["Vídeo"], ["Curto"]))
+        self.assertEqual(d["assuntos"], [{"nome": "Tudo", "token": ""}, {"nome": "Música", "token": "m"}])
+
+    def test_listas_da_conta(self):
+        hist = mock.Mock()
+        hist.junta.side_effect = lambda i: i
+        self.ad.subscriptions_feed.return_value = self.ad.history_feed.return_value = self.ad.watch_later.return_value = [self.v]
+        for tipo in ("inscricoes", "historico", "depois"):
+            self.assertEqual([i["id"] for i in youtube.lista(self.ad, self.reg, tipo, hist)["itens"]], ["V" * 11])
+        hist.junta.assert_called_once()
+        with self.assertRaises(ValueError):
+            youtube.lista(self.ad, self.reg, "outra", hist)
+
+    def test_shorts_sem_canal_nao_viram_inscricao(self):
+        self.ad.subscriptions_feed.return_value = [{**self.v, "channel_id": "UCx"}, self.s]
+        self.assertEqual([i["canal"] for i in seguidos(self.ad, self.reg)], ["Canal"])
+
+    def test_so_ao_vivo_usa_a_busca_de_lives(self):
+        self.ad.search_live.return_value = {"videos": [self.v]}
+        self.assertEqual(len(buscar(self.ad, self.reg, "lofi", True)["itens"]), 1)
+        self.ad.search.assert_not_called()
+
+    def test_avaliar_espera_a_contagem_nova(self):
+        self.ad.video_details.side_effect = [{"like_status": "INDIFFERENT", "like_count": "10"}, {"like_status": "LIKE", "like_count": "11"}]
+        self.assertEqual(youtube.avalia(self.ad, "v", "like", 0), {"gostei": "LIKE", "curtidas": "11"})
+        self.ad.set_rating.assert_called_once_with("v", "like")
+
+    def test_avaliacao_aceita_vale_mesmo_sem_a_contagem(self):
+        self.ad.video_details.side_effect = RuntimeError("rede")
+        self.assertEqual(youtube.avalia(self.ad, "v", "none", 0), {"gostei": "INDIFFERENT", "curtidas": None})
+
+
+class PaginaDoCanalTests(unittest.TestCase):
+    @staticmethod
+    def pagina(url, itens):
+        def carta(vid, textos, selo=""):
+            return {"lockupViewModel": {"contentId": vid, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [
+                    {"thumbnailBadgeViewModel": {"text": selo, "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_" + ("LIVE" if selo == "AO VIVO" else "DEFAULT")}}]}}]}},
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": vid}, "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                    {"metadataParts": [{"text": {"content": t}} for t in textos]}]}}}}}}
+        return {"metadata": {"channelMetadataRenderer": {"title": "Canal", "externalId": "UCx"}}, "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+            {"tabRenderer": {"selected": True, "endpoint": {"commandMetadata": {"webCommandMetadata": {"url": url}}}, "content": [carta(*i) for i in itens]}}]}}}
+
+    def le(self, aba, url, itens):
+        cli = YouTubeAdapter().client
+        with mock.patch.object(cli, "innertube", return_value=self.pagina(url, itens)):
+            return cli.get_channel("UCx", aba)["items"]
+
+    def test_visualizacoes_nao_viram_o_nome_do_canal(self):
+        v = self.le("videos", "/@c/videos", [("V" * 11, ["9 mil visualizações", "há 6 meses"], "1:00")])[0]
+        self.assertEqual((v["channel"], v["views_text"], v["published"]), ("Canal", "9 mil visualizações", "há 6 meses"))
+
+    def test_foto_do_canal_na_busca_tem_endereco_completo(self):
+        c = parse_channel_renderer({"channelId": "UCx", "thumbnail": {"thumbnails": [{"url": "//yt3.exemplo/a"}]}})
+        self.assertEqual(c["avatar"], "https://yt3.exemplo/a")
+
+    def test_canal_sem_aba_de_lives_so_mostra_o_que_esta_no_ar(self):
+        itens = [("V" * 11, ["9 mil visualizações", "há 6 meses"], "1:00"), ("L" * 11, ["5 assistindo"], "AO VIVO")]
+        self.assertEqual([i["video_id"] for i in self.le("live", "/@c/featured", itens)], ["L" * 11])
+        self.assertEqual(len(self.le("live", "/@c/streams", itens)), 2)
 
 
 class EntradaTests(unittest.TestCase):

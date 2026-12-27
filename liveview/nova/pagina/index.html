@@ -47,7 +47,7 @@
     <button class="ac" id="fecharTela"><i data-i="fechar"></i>Fechar</button>
   </div></div>
   <aside id="painel">
-    <div class="abas" role="tablist"><button role="tab" data-aba="chat"><i data-i="chat"></i>Chat</button><button role="tab" data-aba="ajustes"><i data-i="ajustes"></i>Ajustes</button></div>
+    <div class="abas" role="tablist"><button role="tab" data-aba="chat"><i data-i="chat"></i>Chat</button><button role="tab" data-aba="video" id="abaBtVideo" hidden><i data-i="play"></i>Vídeo</button><button role="tab" data-aba="ajustes"><i data-i="ajustes"></i>Ajustes</button></div>
     <div id="abaChat">
       <p id="chatTitulo"></p>
       <div id="fixada" hidden></div>
@@ -57,6 +57,7 @@
       <form id="escreve" hidden><input id="msg" autocomplete="off" aria-label="Mensagem"><button type="button" class="ic" id="emoteBt" aria-label="Emotes" title="Emotes"><i data-i="emoji"></i></button></form>
       <button class="bt" id="entrarChat" hidden>Entrar para conversar</button>
     </div>
+    <div id="abaVideo" hidden></div>
     <div id="abaAjustes" hidden></div>
   </aside>
 </section>
