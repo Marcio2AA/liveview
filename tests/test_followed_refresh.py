@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from liveview import api, workspace_base, workspace_kick, workspace_twitch
 from liveview.platforms.kick import KickAdapter
+from liveview.platforms import twitch, youtube
 from liveview.platforms.twitch import TwitchAdapter, TwitchClient
 
 _APP = QApplication.instance() or QApplication([])
@@ -99,6 +100,62 @@ class IsFollowingTests(unittest.TestCase):
         for me, expected in (({"follower": {"followedAt": "x"}}, True), ({"follower": None}, False), (None, None)):
             client.gql = lambda *_a, me=me, **_k: {"data": {"user": {"id": "1", "self": me}}}
             self.assertIs(client.is_following("xqc"), expected)
+
+
+def _no(login, vivo):
+    return {"node": {"id": login, "login": login, "displayName": login,
+                     "stream": {"viewersCount": 5, "game": None} if vivo else None}}
+
+
+class TwitchFollowedTests(unittest.TestCase):
+    """Quem segue mais de 100 canais via só os ao vivo dos 100 seguidos mais recentes."""
+
+    def _cliente(self, *, live_falha=False, mais=True):
+        client = TwitchClient()
+        client.auth_token = "x"
+        self.consultas = []
+
+        def gql(query, _v=None, **_k):
+            self.consultas.append(query)
+            if "followedLiveUsers" in query:
+                if live_falha:
+                    raise twitch.TwitchAPIError("service error")
+                campo = {"followedLiveUsers": {"edges": [_no("novo", True), _no("antigo", True), _no("meio", True)]}}
+            elif "order: ASC" in query:
+                campo = {"follows": {"edges": [_no("antigo", False), _no("antigo2", False)]}}
+            else:
+                campo = {"follows": {"edges": [_no("novo", True), _no("novo2", False)], "pageInfo": {"hasNextPage": mais}}}
+            return {"data": {"currentUser": campo}}
+        client.gql = gql
+        return client
+
+    def test_ao_vivo_fora_dos_100_aparece(self) -> None:
+        client = self._cliente()
+        lista = client.get_followed()
+        self.assertEqual({c["login"] for c in lista if c["is_live"]}, {"novo", "antigo", "meio"})
+        self.assertEqual({c["login"] for c in lista if not c["is_live"]}, {"novo2", "antigo2"})
+        self.assertTrue(client.followed_truncated)
+
+    def test_sem_a_lista_ao_vivo_a_principal_continua(self) -> None:
+        client = self._cliente(live_falha=True, mais=False)
+        self.assertEqual([c["login"] for c in client.get_followed()], ["novo", "novo2"])
+        self.assertFalse(any("order: ASC" in q for q in self.consultas))
+
+
+class YouTubeGuideTests(unittest.TestCase):
+    def test_menu_lateral(self) -> None:
+        def entrada(cid, vivo):
+            return {"guideEntryRenderer": {
+                "formattedTitle": {"simpleText": f"Canal {cid[-1]} "}, "badges": {"liveBroadcasting": vivo},
+                "thumbnail": {"thumbnails": [{"url": "https://a/b"}]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": cid, "canonicalBaseUrl": "/@c"}}}}
+        client = youtube.YouTubeClient()
+        client.innertube = lambda *_a, **_k: {"items": [
+            entrada("UC1", True), entrada("UC2", False), {"guideEntryRenderer": {"navigationEndpoint": {"browseEndpoint": {"browseId": "UCmusica"}}}}]}
+        client._assert_logged_in = lambda _d: None
+        canais = {c["channel_id"]: c for c in client.subscribed_channels()}
+        self.assertEqual({k: c["live"] for k, c in canais.items()}, {"UC1": True, "UC2": False})
+        self.assertEqual((canais["UC1"]["channel"], canais["UC1"]["channel_ref"], canais["UC1"]["avatar"]), ("Canal 1", "@c", "https://a/b"))
 
 
 if __name__ == "__main__":

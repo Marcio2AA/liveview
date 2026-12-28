@@ -56,10 +56,10 @@ const nomePlat = (p = A.plataforma) => (A.plataformas.find(x => x.id === p) || {
 const logado = () => A.st.contas[A.plataforma];
 
 const eventos = {
-  resposta(d) { const p = pendentes.get(d.id); pendentes.delete(d.id); if (p) d.ok ? p[0](d.dados) : p[1](new Error(d.erro)); },
+  resposta(d) { const p = pendentes.get(d.id); pendentes.delete(d.id); if (p) d.ok ? p[0](d.dados) : p[1](Object.assign(new Error(d.erro), { relatar: d.relatar })); },
   estado: recebeEstado,
   tempo(d) { A.dur = d.dur; if (!A.arrasta) A.pos = d.pos; pintaTempo(); },
-  aviso(d) { avisa(d.texto, d.tom); },
+  aviso(d) { avisa(d.texto, d.tom, d.relatar); },
   "chat-novo"() { if (!A.painel) { A.painel = true; pinta(); } },
   avaliou(d) { const v = A.video; if (v.id === d.id && v.dados) { v.dados.gostei = d.gostei; if (d.curtidas) v.dados.curtidas = d.curtidas; pintaVideo(); } },
   clique() { mostra("player"); },
@@ -81,11 +81,11 @@ const eventos = {
 };
 
 let relogioAviso;
-function avisa(texto, tom) {
-  const a = $("aviso"); a.textContent = texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.tom = tom || "";
-  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, tom === "bug" ? 15000 : 5000);
+function avisa(texto, tom, relatar) {
+  const a = $("aviso"); a.textContent = relatar ? `${texto} Clique aqui para relatar.` : texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.relatar = relatar || tom === "bug" ? "1" : "";
+  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, tom === "bug" ? 15000 : relatar ? 10000 : 5000);
 }
-const tenta = p => p.catch(x => avisa(x.message, "erro"));
+const tenta = p => p.catch(x => avisa(x.message, "erro", x.relatar));
 
 // ---- vídeo nativo: o Python põe o vídeo exatamente sobre este retângulo ----
 let ultimoRet = "", quadro = 0;
@@ -259,7 +259,7 @@ async function carrega() {
     }
     (({ vitrine: pintaVitrine, busca: pintaBusca, canal: pintaCanal })[p.tipo] || pintaLista)(d);
   } catch (x) {
-    if (meu === pedido) p.falhou = true, $("corpo").replaceChildren(e("div.vazio", {}, `Não deu para carregar. ${x.message}`, e("br"), e("button.bt.forte", { onclick: carrega }, "Tentar de novo")));
+    if (meu === pedido) p.falhou = true, $("corpo").replaceChildren(e("div.vazio", {}, `Não deu para carregar. ${x.message}`, e("br"), e("button.bt.forte", { onclick: carrega }, "Tentar de novo"), x.relatar && e("button.bt", { onclick: () => manda("relatar") }, "Relatar")));
   } finally { if (meu === pedido) $("atualizar").disabled = false; }
 }
 const btVoltar = () => e("button.ic.voltar", { "aria-label": "Voltar", hidden: !A.trilha.length, onclick: volta, style: "background:var(--p2)" }, ic("voltar"));
@@ -332,7 +332,7 @@ async function avalia(acao) {
   const v = A.video, d = v.dados, antes = d.gostei;
   avaliando = true; d.gostei = { like: "LIKE", dislike: "DISLIKE", none: "INDIFFERENT" }[acao]; pintaVideo();        // o botão responde na hora
   try { const r = await pede("avaliar", v.id, acao); d.gostei = r.gostei; if (r.curtidas !== null) d.curtidas = r.curtidas; }
-  catch (x) { d.gostei = antes; avisa(`Não foi possível avaliar o vídeo: ${x.message}`, "erro"); }
+  catch (x) { d.gostei = antes; avisa(`Não foi possível avaliar o vídeo: ${x.message}`, "erro", x.relatar); }
   avaliando = false; if (A.video === v) pintaVideo();
 }
 // seguir ou se inscrever, de qualquer lugar da página
@@ -496,7 +496,7 @@ function menuContas() {
 
 // com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
 function abreSeguido(c, botao) {
-  if (!c.aovivo) return abreCanal(c.plataforma, c.ref);
+  if (!c.aovivo || !c.tocavel) return abreCanal(c.plataforma, c.ref);
   const { telas } = A.st, igual = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
   if (!telas.length || telas.some(t => t.plataforma === c.plataforma && igual(t.ref, c.ref))) return toca(c.chave);
   const cheio = telas.length > 3;
@@ -550,7 +550,7 @@ function pintaSeguindo() {
 function linhaCanal(c, detalhe, titulo) {
   return e("div.linha" + (c.aovivo ? "" : ".off"), { "data-canal": chaveCanal(c), onclick: ev => { if (!ev.target.closest("button")) abreCanal(c.plataforma, c.ref); } }, avatar(c.avatar, c.canal, ".p"),
     e("div.txt", {}, e("button", { onclick: () => abreCanal(c.plataforma, c.ref) }, e("b", {}, c.canal)), titulo && e("span.tit", { title: titulo }, titulo), e("small" + (c.aovivo ? ".vivo" : ""), {}, detalhe)),
-    c.aovivo && e("button.bt.forte", { onclick: () => toca(c.chave) }, ic("play"), "Assistir"), c.aovivo && e("button.ic", { "aria-label": "Abrir em nova tela", title: "Nova tela", onclick: () => toca(c.chave, true) }, ic("mais")));
+    c.aovivo && c.tocavel && e("button.bt.forte", { onclick: () => toca(c.chave) }, ic("play"), "Assistir"), c.aovivo && c.tocavel && e("button.ic", { "aria-label": "Abrir em nova tela", title: "Nova tela", onclick: () => toca(c.chave, true) }, ic("mais")));
 }
 
 async function carregaSeguidos(limpa) {
@@ -714,7 +714,7 @@ function liga() {
     pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
-    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.tom === "bug") manda("relatar"); },
+    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.relatar) manda("relatar"); },
     limpaBusca: () => { $("busca").value = ""; $("busca").focus(); }, fecharChat: () => manda("fechar_chat", A.sel.tela), abrirChat: () => manda("abrir_chat", A.sel.tela),
     inscrever: ev => { const d = A.video.dados; segue("youtube", d.ref, d.canal, !d.inscrito, ev.currentTarget); },
     conta: menuContas, versaoBt: () => manda("atualizar_app"), versaoX: () => manda("dispensar_versao") };

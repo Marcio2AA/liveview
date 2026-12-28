@@ -659,6 +659,17 @@ class YouTubeTests(unittest.TestCase):
         self.ad.subscriptions_feed.return_value = [{**self.v, "channel_id": "UCx"}, self.s]
         self.assertEqual([i["canal"] for i in seguidos(self.ad, self.reg)], ["Canal"])
 
+    def test_live_fora_do_feed_vem_do_menu_lateral(self):
+        c = {"channel_ref": "@x", "avatar": "a"}
+        self.ad.subscriptions_feed.return_value = [{**self.v, "channel_id": "UCfeed"}]
+        self.ad.subscribed_channels.return_value = [
+            {**c, "channel_id": "UCfeed", "channel": "Canal", "live": False}, {**c, "channel_id": "UClive", "channel": "Longa", "live": True},
+            {**c, "channel_id": "UCoff", "channel": "Parado", "live": False}, {**c, "channel_id": "UCsem", "channel": "Sem vídeo", "live": True}]
+        self.ad.get_channel.side_effect = lambda cid, _aba: {"items": [{"video_id": "L" * 11, "title": "24h", "live": True}] if cid == "UClive" else []}
+        lista = {i["canal"]: (i["aovivo"], i["tocavel"], i["id"]) for i in seguidos(self.ad, self.reg)}
+        self.assertEqual(lista, {"Longa": (True, True, "L" * 11), "Sem vídeo": (True, False, ""),
+                                 "Canal": (False, False, "V" * 11), "Parado": (False, False, "")})
+
     def test_so_ao_vivo_usa_a_busca_de_lives(self):
         self.ad.search_live.return_value = {"videos": [self.v]}
         self.assertEqual(len(buscar(self.ad, self.reg, "lofi", True)["itens"]), 1)

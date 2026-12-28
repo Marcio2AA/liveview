@@ -89,8 +89,20 @@ class RelatorioTests(unittest.TestCase):
         self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["body"], ["texto curto"])
         url, coube = relatorio.link("ação " * 5000)
         self.assertFalse(coube)
-        self.assertLessEqual(len(url), relatorio.LIMITE_LINK)
+        # sem login o GitHub codifica o link outra vez; acima do limite ele joga o relatório fora
+        self.assertLessEqual(len(urllib.parse.quote(url, safe="")), relatorio.LIMITE_LINK)
         self.assertIn("cole aqui", urllib.parse.unquote(url))
+
+    def test_erro_mostrado_na_tela_ja_vai_no_relatorio(self):
+        self.assertTrue(relatorio.registra_tela("Consulta (Kick)", "HTTP 500", "rastro"))
+        self.assertIn("O app anotou este erro: `HTTP 500` (Consulta (Kick)).", relatorio.texto())
+        self.assertEqual(self.toques, [])                       # a pessoa já está vendo o erro
+        relatorio.registra_tarefa(KeyError("title"))
+        self.assertTrue(relatorio.registra_tela("Consulta (Kick)", "'title'"))
+        self.assertEqual(len(relatorio.falhas()), 2)            # a mesma falha não entra duas vezes
+        for esperado in ("Entre na sua conta Kick para ver os canais seguidos.", "Falha de rede ao falar com a Twitch", ""):
+            self.assertFalse(relatorio.registra_tela("x", esperado))
+        self.assertEqual(len(relatorio.falhas()), 2)
 
     def test_janela_abre_e_nada_e_enviado_sozinho(self):
         with mock.patch("PySide6.QtGui.QDesktopServices.openUrl") as abre:

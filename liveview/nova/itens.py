@@ -235,6 +235,38 @@ def _tenta(fn, padrao=()):
         return padrao
 
 
+_LIVES_YT_S = 300.0
+_lives_yt: dict[str, tuple[float, dict]] = {}      # canal -> (quando, live achada na página dele)
+
+
+def _live_do_canal(ad, cid: str) -> dict | None:
+    """O vídeo da live de um canal que o menu lateral diz estar ao vivo."""
+    guardada = _lives_yt.get(cid)
+    if guardada and time.monotonic() - guardada[0] < _LIVES_YT_S:
+        return guardada[1]
+    achada = next((v for v in _tenta(lambda: ad.get_channel(cid, "live")["items"]) if v.get("live") and v.get("video_id")), None)
+    if achada:
+        _lives_yt[cid] = (time.monotonic(), achada)
+    return achada
+
+
+def _junta_inscricoes(ad, por_canal: dict[str, dict]) -> None:
+    """Completa os canais do feed com o menu lateral do YouTube, que tem todos os inscritos."""
+    canais = [c for c in _tenta(lambda: list(ad.subscribed_channels())) if c.get("channel_id")]
+    chaves = {c["channel_id"]: next((k for k, i in por_canal.items() if k in (c["channel_id"], c["channel_ref"])
+                                     or i["channel_id"] == c["channel_id"]), c["channel_id"]) for c in canais}
+    faltam = [c["channel_id"] for c in canais if c["live"] and not (por_canal.get(chaves[c["channel_id"]]) or {}).get("live")]
+    achadas: dict[str, dict | None] = {}
+    if faltam:
+        with ThreadPoolExecutor(4) as grupo:
+            achadas = dict(zip(faltam, grupo.map(lambda cid: _live_do_canal(ad, cid), faltam)))
+    for c in canais:
+        cid, k = c["channel_id"], chaves[c["channel_id"]]
+        if cid in achadas or k not in por_canal:
+            video = achadas.get(cid) or {}
+            por_canal[k] = _yt_item({**video, **c, "avatar": c["avatar"] or video.get("avatar")})
+
+
 def seguidos(ad, reg: Registro) -> list[dict]:
     if not ad.account:
         return []
@@ -244,11 +276,12 @@ def seguidos(ad, reg: Registro) -> list[dict]:
             k = i["channel_id"] or i["channel_slug"]                      # os Shorts vêm sem o canal
             if k and (k not in por_canal or (i["live"] and not por_canal[k]["live"])):
                 por_canal[k] = i
+        _junta_inscricoes(ad, por_canal)
         itens = sorted(por_canal.values(), key=lambda i: (not i["live"], i["channel"].lower()))
         saida = []
         for i in itens:
             c = reg.cartao(i)
-            c["tocavel"] = i["live"]
+            c["tocavel"] = i["live"] and bool(i["id"])      # sem o vídeo, o clique abre o canal
             saida.append(c)
         return saida
     conv = wk.live_item_from_followed if ad.id == "kick" else wt.live_item_from_followed

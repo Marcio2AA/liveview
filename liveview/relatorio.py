@@ -27,9 +27,15 @@ from . import platform_support as ps
 
 REPO = "https://github.com/Marcio2AA/liveview"
 GUARDADAS = 20
-LIMITE_LINK = 6000            # endereços maiores são recusados pelo GitHub ou pelo sistema
+# Sem login, o GitHub guarda o endereço dentro do link da página de entrada, codificado outra vez.
+# Se esse link passa de uns 6500 caracteres, ele descarta tudo e o relatório chega vazio.
+LIMITE_LINK = 6000
+DETALHE_TEXTO = 1500          # o fim do rastro é o que interessa; mais que isso não cabe no link
 # erros de programação; os demais já viram mensagem na tela (sem internet, canal que não existe…)
 DE_PROGRAMA = (TypeError, AttributeError, LookupError, NameError, AssertionError, ArithmeticError, RecursionError, ImportError)
+# avisos esperados: sessão, internet e canal fora do ar não são defeito do app
+ESPERADO = re.compile(r"entre na sua conta|sess[aã]o|expir|login|internet|falha de rede|conex[aã]o|timed? ?out|tempo esgotado"
+                      r"|not found|n[aã]o encontrad|offline|terminou|encerrad", re.I)
 _trava = threading.RLock()
 _falhas: list[dict] | None = None
 _arquivo_queda = None
@@ -107,7 +113,7 @@ def _grava() -> None:
         pass
 
 
-def registra(origem: str, erro, detalhe: str = "") -> None:
+def registra(origem: str, erro, detalhe: str = "", toca: bool = True) -> None:
     global _falhas
     try:
         if isinstance(erro, BaseException):
@@ -121,7 +127,7 @@ def registra(origem: str, erro, detalhe: str = "") -> None:
             _falhas = [f for f in _falhas if f is not antiga][-(GUARDADAS - 1):] + [nova]
             if antiga is None or nova["vezes"] in (10, 100, 1000):      # um erro em laço não fica gravando em disco
                 _grava()
-        if antiga is None:
+        if antiga is None and toca:
             sino.novo.emit()
     except Exception:  # noqa: BLE001
         pass
@@ -145,6 +151,16 @@ def registra_conexao(origem: str, exc: BaseException, seguidas: int) -> None:
 def registra_tarefa(exc: BaseException) -> None:
     if isinstance(exc, DE_PROGRAMA):
         registra("Tarefa em segundo plano", exc, "".join(traceback.format_exception(exc)))
+
+
+def registra_tela(origem: str, mensagem: str, detalhe: str = "") -> bool:
+    """Anota um erro que a pessoa está vendo na tela. Diz se vale oferecer o relatório."""
+    mensagem = str(mensagem or "").strip()
+    if not mensagem or ESPERADO.search(mensagem):
+        return False
+    if not any(f["erro"].endswith(limpa(mensagem)[:400]) for f in falhas()[-3:]):      # a tarefa já pode ter anotado
+        registra(origem, mensagem, detalhe, toca=False)
+    return True
 
 
 def apaga() -> None:
@@ -196,12 +212,14 @@ def texto(interface: str = "") -> str:
     sistema = platform.platform()
     if sys.platform == "darwin":
         sistema = f"macOS {platform.mac_ver()[0]} {platform.machine()}"
-    linhas = ["### O que aconteceu", "", "(escreva aqui o que você estava fazendo)", "", "### Sistema", "",
+    lista = falhas()[::-1]
+    resumo = (f"O app anotou este erro: `{lista[0]['erro'].replace('`', chr(39))}` ({lista[0]['origem']})." if lista
+              else "(o app não anotou nenhum erro: escreva aqui o que aconteceu)")
+    linhas = ["### O que aconteceu", "", resumo, "", "### Sistema", "",
               f"- LiveView {__version__} ({_pacote()})" + (f", interface {interface}" if interface else ""),
               f"- {sistema}", f"- Python {platform.python_version()}, Qt {qt}"]
     if sys.platform.startswith("linux"):
         linhas.append(f"- Sessão {os.environ.get('XDG_SESSION_TYPE') or '?'}, {os.environ.get('XDG_CURRENT_DESKTOP') or '?'}")
-    lista = falhas()[::-1]
     linhas += ["", "### Falhas anotadas pelo app", ""]
     if not lista:
         linhas.append("Nenhuma.")
@@ -209,7 +227,7 @@ def texto(interface: str = "") -> str:
         vezes = f", {f['vezes']} vezes" if f.get("vezes", 1) > 1 else ""
         linhas.append(f"**{f['origem']}** ({f['quando']}, versão {f['versao']}{vezes}): `{f['erro'].replace('`', chr(39))}`")
         if f.get("detalhe"):
-            linhas += ["```", f["detalhe"].strip().replace("```", "'''"), "```"]
+            linhas += ["```", f["detalhe"].strip()[-DETALHE_TEXTO:].replace("```", "'''"), "```"]
         linhas.append("")
     return "\n".join(linhas).strip() + "\n"
 
@@ -222,12 +240,15 @@ def link(corpo: str) -> tuple[str, bool]:
     def monta(t: str) -> str:
         return f"{REPO}/issues/new?" + urllib.parse.urlencode({"title": titulo, "body": t}, quote_via=urllib.parse.quote)
 
-    if len(monta(corpo)) <= LIMITE_LINK:
+    def cabe(t: str) -> bool:
+        return len(urllib.parse.quote(monta(t), safe="")) <= LIMITE_LINK
+
+    if cabe(corpo):
         return monta(corpo), True
     aviso = "\n\n(O relatório é maior que isto. O texto completo já está copiado: cole aqui.)\n"
     curto = corpo
-    while curto and len(monta(curto + aviso)) > LIMITE_LINK:
-        curto = curto[:-200]
+    while curto and not cabe(curto + aviso):
+        curto = curto[:-100]
     return monta(curto + aviso), False
 
 
@@ -246,11 +267,12 @@ def abre(pai, interface: str):
                     "QPushButton { background: #2a2522; color: #f4f1ee; border: 0; border-radius: 10px; padding: 10px 16px; font-weight: 600; }"
                     "QPushButton:hover { background: #3a322d; } QPushButton#envia { background: #ff7a1a; color: #1c0d02; }"
                     "QPushButton#envia:hover { background: #ff963f; }")
-    sobre = QLabel("Conte o que aconteceu e confira o texto. O app já tirou senhas, tokens e os dados da sua conta. "
-                   "O relatório fica público no GitHub e só é enviado quando você confirmar lá (é preciso ter conta no GitHub).")
+    sobre = QLabel("O relatório já está pronto, com o erro que o app anotou e sem senhas, tokens ou dados da sua conta. "
+                   "Clique em Enviar: o GitHub abre com tudo preenchido e basta confirmar lá. O relatório fica público "
+                   "e é preciso ter conta no GitHub. Se quiser, escreva mais detalhes antes.")
     sobre.setWordWrap(True)
     campo = QPlainTextEdit(texto(interface))
-    copia, envia, limpar, fecha = QPushButton("Copiar"), QPushButton("Abrir no GitHub"), QPushButton("Apagar registro"), QPushButton("Fechar")
+    copia, envia, limpar, fecha = QPushButton("Copiar"), QPushButton("Enviar"), QPushButton("Apagar registro"), QPushButton("Fechar")
     envia.setObjectName("envia")
     envia.setDefault(True)
 

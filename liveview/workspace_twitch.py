@@ -265,7 +265,7 @@ class TwitchWorkspace(PlatformWorkspace):
         else:
             self.following_status.setText(
                 f"{len(items)} canal(is) seguido(s)" + (f" · {live_count} ao vivo" if live_count else "")
-                + (" · mostrando os 100 primeiros (a Twitch limita a listagem completa)" if getattr(self.twitch.client, "followed_truncated", False) else "")
+                + (" · a Twitch limita a listagem: faltam canais offline" if getattr(self.twitch.client, "followed_truncated", False) else "")
             )
             self.following_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
         for it in items:

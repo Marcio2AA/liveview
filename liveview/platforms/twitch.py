@@ -239,6 +239,25 @@ query FollowedChannels($first: Int, $after: Cursor) {
 }
 """
 
+Q_FOLLOWED_LIVE = """
+query FollowedLive($first: Int) {
+  currentUser {
+    id login
+    followedLiveUsers(first: $first) {
+      edges {
+        node {
+          id login displayName profileImageURL(width: 300)
+          stream {
+            id title viewersCount createdAt type
+            game { id name displayName slug }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
 Q_IS_FOLLOWING = """
 query IsFollowing($login: String!) {
   user(login: $login) { id self { follower { followedAt } } }
@@ -545,11 +564,12 @@ class TwitchClient:
         }
 
     def get_followed(self) -> list[dict]:
-        """Canais seguidos (primeira página, até 100, seguidos há menos tempo primeiro).
+        """Canais seguidos, com todos os que estão ao vivo.
 
-        A Twitch aplica verificação de integridade (Kasada) nas páginas seguintes
-        (cursor `after`), então a listagem completa além de 100 canais não é
-        acessível por GQL puro; `followed_truncated` avisa a UI quando há mais.
+        A lista `follows` só entrega 100 canais por consulta e a Twitch aplica verificação de
+        integridade (Kasada) nas páginas seguintes (cursor `after`). Por isso os que estão ao vivo
+        vêm de `followedLiveUsers`, a lista do menu lateral do site, e quem segue mais de 100
+        recebe também os 100 mais antigos. `followed_truncated` avisa a UI quando ainda há mais.
         """
         self.followed_truncated = False
         if not self.auth_token:
@@ -565,26 +585,45 @@ class TwitchClient:
         if not isinstance(cur, dict):
             raise TwitchAPIError("Sessão da Twitch expirada. Entre na sua conta novamente.", status=401, auth_error=True)
         follows = cur.get("follows") or {}
-        edges = follows.get("edges") or []
-        self.followed_truncated = bool((follows.get("pageInfo") or {}).get("hasNextPage"))
-        out: list[dict] = []
-        for e in edges:
+        canais = self._followed_nodes(follows)
+        if (follows.get("pageInfo") or {}).get("hasNextPage"):
+            antigos = self._followed_extra(Q_FOLLOWED_CHANNELS.replace("order: DESC", "order: ASC"), "follows")
+            # as duas pontas se encontram: não sobrou canal no meio
+            self.followed_truncated = not (antigos.keys() & canais.keys())
+            canais = {**antigos, **canais}
+        canais.update(self._followed_extra(Q_FOLLOWED_LIVE, "followedLiveUsers"))
+        return sorted(canais.values(), key=lambda c: (0 if c["is_live"] else 1, -(c.get("viewers") or 0)))
+
+    def _followed_extra(self, query: str, campo: str) -> dict[str, dict]:
+        """Consulta que completa a lista; se a Twitch recusar, a lista principal continua valendo."""
+        try:
+            data = self.gql(query, {"first": 100}, auth=True)
+        except TwitchAPIError as exc:
+            if exc.auth_error:
+                raise
+            return {}
+        cur = (data.get("data") or {}).get("currentUser") or {}
+        return self._followed_nodes(cur.get(campo) or {})
+
+    @staticmethod
+    def _followed_nodes(conexao: dict) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for e in conexao.get("edges") or []:
             node = e.get("node") if isinstance(e, dict) else None
             if not isinstance(node, dict) or not node.get("login"):
                 continue
             stream = node.get("stream") if isinstance(node.get("stream"), dict) else None
             game = (stream.get("game") if stream and isinstance(stream.get("game"), dict) else {})
-            out.append({
+            out[str(node["login"])] = {
                 "id": str(node.get("id") or ""),
-                "login": str(node.get("login") or ""),
-                "display_name": str(node.get("displayName") or node.get("login") or ""),
+                "login": str(node["login"]),
+                "display_name": str(node.get("displayName") or node["login"]),
                 "avatar": str(node.get("profileImageURL") or ""),
                 "is_live": stream is not None,
                 "viewers": (stream or {}).get("viewersCount") if stream else None,
                 "title": str((stream or {}).get("title") or ""),
                 "category": str(game.get("displayName") or game.get("name") or ""),
-            })
-        out.sort(key=lambda c: (0 if c["is_live"] else 1, -(c.get("viewers") or 0)))
+            }
         return out
 
     def is_following(self, login: str) -> bool | None:

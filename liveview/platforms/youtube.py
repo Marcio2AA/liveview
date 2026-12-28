@@ -1494,6 +1494,29 @@ class YouTubeClient:
         self._assert_logged_in(data)
         return self._fill_missing_avatars(walk_items(data))
 
+    def subscribed_channels(self) -> list[dict]:
+        """Todos os canais inscritos, como no menu lateral do site, com o aviso de quem está ao vivo.
+
+        O feed de inscrições só traz os vídeos recentes: uma live aberta há muitas horas, ou de um
+        canal que não publicou nada nos últimos dias, fica de fora da primeira página.
+        """
+        data = self.innertube("guide", {}, auth=True)
+        self._assert_logged_in(data)
+        canais: dict[str, dict] = {}
+        for g in _find_key(data, "guideEntryRenderer"):
+            if not isinstance(g, dict) or not isinstance(g.get("badges"), dict):
+                continue                              # Início, Histórico, "Mostrar mais"…
+            destino = (g.get("navigationEndpoint") or {}).get("browseEndpoint") or {}
+            cid = str(destino.get("browseId") or "")
+            if not cid.startswith("UC"):
+                continue
+            canais[cid] = {
+                "channel_id": cid, "channel": _text(g.get("formattedTitle")).strip(),
+                "channel_ref": str(destino.get("canonicalBaseUrl") or "").strip("/"),
+                "avatar": str((((g.get("thumbnail") or {}).get("thumbnails") or [{}])[-1]).get("url") or ""), "live": bool(g["badges"].get("liveBroadcasting")),
+            }
+        return list(canais.values())
+
     def history(self) -> list[dict]:
         """Histórico do YouTube (vídeos e Shorts assistidos anteriormente)."""
         data = self.innertube("browse", {"browseId": "FEhistory"}, auth=True)
@@ -3708,6 +3731,9 @@ class YouTubeAdapter(PlatformAdapter):
 
     def subscriptions_feed(self) -> list[dict]:
         return self.client.subscriptions()
+
+    def subscribed_channels(self) -> list[dict]:
+        return self.client.subscribed_channels()
 
     def history_feed(self) -> list[dict]:
         return self.client.history()

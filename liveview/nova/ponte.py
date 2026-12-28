@@ -177,7 +177,8 @@ class Ponte(QObject):
 
     def aviso(self, texto: str, tom: str = "info") -> None:
         if texto:
-            self.emite("aviso", {"texto": str(texto)[:260], "tom": tom})
+            relatar = tom == "erro" and relatorio.registra_tela("Mensagem na tela", str(texto))
+            self.emite("aviso", {"texto": str(texto)[:260], "tom": tom, "relatar": relatar})
 
     def agenda_estado(self, *_a) -> None:
         if not self._junta.isActive():
@@ -258,19 +259,20 @@ class Ponte(QObject):
         if ident:
             self.emite("resposta", {"id": ident, "ok": True, "dados": dados})
 
-    def _falha(self, ident: int, erro: str) -> None:
+    def _falha(self, ident: int, erro: str, relatar: bool = False) -> None:
         if re.search(r"not found", str(erro), re.I):
             erro = "Canal ou vídeo não encontrado."
         if ident:
-            self.emite("resposta", {"id": ident, "ok": False, "erro": str(erro)[:300] or "Não foi possível carregar."})
+            self.emite("resposta", {"id": ident, "ok": False, "erro": str(erro)[:300] or "Não foi possível carregar.",
+                                    "relatar": relatar})
 
     def _busca(self, ident: int, plataforma: str, fn, depois=None) -> None:
         ad = self.adaptadores[plataforma]
 
-        def falhou(msg, _tb) -> None:
+        def falhou(msg, tb) -> None:
             if ad.account and ERRO_SESSAO.search(msg or ""):
                 self._sessao_invalida(plataforma)
-            self._falha(ident, msg)
+            self._falha(ident, msg, relatorio.registra_tela(f"Consulta ({ad.name})", msg, tb))
 
         def feito(dados) -> None:
             if depois is not None:
