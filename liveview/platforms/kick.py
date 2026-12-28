@@ -16,6 +16,7 @@ from .base import (
     PlaybackPlan,
     StreamRequest,
     Variant,
+    texto_raid,
 )
 from .. import browsers, config
 from ..api import KickAPI, KickAPIError
@@ -28,6 +29,7 @@ from ..workers import run_async
 
 ACCENT = "#53fc18"
 KICK_COLORS = ["#53fc18", "#00e701", "#ff8080", "#ff9a1f", "#6cb6ff", "#c792ea", "#ffd166", "#7bd88f"]
+RAID_REPETIDA_S = 60.0    # a mesma raid chega em mais de um evento
 _PLAY_CACHE_TTL = 240.0  # s (URLs assinadas do HLS)
 
 
@@ -93,6 +95,7 @@ class KickChatAdapter(ChatAdapter):
         self._rt: ChatRealtime | None = None
         self._rt_connected_once = False
         self._gen = 0
+        self._raids: dict[str, float] = {}        # quem já teve a raid anunciada -> quando
         self._history_loaded = False
         self._channel: dict | None = None
         self._native_sections: list[dict] = []
@@ -288,8 +291,12 @@ class KickChatAdapter(ChatAdapter):
             elif event in ("UserBannedEvent", "UserUnbannedEvent"):
                 self._notice_ban(payload, banned=(event == "UserBannedEvent"))
             elif event in ("SubscriptionEvent", "GiftedSubscriptionsEvent", "KicksGifted", "KicksGiftedEvent",
-                           "RewardRedeemedEvent", "StreamHostEvent"):
+                           "RewardRedeemedEvent"):
                 self._notice_fun(event, payload)
+            elif event in ("StreamHostEvent", "StreamHostedEvent"):
+                self._raid_recebida(payload)
+            elif event == "ChatMoveToSupportedChannelEvent":
+                self._raid_de_saida(payload)
             elif event == "StreamerIsLive":
                 self.streamEvent.emit("live", payload)
             elif event == "StopStreamBroadcast":
@@ -339,10 +346,26 @@ class KickChatAdapter(ChatAdapter):
             reward = payload.get("reward") if isinstance(payload.get("reward"), dict) else {}
             title = reward.get("title") or payload.get("reward_title") or "uma recompensa"
             self.noticeReceived.emit(f"🏆 {username} resgatou a recompensa: {title}", "accent")
-        elif event == "StreamHostEvent":
-            host = payload.get("host_username") or payload.get("host") or ""
-            if host:
-                self.noticeReceived.emit(f"📺 {username} está hospedando {host} (raid).", "accent")
+
+    def _raid_recebida(self, payload: dict) -> None:
+        """A Kick chama raid de "host" e pode anunciar a mesma em dois eventos, com campos diferentes."""
+        user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+        msg = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        nome = str(payload.get("host_username") or user.get("username") or payload.get("username") or "")
+        agora = time.monotonic()
+        self._raids = {k: t for k, t in self._raids.items() if agora - t < RAID_REPETIDA_S}
+        if nome.lower() in self._raids:
+            return
+        self._raids[nome.lower()] = agora
+        self.noticeReceived.emit(texto_raid(nome, payload.get("number_viewers") or msg.get("numberOfViewers")), "accent")
+        recado = payload.get("optional_message") or msg.get("optionalMessage")
+        if recado:
+            self.noticeReceived.emit(f"{nome or 'Raid'}: {ellipsis(str(recado), 200)}", "accent")
+
+    def _raid_de_saida(self, payload: dict) -> None:
+        alvo = payload.get("hosted") if isinstance(payload.get("hosted"), dict) else {}
+        slug = str(alvo.get("slug") or payload.get("slug") or "")
+        self._raid_enviada(f"kick:{slug}", slug, str(alvo.get("username") or slug))
 
     # -- envio ---------------------------------------------------------------------
     def send(self, content: str, message_ref: str) -> None:

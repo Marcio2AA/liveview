@@ -134,8 +134,9 @@ class Ponte(QObject):
         mv.loadStarted.connect(self._carregando)
         mv.streamStarted.connect(lambda i, req, _p: self._comecou(i, req))
         mv.streamStarted.connect(lambda i, _r, _p: self._busca_anuncios(i))
+        self._raid_final: dict | None = None      # a live acabou, mas o convite da raid continua valendo
         mv.slotClosed.connect(self._fechou)
-        mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
+        mv.streamEnded.connect(self._live_acabou)
         mv.streamEnded.connect(lambda *_a: itens.esquece_lives())
         mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
         mv.streamError.connect(self._video_falhou)
@@ -412,6 +413,30 @@ class Ponte(QObject):
         tela = self.mv.add_to_multiview(req) if nova else self._toca_na_atual(req)
         self.agenda_estado()
         self._responde(ident, tela)
+
+    def m_raid(self, ident, tela: int, chave: str) -> None:
+        """Vai para a live que recebeu a raid, na mesma tela da que mandou."""
+        c = self.conversas.get(int(tela))
+        raid = next((r for r in (c.raid if c else None, self._raid_final) if r and r["chave"] == chave), None)
+        if raid is None:
+            raise ValueError("Essa raid não está mais disponível.")
+        req = self.adaptadores[raid["plataforma"]].request_from_item({
+            "platform": raid["plataforma"], "kind": "live", "live": True, "id": raid["video"],
+            "channel_slug": raid["destino"], "channel": raid["nome"]})
+        aberta = self.mv.find_slot_for_request(req)
+        if c is not None and c.raid is raid and aberta is None:
+            tela = self.mv.load_stream(req, slot=int(tela))
+        else:
+            tela = self._toca_na_atual(req)
+        self.agenda_estado()
+        self._responde(ident, tela)
+
+    def _live_acabou(self, tela: int, motivo: str = "") -> None:
+        c = self.conversas.get(tela)
+        if c is None or not c.raid:
+            return self.aviso(motivo or "A live terminou.")
+        self._raid_final = c.raid             # o chat fecha com a live; o convite fica no aviso
+        self.emite("raid", {"tela": tela, "chave": c.raid["chave"], "nome": c.raid["nome"]})
 
     def _toca_na_atual(self, req) -> int | None:
         aberta = self.mv.find_slot_for_request(req)

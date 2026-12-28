@@ -32,6 +32,7 @@ from .base import (
     PlaybackPlan,
     StreamRequest,
     Variant,
+    texto_raid,
 )
 from .. import browsers, config, relatorio
 from ..chat_utils import body_from_parts, chips_html, image_res_url
@@ -46,6 +47,7 @@ CLIENT_ID = "ue6666qo983tsx6so1t0vnawi233wa"
 CLIENT_ID_FALLBACK = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 IRC_URL = "wss://irc-ws.chat.twitch.tv:443"
+HERMES_URL = "wss://hermes.twitch.tv/v1?clientId=" + CLIENT_ID_FALLBACK      # avisos do site; o IRC não conta para onde foi a raid
 IRC_SILENCIO_S = 60.0         # sem nada do servidor por este tempo, pergunta se ele ainda está lá
 IRC_RESPOSTA_S = 15.0
 EMOTE_CDN = "https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0"
@@ -1084,6 +1086,8 @@ class TwitchChatAdapter(ChatAdapter):
         self._joined = False
         self._room_tags: dict = {}
         self._external_items: list = []
+        self._ouve_raids = False
+        self._raids: dict[str, tuple] = {}       # raid -> última fase e destino mostrados
 
     # -- ciclo de vida ---------------------------------------------------------
     def start(self, channel: dict, account: dict | None) -> None:
@@ -1117,7 +1121,7 @@ class TwitchChatAdapter(ChatAdapter):
 
         def work() -> None:
             try:
-                asyncio.run(self._run(gen, stop_event, token if self._authed else "", self._own_login))
+                asyncio.run(self._chat_e_raids(gen, stop_event, token if self._authed else "", self._own_login, cid, login))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1163,6 +1167,71 @@ class TwitchChatAdapter(ChatAdapter):
             [], [], include_unicode=True, extras=external_extras(self._external_items),
         )
         self.emotesReady.emit(sections)
+
+    # -- raid enviada ------------------------------------------------------------
+    async def _chat_e_raids(self, gen: int, stop_event: threading.Event, token: str, own_login: str,
+                            cid: str, login: str) -> None:
+        raids = asyncio.create_task(self._loop_raids(gen, stop_event, cid, login))
+        try:
+            await self._run(gen, stop_event, token, own_login)
+        finally:
+            raids.cancel()
+            await asyncio.gather(raids, return_exceptions=True)
+
+    async def _loop_raids(self, gen: int, stop_event: threading.Event, cid: str, login: str) -> None:
+        """Escuta, sem conta, para onde o canal manda a raid. Se falhar, o chat segue normal."""
+        import websockets
+
+        espera = 5.0
+        while not stop_event.is_set() and gen == self._gen:
+            try:
+                if not cid:
+                    cid = str((await asyncio.to_thread(self.client.get_channel, login) or {}).get("id") or "")
+                    if not cid:
+                        return
+                async with websockets.connect(HERMES_URL, ssl=tls_context(), origin="https://www.twitch.tv",
+                                              close_timeout=2, max_size=2 ** 20) as ws:
+                    await ws.send(json.dumps({
+                        "type": "subscribe", "id": uuid.uuid4().hex[:21],
+                        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "subscribe": {"id": uuid.uuid4().hex[:21], "type": "pubsub", "pubsub": {"topic": f"raid.{cid}"}}}))
+                    while not stop_event.is_set() and gen == self._gen:
+                        # o servidor manda "keepalive" a cada poucos segundos: silêncio longo é conexão morta
+                        d = json.loads(await asyncio.wait_for(ws.recv(), timeout=IRC_SILENCIO_S))
+                        tipo = d.get("type")
+                        if tipo == "subscribeResponse":
+                            if (d.get("subscribeResponse") or {}).get("result") != "ok":
+                                return
+                            self._ouve_raids, espera = True, 5.0
+                        elif tipo == "reconnect":
+                            break
+                        elif tipo == "notification":
+                            self._aviso_do_site(d, gen)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - sem este aviso o chat continua inteiro
+                pass
+            finally:
+                if gen == self._gen:
+                    self._ouve_raids = False
+            await asyncio.sleep(espera)
+            espera = min(300.0, espera * 2)
+
+    def _aviso_do_site(self, d: dict, gen: int) -> None:
+        try:
+            dado = json.loads((d.get("notification") or {}).get("pubsub") or "{}")
+        except (TypeError, ValueError):
+            return
+        raid = dado.get("raid") if isinstance(dado, dict) else None
+        fase = {"raid_update_v2": "vai", "raid_go_v2": "foi", "raid_cancel_v2": "cancelada"}.get(
+            dado.get("type") if isinstance(dado, dict) else "")
+        if not isinstance(raid, dict) or not fase or gen != self._gen:
+            return
+        rid, destino = str(raid.get("id") or ""), str(raid.get("target_login") or "").lower()
+        if self._raids.get(rid) == (fase, destino):      # durante a contagem o site repete o aviso a cada segundo
+            return
+        self._raids[rid] = (fase, destino)
+        self._raid_enviada(rid, destino, str(raid.get("target_display_name") or destino), fase=fase)
 
     # -- loop IRC -------------------------------------------------------------------
     async def _run(self, gen: int, stop_event: threading.Event, token: str, own_login: str) -> None:
@@ -1298,14 +1367,20 @@ class TwitchChatAdapter(ChatAdapter):
             msg_id = tags.get("msg-id") or ""
             sys_msg = (tags.get("system-msg") or "").strip()
             text = sys_msg
+            if msg_id == "raid":
+                text = texto_raid(tags.get("msg-param-displayName") or tags.get("display-name")
+                                  or tags.get("msg-param-login") or tags.get("login") or "",
+                                  tags.get("msg-param-viewerCount"))
+            elif msg_id == "unraid":
+                if self._ouve_raids:              # o aviso com o nome do destino já conta que foi cancelada
+                    return
+                text = "A raid foi cancelada."
             if not text:
                 user = tags.get("display-name") or tags.get("login") or "Alguém"
                 if msg_id in ("sub", "resub"):
                     text = f"⭐ {user} se inscreveu no canal!"
                 elif msg_id in ("subgift", "submysterygift"):
                     text = f"🎁 {user} presenteou inscrições no canal!"
-                elif msg_id == "raid":
-                    text = f"📺 {user} trouxe uma raid para o canal!"
                 elif msg_id == "announcement":
                     text = (parsed.get("trailing") or "").strip()
                 elif msg_id == "bits":

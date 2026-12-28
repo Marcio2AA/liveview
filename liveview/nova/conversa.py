@@ -116,6 +116,7 @@ class Conversa(QObject):
         self._voto: tuple[str, int, int] | None = None      # enquete, opção pedida, opção marcada antes
         self._voto_falhou = -1
         self._voto_erro = ""
+        self.raid: dict | None = None       # para onde este canal mandou a raid
         self._feitas = self._total = 0      # partes já mandadas e o total deste envio
         self.secoes: list[dict] = []
         self._externos = None
@@ -158,6 +159,7 @@ class Conversa(QObject):
         a.emotesReady.connect(self._emotes)
         a.sendSucceeded.connect(self._enviada)
         a.sendFailed.connect(self._falhou)
+        a.raidSent.connect(self._raid)
         a.streamEvent.connect(self._evento)
         a.pollUpdated.connect(self._enquete)
         a.voteFinished.connect(self._votou)
@@ -197,7 +199,7 @@ class Conversa(QObject):
 
     def _pronta(self, chave: str, m: dict) -> dict:
         if m.get("_nota"):
-            return {"id": chave, "nota": m["_nota"], "tom": m.get("_tom") or "muted"}
+            return {"id": chave, "nota": m["_nota"], "tom": m.get("_tom") or "muted", "raid": m.get("_raid") or ""}
         s = cu.sender_of(m)
         ident = s.get("identity") if isinstance(s.get("identity"), dict) else {}
         ext = cu._as_external_set(self._externos)
@@ -284,6 +286,14 @@ class Conversa(QObject):
     def _nota(self, texto: str, tom: str) -> None:
         if texto:
             self._guarda({"_nota": texto, "_tom": tom})
+
+    def _raid(self, d: dict) -> None:
+        """Cada fase da raid tira o aviso anterior e entra no fim do chat, à vista."""
+        chave = f"raid:{d['id']}"
+        self._apaga(chave)
+        self.raid = None if d["cancelada"] else {**d, "chave": chave, "plataforma": self.adapter.platform}
+        self._guarda({"id": chave, "_nota": d["texto"], "_tom": "muted" if d["cancelada"] else "accent",
+                      "_raid": "" if d["cancelada"] else d["nome"]})
 
     def _apaga(self, mid: str) -> None:
         chave = self._refs.get("#" + str(mid), str(mid))

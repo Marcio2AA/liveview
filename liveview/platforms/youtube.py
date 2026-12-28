@@ -36,6 +36,7 @@ from .base import (
     PlaybackPlan,
     StreamRequest,
     Variant,
+    texto_raid,
 )
 from .. import browsers, config, relatorio, yt_live
 from ..chat_utils import body_from_parts, chips_html
@@ -2379,6 +2380,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._video_id = ""
         self._channel_id = ""
         self._authors: dict[str, str] = {}
+        self._redirecionou: set[str] = set()     # cartões de raid já mostrados
         self._token = ""
         self._live_ended = False
         self._replay = False
@@ -2403,6 +2405,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._video_id = str(channel.get("video_id") or channel.get("id") or "")
         self._channel_id = str(channel.get("channel_id") or "")
         self._authors = {}
+        self._redirecionou = set()
         self._live_ended = False
         self._replay = False
         self._polls = {}
@@ -2970,6 +2973,9 @@ class YouTubeChatAdapter(ChatAdapter):
                 if "addBannerToLiveChatCommand" in act:
                     banner = (((act.get("addBannerToLiveChatCommand") or {}).get("bannerRenderer") or {}).get("liveChatBannerRenderer") or {})
                     contents = banner.get("contents") or {}
+                    if isinstance(contents, dict) and "liveChatBannerRedirectRenderer" in contents:
+                        self._redirecionamento(str(banner.get("actionId") or ""), contents["liveChatBannerRedirectRenderer"], ui_ops)
+                        continue
                     header = banner.get("header") or {}
                     text = ""
                     for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
@@ -2988,6 +2994,8 @@ class YouTubeChatAdapter(ChatAdapter):
                         ui_ops.append(lambda p=payload: self.pinnedChanged.emit(p))
                     continue
                 if "removeBannerForLiveChatCommand" in act:
+                    if str((act.get("removeBannerForLiveChatCommand") or {}).get("targetActionId") or "") in self._redirecionou:
+                        continue                 # saiu o cartão da raid: a mensagem fixada continua
                     ui_ops.append(lambda: self.pinnedChanged.emit(None))
                     continue
                 if "addLiveChatTickerItemAction" in act:
@@ -2996,6 +3004,27 @@ class YouTubeChatAdapter(ChatAdapter):
             except Exception:  # noqa: BLE001
                 pass
         return force_cont
+
+    def _redirecionamento(self, ident: str, r, ui_ops: list) -> None:
+        """Redirecionamento ao vivo, a raid do YouTube. O botão que leva a um vídeo só vem na que sai deste canal."""
+        if not isinstance(r, dict) or (ident and ident in self._redirecionou):
+            return
+        runs = [x for x in ((r.get("bannerMessage") or {}).get("runs") or []) if isinstance(x, dict)]
+        texto = _yt_text_of_runs(runs).strip()
+        nome = next((str(x.get("text") or "").strip() for x in runs if x.get("bold")), "")
+        if not nome:
+            achou = re.search(r"@[^\s,!?]+", texto)
+            nome = achou.group(0).rstrip(".") if achou else ""
+        video = str((_find_first(r.get("inlineActionButton") or {}, "watchEndpoint") or {}).get("videoId") or "")
+        if ident:
+            self._redirecionou.add(ident)
+        if video and not self._replay:
+            ui_ops.append(lambda: self._raid_enviada(ident or video, nome if nome.startswith("@") else "", nome or "outra live", video=video))
+        elif video or not nome:
+            if texto:
+                ui_ops.append(lambda: self.noticeReceived.emit(f"📺 {texto}", "accent"))
+        else:
+            ui_ops.append(lambda: self.noticeReceived.emit(texto_raid(nome), "accent"))
 
     def _finish_live(self, gen: int, reason: str) -> None:
         if gen != self._gen or self._live_ended:

@@ -129,3 +129,4 @@ select.bt { font-weight: 600; outline-offset: 0; background: var(--p2) } select 
 .semTopo #topo { display: none } .semTopo #palco, .semTopo #painel { top: 16px } .barraSome #palco { bottom: 16px } .barraSome #doca { display: none }
 /* o motor web só monta os cartões perto da área visível */
 .cartao, .cat { content-visibility: auto; contain-intrinsic-size: auto 230px; overflow-clip-margin: 26px }
+.bt.raid { height: 30px; padding: 0 12px; font-size: 13px; max-width: 220px; flex: none } .m .bt.raid { display: flex; margin-top: 6px } #aviso .bt.raid { margin-left: 12px; vertical-align: middle }

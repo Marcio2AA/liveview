@@ -179,6 +179,16 @@ class LoginSpec:
 # Chat: contrato genérico usado pelo ChatPanel
 # ---------------------------------------------------------------------------
 
+def texto_raid(nome: str, espectadores=None) -> str:
+    """Aviso de raid recebida, igual nas três plataformas."""
+    try:
+        n = int(espectadores or 0)
+    except (TypeError, ValueError):
+        n = 0
+    com = "" if n < 1 else " com 1 espectador" if n == 1 else f" com {n} espectadores"
+    return f"📺 {nome or 'Alguém'} trouxe uma raid{com}!"
+
+
 class ChatAdapter(QObject):
     """Adaptador de chat de uma plataforma (uma instância por live/canal).
 
@@ -195,6 +205,7 @@ class ChatAdapter(QObject):
     noticeReceived = Signal(str, str)    # texto, tom ("muted"|"warn"|"accent"|"error")
     statusChanged = Signal(str, str)     # chave ("connected"|"connecting"|"reconnecting"|"offline"), detalhe
     reconnected = Signal()               # reconectou: recarregar histórico para preencher lacunas
+    raidSent = Signal(dict)              # o canal mandou uma raid: id, destino, nome, texto, video, cancelada
     streamEvent = Signal(str, object)    # "live" | "offline" (eventos da plataforma)
     emotesReady = Signal(list)           # seções para o EmotesPanel (formato de emotes.py)
     sendSucceeded = Signal(str, str)     # message_ref, id do servidor ("" se não houver)
@@ -231,6 +242,16 @@ class ChatAdapter(QObject):
         for mid in [m for m, a in self._de_quem.items() if a == str(autor)]:
             self._de_quem.pop(mid, None)
             self.messageDeleted.emit(mid)
+
+    def _raid_enviada(self, rid: str, destino: str, nome: str, *, video: str = "", fase: str = "foi") -> None:
+        """``fase``: "vai" (contagem no site), "foi" ou "cancelada". O mesmo ``rid`` substitui o aviso anterior."""
+        nome = nome or destino
+        if not (destino or video) or not nome:
+            return
+        texto = {"vai": f"📺 O canal vai fazer uma raid para {nome}.",
+                 "cancelada": f"A raid para {nome} foi cancelada."}.get(fase, f"📺 O canal fez uma raid para {nome}.")
+        self.raidSent.emit({"id": str(rid), "destino": destino, "nome": nome, "video": video,
+                            "texto": texto, "cancelada": fase == "cancelada"})
 
     # ciclo de vida ---------------------------------------------------------
     def start(self, channel: dict, account: dict | None) -> None:  # pragma: no cover

@@ -432,7 +432,7 @@ class ChatFalso(QObject):
     pinnedChanged, noticeReceived, statusChanged = Signal(object), Signal(str, str), Signal(str, str)
     emotesReady, sendSucceeded, sendFailed = Signal(list), Signal(str, str), Signal(str, str)
     streamEvent, chatEnded, authInvalid = Signal(str, object), Signal(str), Signal(str)
-    pollUpdated, voteFinished = Signal(dict), Signal(str, int, bool, str)
+    pollUpdated, voteFinished, raidSent = Signal(dict), Signal(str, int, bool, str), Signal(dict)
     message_limits = (10, 100)
     platform = "kick"
 

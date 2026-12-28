@@ -60,6 +60,7 @@ const eventos = {
   estado: recebeEstado,
   tempo(d) { A.dur = d.dur; if (!A.arrasta) A.pos = d.pos; pintaTempo(); },
   aviso(d) { avisa(d.texto, d.tom, d.relatar); },
+  raid(d) { avisa(`A live terminou com uma raid para ${d.nome}.`, "raid"); $("aviso").append(botaoRaid(d.tela, d.chave, d.nome)); },
   "chat-novo"() { if (!A.painel) { A.painel = true; pinta(); } },
   avaliou(d) { const v = A.video; if (v.id === d.id && v.dados) { v.dados.gostei = d.gostei; if (d.curtidas) v.dados.curtidas = d.curtidas; pintaVideo(); } },
   clique() { mostra("player"); },
@@ -82,7 +83,7 @@ const eventos = {
 
 let relogioAviso;
 function avisa(texto, tom, relatar) {
-  const a = $("aviso"), ms = tom === "bug" ? 15000 : relatar ? 10000 : 5000; a.replaceChildren(e("span", { title: texto }, texto), relatar && e("b", {}, " Clique aqui para relatar.") || ""); a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.relatar = relatar || tom === "bug" ? "1" : "";
+  const a = $("aviso"), ms = tom === "raid" ? 30000 : tom === "bug" ? 15000 : relatar ? 10000 : 5000; a.replaceChildren(e("span", { title: texto }, texto), relatar && e("b", {}, " Clique aqui para relatar.") || ""); a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.relatar = relatar || tom === "bug" ? "1" : "";
   clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, ms); manda("segura_barra", ms);
 }
 const tenta = p => p.catch(x => avisa(x.message, "erro", x.relatar));
@@ -592,8 +593,9 @@ async function carregaSeguidos(limpa) {
 const linhas = new Map();
 let grudado = true, chatTopo = 0, chatAltura = 0;
 function gruda() { const cx = $("mensagens"); cx.scrollTop = cx.scrollHeight; chatTopo = cx.scrollTop; chatAltura = cx.clientHeight; }
+const botaoRaid = (tela, chave, nome) => e("button.bt.raid", { title: `Assistir ${nome}`, onclick: ev => { ev.stopPropagation(); $("aviso").hidden = true; tenta(pede("raid", tela, chave).then(t => { if (t !== null) mostra("player"); })); } }, `Assistir ${nome}`);
 function corpoMsg(m) {
-  if (m.nota) return [m.nota];
+  if (m.nota) return [m.nota, m.raid && botaoRaid(A.chat.tela, m.id, m.raid)];
   return [m.hora && e("time", {}, m.hora), m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
     ...m.partes.map(p => p.t === "img" ? e("img", { src: p.u, alt: p.v, title: p.v }) : p.t === "link" ? e("a", { onclick: () => manda("link", p.u), title: p.u }, p.v) : p.v), m.rodape && e("small.rodape", {}, m.rodape), m.erro && e("small.erro", {}, m.erro)];
 }
