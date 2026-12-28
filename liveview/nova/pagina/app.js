@@ -154,7 +154,20 @@ function pinta() {
 }
 const faixa = (el, v, max) => { el.max = max; el.value = v; el.style.setProperty("--v", (max ? v / max * 100 : 0) + "%"); };
 const relogio = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), z = n => String(n).padStart(2, "0"), m = Math.floor(s / 60) % 60; return (h ? h + ":" + z(m) : m) + ":" + z(s % 60); };
-function pintaTempo() { $("tPos").textContent = relogio(A.pos); $("tDur").textContent = relogio(A.dur); faixa($("tempo"), A.pos, A.dur); }
+function pintaTempo() { $("tPos").textContent = relogio(A.pos); $("tDur").textContent = relogio(A.dur); faixa($("tempo"), A.pos, A.dur); pintaAnuncios(); }
+
+// ---- anúncio dentro do vídeo: trecho pintado, bolinha no fim e o botão enquanto ele toca ----
+let anuncioAnt = "";
+const anuncioAgora = () => A.sel && A.sel.pronta && !A.sel.aovivo && (A.st.anuncios || []).find(([i, f]) => A.pos >= Math.floor(i) && A.pos < f - 1);
+function pintaAnuncios() {
+  const l = A.dur ? A.st.anuncios || [] : [], k = JSON.stringify([l, A.dur]), pc = s => Math.min(100, s / A.dur * 100) + "%";
+  if ($("marcas").dataset.k !== k) { $("marcas").dataset.k = k; $("marcas").replaceChildren(...l.flatMap(([i, f]) => [e("i", { style: `left:${pc(i)};width:${pc(f - i)}` }), e("b", { style: `left:${pc(f)}` })])); }
+  const t = anuncioAgora(), id = t ? A.sel.id + t[0] : "";
+  $("pulaAnuncio").hidden = !t; if (t) $("pulaAnuncio").title = `Ir para ${relogio(t[1])}, o fim do anúncio (S)`;
+  if (id && id !== anuncioAnt && A.vista === "player") manda("segura_barra", 8000);      // em tela cheia o botão só é visto com a barra aberta
+  anuncioAnt = id;
+}
+function pulaAnuncio() { const t = anuncioAgora(); if (t) { A.pos = t[1]; manda("posicao", t[1]); pintaTempo(); } }
 
 function trocaFoto(alvo, t, tam) {                    // refazer a cada estado faria a foto piscar
   const nome = t.canal || t.titulo, k = t.avatar + nome;
@@ -174,7 +187,7 @@ function trocaTopo() {
 
 function pintaAjustes() {
   const { st, sel } = A;
-  const assinatura = JSON.stringify([st.telas.map(t => [t.tela, t.sel, t.canal, t.titulo]), st.qualidades, st.qualidade, st.trocando, st.audios, st.audio, st.velocidade, sel && sel.aovivo, sel && sel.ref, st.some, A.semTopo]);
+  const assinatura = JSON.stringify([st.telas.map(t => [t.tela, t.sel, t.canal, t.titulo]), st.qualidades, st.qualidade, st.trocando, st.audios, st.audio, st.velocidade, sel && sel.aovivo, sel && sel.ref, st.some, A.semTopo, st.marcaAnuncio]);
   if ($("abaAjustes").dataset.a === assinatura) return;
   $("abaAjustes").dataset.a = assinatura;
   const grupo = (titulo, lista, atual, metodo) => lista.length > 1 ? [e("h2", {}, titulo), e("div.opcoes", {}, lista.map(o => e("button.bt" + (o.id === atual ? ".forte" : ""), { onclick: () => manda(metodo, o.id) }, o.nome)))] : [];
@@ -192,7 +205,10 @@ function pintaAjustes() {
       e("button.bt.larga", { onclick: () => { manda("copiar", A.sel.link); } }, "Copiar link")] : []),
     e("h2", {}, "Aparência"),
     chave("Esconder a barra quando o mouse parar", st.some, () => manda("some_barra", !A.st.some)),
-    chave("Esconder a barra do topo no player (Ctrl+B)", A.semTopo, trocaTopo)].filter(Boolean));
+    chave("Esconder a barra do topo no player (Ctrl+B)", A.semTopo, trocaTopo),
+    e("h2", {}, "YouTube"),
+    chave("Marcar o anúncio dentro do vídeo e mostrar o botão de pular", st.marcaAnuncio, () => manda("marca_anuncio", !A.st.marcaAnuncio)),
+    e("p.fraco", {}, "Usa os trechos do ", e("a", { onclick: () => manda("link", "https://sponsor.ajay.app/") }, "SponsorBlock"), ", marcados por voluntários.")].filter(Boolean));
 }
 
 // ---- navegação ----
@@ -692,12 +708,13 @@ function atalho(t) {
   if (t === "esc") { if (donoMenu) fechaMenu(); else if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
   if (!A.sel) return;
   if (t === "topo") return trocaTopo();
+  if (t === "s") return pulaAnuncio();
   const passo = { espaco: ["pausar"], m: ["mudo"], f: ["cheia"], r: ["rever"], p: ["pip"], n: ["estatisticas"], esquerda: ["pular", -10], direita: ["pular", 10], cima: ["volume_passo", 5], baixo: ["volume_passo", -5] }[t];
   if (passo) manda(...passo);
   else if (t === "c") { A.painel = !A.painel; pinta(); }
   else if (A.st.telas[t - 1]) manda("selecionar", A.st.telas[t - 1].tela);
 }
-const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r", p: "p", n: "n" };
+const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r", p: "p", n: "n", s: "s" };
 // com o vídeo no canto, setas e espaço são da página; som, tela cheia e Esc valem sempre
 const valeAqui = t => A.vista === "player" || ["esc", "m", "f", "p"].includes(t);
 // clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)
@@ -716,7 +733,7 @@ addEventListener("keydown", ev => {
 function liga() {
   document.querySelectorAll("i[data-i]").forEach(i => icone(i, i.dataset.i));
   const clique = { marca: () => vaiPara(A.plataforma), irPlayer: () => mostra(A.vista === "player" ? "inicio" : "player"), atualizar: () => { if (A.vista === "player") mostra("inicio"); carrega(); carregaSeguidos(); },
-    pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
+    pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), pulaAnuncio, mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
     entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); gruda(); }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.relatar) manda("relatar"); },
