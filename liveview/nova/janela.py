@@ -25,7 +25,7 @@ from .ponte import Ponte
 PAGINA = Path(__file__).resolve().parent / "pagina" / "index.html"
 FUNDO = "#0d0b0b"
 SOME_BARRA_MS = 2600
-TECLAS = {Qt.Key_Space: "espaco", Qt.Key_M: "m", Qt.Key_F: "f", Qt.Key_C: "c", Qt.Key_R: "r", Qt.Key_P: "p", Qt.Key_N: "n", Qt.Key_Escape: "esc",
+TECLAS = {Qt.Key_Space: "espaco", Qt.Key_M: "m", Qt.Key_F: "f", Qt.Key_C: "c", Qt.Key_R: "r", Qt.Key_P: "p", Qt.Key_N: "n", Qt.Key_S: "s", Qt.Key_Escape: "esc",
           Qt.Key_Left: "esquerda", Qt.Key_Right: "direita", Qt.Key_Up: "cima", Qt.Key_Down: "baixo",
           Qt.Key_1: "1", Qt.Key_2: "2", Qt.Key_3: "3", Qt.Key_4: "4"}
 

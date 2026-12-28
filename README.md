@@ -145,6 +145,11 @@ Equivalente sem o script: `.venv/bin/python -m liveview [canal]`.
 
 ## Login e privacidade
 
+- **Anúncio dentro do vídeo (YouTube):** ao abrir um vídeo, o app pergunta ao
+  [SponsorBlock](https://sponsor.ajay.app/) onde ficam os trechos de patrocínio. O servidor recebe só os 5
+  primeiros caracteres de um código (SHA-256) do vídeo, nunca o vídeo exato, nem dados da sua conta. Dá para
+  desligar em Ajustes. Uses SponsorBlock data used under
+  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) from https://sponsor.ajay.app/.
 - **Por que o navegador do sistema?** Kick e Google bloqueiam o login em navegadores internos de
   apps (Kick: “muitas tentativas, tente mais tarde”/HTTP 429; Google: “navegador não seguro”). O
   fluxo padrão abre o site no seu navegador e lê os cookies de sessão do perfil (cópia temporária

@@ -12,7 +12,7 @@ import re
 import time
 import traceback
 
-from .. import __version__, config, relatorio
+from .. import __version__, config, patrocinio, relatorio
 from ..category_page import LANGUAGES
 from ..multiview import SPEED_OPTIONS, MultiViewWidget
 from ..platforms.base import StreamRequest
@@ -82,6 +82,8 @@ class Ponte(QObject):
         self._no_chat: dict[int, tuple] = {}               # tela -> live ou vídeo que já mostrou o chat
         self._chats_fechados: set[int] = set()             # telas em que a pessoa fechou só o chat
         self._ocupadas: set[int] = set()
+        self._marca_anuncio = bool(config.load_settings().get("mark_sponsors", True))
+        self._anuncios: dict[str, list] = {}               # vídeo do YouTube -> trechos marcados no SponsorBlock
         self._pedidas: dict[int, tuple[str, int]] = {}     # tela -> qualidade pedida que ainda carrega
         self._estado_ant = self._tempo_ant = ""
         self._login_aberto = False
@@ -131,6 +133,7 @@ class Ponte(QObject):
         mv._on_resolve_error = troca_falhou
         mv.loadStarted.connect(self._carregando)
         mv.streamStarted.connect(lambda i, req, _p: self._comecou(i, req))
+        mv.streamStarted.connect(lambda i, _r, _p: self._busca_anuncios(i))
         mv.slotClosed.connect(self._fechou)
         mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
         mv.streamEnded.connect(lambda *_a: itens.esquece_lives())
@@ -228,6 +231,7 @@ class Ponte(QObject):
             "audio": (s.audio_id or plano.selected_audio or "") if plano else "",
             "velocidades": list(SPEED_OPTIONS), "velocidade": float(s.speed or 1),
             "contas": self._contas(), "atualizacao": self._atualizacao,
+            "marcaAnuncio": self._marca_anuncio, "anuncios": self._trechos_de_anuncio(s),
         }
         r = s.request if s.occupied else None
         self.janela.titulo((r.channel or r.channel_slug or r.title) if r else "")
@@ -559,6 +563,39 @@ class Ponte(QObject):
         config.save_settings({**config.load_settings(), "controls_autohide": bool(sim)})     # a mesma escolha da interface atual
         self.janela.some = bool(sim)
         self.janela.vigia_barra()
+        self.agenda_estado()
+
+    # ---- anúncio dentro do vídeo --------------------------------------------------
+    @staticmethod
+    def _pode_ter_anuncio(s) -> bool:
+        return bool(s.occupied and s.request is not None and s.request.platform == "youtube" and s.request.id
+                    and s.plan is not None and not s.plan.is_live)
+
+    def _busca_anuncios(self, tela: int) -> None:
+        s = self.mv.slots[tela]
+        if not self._marca_anuncio or not self._pode_ter_anuncio(s) or s.request.id in self._anuncios:
+            return
+        vid = str(s.request.id)
+
+        def veio(segmentos) -> None:
+            if len(self._anuncios) >= 100:
+                self._anuncios.clear()
+            self._anuncios[vid] = segmentos
+            self.agenda_estado()
+
+        # sem resposta o vídeo toca igual, só sem a marca; reabrir tenta de novo
+        run_async(lambda: patrocinio.busca(vid), on_done=veio, on_error=lambda *_a: None)
+
+    def _trechos_de_anuncio(self, s) -> list:
+        if not self._marca_anuncio or not self._pode_ter_anuncio(s):
+            return []
+        return patrocinio.trechos(self._anuncios.get(str(s.request.id), []), float(s.plan.duration or 0))
+
+    def m_marca_anuncio(self, _id, sim: bool) -> None:
+        self._marca_anuncio = bool(sim)
+        config.save_settings({**config.load_settings(), "mark_sponsors": self._marca_anuncio})
+        for s in self.mv.slots:
+            self._busca_anuncios(s.idx)
         self.agenda_estado()
 
     def m_sem_topo(self, _id, sim: bool) -> None:
