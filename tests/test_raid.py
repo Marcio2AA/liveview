@@ -97,7 +97,7 @@ class Twitch(unittest.TestCase):
         self.assertEqual(self.ad.saidas[0]["destino"], "destino")
 
 
-class Kick(unittest.TestCase):       # campos descritos pela comunidade; a Kick não documenta estes eventos
+class Kick(unittest.TestCase):       # recebida: formato visto em raids reais em 28/12/2026; enviada: só descrita pela comunidade
     def setUp(self):
         self.ad = ouve(KickChatAdapter(mock.Mock()))
         self.ad._channel = {"id": 20, "chatroom_id": 10}
