@@ -1,6 +1,6 @@
 pkgbase = liveview
 	pkgdesc = Lives, vídeos e chats da Kick, Twitch e YouTube em um só player com multiview (Linux)
-	pkgver = 0.8.34
+	pkgver = 0.8.35
 	pkgrel = 1
 	url = https://github.com/Marcio2AA/liveview
 	arch = any
@@ -25,7 +25,7 @@ pkgbase = liveview
 	optdepends = noto-fonts-emoji: emojis coloridos no chat
 	optdepends = libva-mesa-driver: decodificação de vídeo por hardware (VA-API)
 	optdepends = xdg-utils: abrir o navegador do sistema para o login por cookies
-	source = liveview-0.8.34.tar.gz
-	sha256sums = 54d230e3c5c753e2c2e6e888a9269ea16eeb4fb9a7175240bb90673251bcee3b
+	source = liveview-0.8.35.tar.gz
+	sha256sums = ed51567bf23c83cbe3ba9f25429c5f15e06edd02575ccfe12ad2f1fcb9f97349
 
 pkgname = liveview
