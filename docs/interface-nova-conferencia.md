@@ -43,7 +43,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Ocultar a barra lateral por botão, menu ou Ctrl+B, com a escolha salva (`sidebar_visible`) | `mainwindow.py:803`, `mainwindow.py:1212` | sim: Ctrl+B ou Ajustes ocultam a barra do topo no player, com a escolha salva (`nova_sem_topo`) |
 | Tela cheia (F, botão, clique duplo no vídeo), saída por Esc/F e volta ao tamanho anterior | `mainwindow.py:834`, `multiview.py:574` | sim |
 | Avisos curtos na tela | `mainwindow.py:1227` | sim |
-| "Relatar problema" no menu e aviso quando o app encontra uma falha; a pessoa confere o texto e envia pelo GitHub | `relatorio.py` | sim |
+| "Relatar problema" no menu e aviso quando o app encontra uma falha; a pessoa confere o texto e envia ao servidor do projeto, sem conta | `relatorio.py` | sim |
 | Busca com botão de limpar o texto | `sidebar.py:301` | sim |
 | Atualizar a página atual | `workspace_kick.py:174` | sim |
 | Atalhos não disparam enquanto a pessoa digita | `mainwindow.py:1217` | sim |

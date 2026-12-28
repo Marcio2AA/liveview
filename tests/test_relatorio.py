@@ -1,18 +1,20 @@
-"""Relatório de bugs: anota a falha sem dados da pessoa e monta a issue do GitHub."""
+"""Relatório de bugs: anota a falha sem dados da pessoa e envia ao servidor do projeto."""
 import os
 import ssl
 import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
-import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+import requests
+from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QPushButton
 
 from liveview import config, relatorio
 
@@ -83,16 +85,6 @@ class RelatorioTests(unittest.TestCase):
             relatorio._arquivo_queda.close()
         self.assertEqual([f["origem"] for f in relatorio.falhas()], ["O app fechou sozinho", "Interface"])
 
-    def test_link_cabe_no_navegador_e_avisa_quando_corta(self):
-        url, coube = relatorio.link("texto curto")
-        self.assertTrue(coube)
-        self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["body"], ["texto curto"])
-        url, coube = relatorio.link("ação " * 5000)
-        self.assertFalse(coube)
-        # sem login o GitHub codifica o link outra vez; acima do limite ele joga o relatório fora
-        self.assertLessEqual(len(urllib.parse.quote(url, safe="")), relatorio.LIMITE_LINK)
-        self.assertIn("cole aqui", urllib.parse.unquote(url))
-
     def test_erro_mostrado_na_tela_ja_vai_no_relatorio(self):
         self.assertTrue(relatorio.registra_tela("Consulta (Kick)", "HTTP 500", "rastro"))
         self.assertIn("O app anotou este erro: `HTTP 500` (Consulta (Kick)).", relatorio.texto())
@@ -104,11 +96,69 @@ class RelatorioTests(unittest.TestCase):
             self.assertFalse(relatorio.registra_tela("x", esperado))
         self.assertEqual(len(relatorio.falhas()), 2)
 
+    def _botao(self, d, *nomes):
+        return next(b for b in d.findChildren(QPushButton) if b.text() in nomes)
+
+    def _espera(self, pronto):
+        fim = time.monotonic() + 5
+        while not pronto() and time.monotonic() < fim:
+            QApplication.processEvents()
+            time.sleep(.01)
+        self.assertTrue(pronto())
+
     def test_janela_abre_e_nada_e_enviado_sozinho(self):
-        with mock.patch("PySide6.QtGui.QDesktopServices.openUrl") as abre:
+        with mock.patch("requests.post") as posta:
             d = relatorio.abre(None, "nova")
-            abre.assert_not_called()
+            QApplication.processEvents()
+            posta.assert_not_called()
             d.reject()
+
+    def test_falha_guarda_e_nova_tentativa_envia(self):
+        relatorio.registra("Player", "quebrou")
+        with mock.patch.object(relatorio, "SERVIDOR", "https://x.test/"), mock.patch("requests.post") as posta:
+            posta.side_effect = requests.ConnectionError("sem rede")
+            d = relatorio.abre(None, "nova")
+            d.findChild(QPlainTextEdit).appendPlainText("fiz tal coisa")
+            d.findChild(QLineEdit).setText("eu@x.com")
+            self._botao(d, "Enviar").click()
+            self._espera(lambda: any(b.text() == "Tentar de novo" for b in d.findChildren(QPushButton)))
+            d.reject()
+            self.assertEqual(len(relatorio.falhas()), 1)
+            posta.side_effect, posta.return_value = None, SimpleNamespace(status_code=201)
+            d = relatorio.abre(None, "nova")                       # o que não foi enviado volta
+            self.assertIn("fiz tal coisa", d.findChild(QPlainTextEdit).toPlainText())
+            self.assertEqual(d.findChild(QPlainTextEdit).toPlainText().count("### Sistema"), 1)      # sem repetir
+            self._botao(d, "Enviar").click()
+            self._espera(lambda: any(b.text() == "Enviado" for b in d.findChildren(QPushButton)))
+            d.reject()
+        self.assertEqual(posta.call_args.args[0], "https://x.test/relatorio")
+        enviado = posta.call_args.kwargs["json"]
+        self.assertEqual((enviado["contato"], enviado["titulo"]), ("eu@x.com", "Player: quebrou"))
+        self.assertIn("fiz tal coisa", enviado["texto"])
+        self.assertEqual((relatorio.falhas(), relatorio._le_rascunho()), ([], ("", "", "")))
+
+    def test_apagar_registro_leva_tambem_o_que_nao_foi_enviado(self):
+        relatorio.registra("Player", "falha antiga")
+        base = relatorio.texto("nova")
+        relatorio._guarda_rascunho(base + "escrito por mim\n", "", base)
+        relatorio.registra("Player", "falha nova")
+        d = relatorio.abre(None, "nova")
+        campo = d.findChild(QPlainTextEdit)
+        for t in ("falha antiga", "falha nova", "escrito por mim"):
+            self.assertIn(t, campo.toPlainText())
+        self._botao(d, "Apagar registro").click()
+        self.assertNotIn("falha", campo.toPlainText().replace("Falhas", ""))
+        self.assertIn("escrito por mim", campo.toPlainText())
+        self.assertEqual(relatorio._le_rascunho(), ("", "", ""))
+        d.reject()
+
+    def test_recusa_do_servidor_aparece_e_sem_endereco_avisa(self):
+        with mock.patch.object(relatorio, "SERVIDOR", ""), self.assertRaisesRegex(RuntimeError, "configurado"):
+            relatorio.envia("texto")
+        recusa = SimpleNamespace(status_code=429, json=lambda: {"erro": "Muitos relatórios hoje."})
+        with mock.patch.object(relatorio, "SERVIDOR", "https://x.test"), mock.patch("requests.post", return_value=recusa), \
+                self.assertRaisesRegex(RuntimeError, "Muitos relatórios"):
+            relatorio.envia("texto")
 
 
 if __name__ == "__main__":

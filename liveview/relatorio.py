@@ -1,7 +1,8 @@
 """Relatório de bugs: o app anota as próprias falhas e a pessoa confere o texto antes de enviar.
 
 Nada sai do computador sozinho. As falhas ficam em ``relatorio.json`` (pasta de cache), já sem
-senhas, tokens, contas nem o nome do usuário, e viram o texto de uma issue no GitHub.
+senhas, tokens, contas nem o nome do usuário. O envio vai para o servidor do projeto (pasta
+``servidor`` do repositório) e não pede conta em lugar nenhum.
 """
 
 from __future__ import annotations
@@ -25,12 +26,11 @@ from PySide6.QtCore import QObject, Signal
 from . import __version__, config
 from . import platform_support as ps
 
-REPO = "https://github.com/Marcio2AA/liveview"
+# endereço do servidor que recebe os relatórios (servidor/LEIAME.md explica como publicar o seu)
+SERVIDOR = os.environ.get("LIVEVIEW_RELATORIOS") or "https://liveview-relatorios.pages.dev"
 GUARDADAS = 20
-# Sem login, o GitHub guarda o endereço dentro do link da página de entrada, codificado outra vez.
-# Se esse link passa de uns 6500 caracteres, ele descarta tudo e o relatório chega vazio.
-LIMITE_LINK = 6000
-DETALHE_TEXTO = 1500          # o fim do rastro é o que interessa; mais que isso não cabe no link
+MAX_TEXTO = 50000
+DETALHE_TEXTO = 1500          # o fim do rastro é o que interessa; mais que isso só atrapalha a leitura
 # erros de programação; os demais já viram mensagem na tela (sem internet, canal que não existe…)
 DE_PROGRAMA = (TypeError, AttributeError, LookupError, NameError, AssertionError, ArithmeticError, RecursionError, ImportError)
 # avisos esperados: sessão, internet e canal fora do ar não são defeito do app
@@ -165,10 +165,11 @@ def registra_tela(origem: str, mensagem: str, detalhe: str = "") -> bool:
     return True
 
 
-def apaga() -> None:
+def apaga(so: list[dict] | None = None) -> None:
+    """Apaga o registro inteiro ou, com `so`, apenas as falhas que já foram enviadas."""
     global _falhas
     with _trava:
-        _falhas = []
+        _falhas = [f for f in falhas() if so is not None and f not in so]
         _grava()
 
 
@@ -246,83 +247,149 @@ def _sem_registro(atual: str, antes: str, novo: str) -> str:
     return cabeca + marca + novo.partition(marca)[2] + ("\n" + "\n".join(dela) + "\n" if dela else "")
 
 
-def link(corpo: str) -> tuple[str, bool]:
-    """Endereço da issue já preenchida e se o texto coube inteiro."""
+# ---- envio ------------------------------------------------------------------------
+def _titulo() -> str:
     ultimas = falhas()
-    titulo = f"[{ps.platform_name()}] " + (f"{ultimas[-1]['origem']}: {ultimas[-1]['erro']}"[:90] if ultimas else "Problema no LiveView")
+    return f"{ultimas[-1]['origem']}: {ultimas[-1]['erro']}"[:180] if ultimas else "Problema no LiveView"
 
-    def monta(t: str) -> str:
-        return f"{REPO}/issues/new?" + urllib.parse.urlencode({"title": titulo, "body": t}, quote_via=urllib.parse.quote)
 
-    def cabe(t: str) -> bool:
-        return len(urllib.parse.quote(monta(t), safe="")) <= LIMITE_LINK
+def envia(corpo: str, contato: str = "", titulo: str = "") -> None:
+    """Manda o relatório (em segundo plano: espera a rede). Levanta erro com a mensagem para a tela."""
+    import requests
+    if not SERVIDOR:
+        raise RuntimeError("Esta versão ainda não tem o envio de relatórios configurado.")
+    corpo = corpo.encode("utf-8", "replace").decode("utf-8")[:MAX_TEXTO]
+    try:
+        r = requests.post(SERVIDOR.rstrip("/") + "/relatorio", timeout=(8, 20), allow_redirects=False, json={
+            "titulo": titulo, "texto": corpo, "contato": contato.strip()[:200], "versao": __version__, "sistema": ps.platform_name()})
+    except requests.RequestException as exc:
+        raise RuntimeError("Não foi possível enviar agora. Confira a internet e tente de novo.") from exc
+    if r.status_code != 201:
+        try:
+            erro = str(r.json().get("erro") or "")
+        except (ValueError, AttributeError):
+            erro = ""
+        raise RuntimeError(erro or f"O servidor de relatórios respondeu com erro {r.status_code}. Tente mais tarde.")
 
-    if cabe(corpo):
-        return monta(corpo), True
-    aviso = "\n\n(O relatório é maior que isto. O texto completo já está copiado: cole aqui.)\n"
-    curto = corpo
-    while curto and not cabe(curto + aviso):
-        curto = curto[:-100]
-    return monta(curto + aviso), False
+
+def _rascunho() -> Path:
+    return config.cache_dir() / "relatorio-nao-enviado.json"
+
+
+def _guarda_rascunho(corpo: str, contato: str, gerado: str) -> bool:
+    """`gerado`: a parte escrita pelo app, para "Apagar registro" saber o que não é da pessoa."""
+    try:
+        _rascunho().parent.mkdir(parents=True, exist_ok=True)
+        config._write_private(_rascunho(), {"texto": corpo[:MAX_TEXTO], "contato": contato, "gerado": gerado})
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _le_rascunho() -> tuple[str, str, str]:
+    try:
+        d = json.loads(_rascunho().read_text(encoding="utf-8"))
+        return str(d.get("texto") or ""), str(d.get("contato") or ""), str(d.get("gerado") or "")
+    except (OSError, ValueError, AttributeError):
+        return "", "", ""
+
+
+def _apaga_rascunho() -> None:
+    try:
+        _rascunho().unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # ---- janela -------------------------------------------------------------------------
 def abre(pai, interface: str):
-    from PySide6.QtCore import Qt, QUrl
-    from PySide6.QtGui import QDesktopServices, QGuiApplication
-    from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout
+
+    from .workers import run_async
 
     d = QDialog(pai)
     d.setAttribute(Qt.WA_DeleteOnClose, True)
     d.setWindowTitle("Relatar problema")
-    d.resize(680, 540)
+    d.resize(680, 580)
+    caixa_texto = "background: #0d0b0b; color: #f4f1ee; border: 1px solid #4a413b; border-radius: 10px; padding: 8px; font-size: 12px;"
     d.setStyleSheet("QDialog { background: #1a1716; } QLabel { color: #f4f1ee; font-size: 13px; }"
-                    "QPlainTextEdit { background: #0d0b0b; color: #f4f1ee; border: 1px solid #4a413b; border-radius: 10px; padding: 8px; font-size: 12px; }"
+                    f"QPlainTextEdit, QLineEdit {{ {caixa_texto} }}"
                     "QPushButton { background: #2a2522; color: #f4f1ee; border: 0; border-radius: 10px; padding: 10px 16px; font-weight: 600; }"
                     "QPushButton:hover { background: #3a322d; } QPushButton#envia { background: #ff7a1a; color: #1c0d02; }"
-                    "QPushButton#envia:hover { background: #ff963f; }")
-    sobre = QLabel("O relatório já está pronto, com o erro que o app anotou e sem senhas, tokens ou dados da sua conta. "
-                   "Clique em Enviar: o GitHub abre com tudo preenchido e basta confirmar lá. O relatório fica público "
-                   "e é preciso ter conta no GitHub. Se quiser, escreva mais detalhes antes.")
+                    "QPushButton#envia:hover { background: #ff963f; } QPushButton:disabled, QPushButton#envia:disabled { background: #2a2522; color: #8a817a; }")
+    antigo, contato_antigo, gerado = _le_rascunho()
+    sobre = QLabel(("O relatório anterior não foi enviado e está aqui para tentar de novo. " if antigo else "")
+                   + "O relatório já está pronto, com o erro que o app anotou e sem senhas, tokens ou dados da sua conta. "
+                   "Confira e clique em Enviar: ele vai só para quem desenvolve o LiveView. Se quiser, escreva mais detalhes antes.")
     sobre.setWordWrap(True)
-    inicial = [texto(interface)]
-    campo = QPlainTextEdit(inicial[0])
-    copia, envia, limpar, fecha = QPushButton("Copiar"), QPushButton("Enviar"), QPushButton("Apagar registro"), QPushButton("Fechar")
-    envia.setObjectName("envia")
-    envia.setDefault(True)
+    # o texto da tentativa anterior já traz as falhas daquele momento; só junta de novo se houver outras
+    atual = texto(interface)
+    if antigo and not antigo.startswith(atual):
+        antigo = f"{atual}\n### Relatório anterior, não enviado\n\n{antigo}"
+    campo = QPlainTextEdit(antigo or atual)
+    inicial = [f"{atual}\n### Relatório anterior, não enviado\n{gerado}" if gerado else atual]
+    contato = QLineEdit(contato_antigo)
+    contato.setPlaceholderText("Contato, se quiser resposta: e-mail, Discord… (opcional)")
+    contato.setMaxLength(200)
+    copia, manda, limpar, fecha = QPushButton("Copiar"), QPushButton("Enviar"), QPushButton("Apagar registro"), QPushButton("Fechar")
+    manda.setObjectName("envia")
+    manda.setDefault(True)
 
     def copiar() -> None:
         QGuiApplication.clipboard().setText(campo.toPlainText())
         copia.setText("Copiado")
 
+    def trava(sim: bool) -> None:
+        for w in (campo, contato):
+            w.setReadOnly(sim)
+        for b in (manda, limpar):
+            b.setEnabled(not sim)
+
     def enviar() -> None:
-        endereco, coube = link(campo.toPlainText())
-        if not coube:
-            copiar()
-        if QDesktopServices.openUrl(QUrl.fromEncoded(endereco.encode("ascii"))):
-            d.accept()
-        else:
-            copiar()
-            sobre.setText(f"O navegador não abriu. O texto está copiado: cole em {REPO}/issues/new")
+        corpo, quem = campo.toPlainText(), contato.text()
+        enviadas = falhas()
+        trava(True)
+        manda.setText("Enviando…")
+        _guarda_rascunho(corpo, quem, inicial[0])            # fechar a janela ou ficar sem internet não perde o que foi escrito
+
+        def faz() -> None:
+            envia(corpo, quem, _titulo())
+            _apaga_rascunho()                    # aqui, para valer mesmo com a janela já fechada
+            apaga(enviadas)
+
+        def foi(_r) -> None:
+            manda.setText("Enviado")
+            sobre.setText("Relatório enviado. Obrigado por ajudar a melhorar o LiveView!")
+
+        def falhou(erro: str, _tb: str) -> None:
+            trava(False)
+            manda.setText("Tentar de novo")
+            sobre.setText(f"{erro} O relatório ficou guardado neste computador.")
+
+        run_async(faz, on_done=foi, on_error=falhou)
 
     def limpa_registro() -> None:
         apaga()
+        _apaga_rascunho()
         novo = texto(interface)
         campo.setPlainText(_sem_registro(campo.toPlainText(), inicial[0], novo))
         inicial[0] = novo
 
-    for b, fn in ((copia, copiar), (envia, enviar), (limpar, limpa_registro), (fecha, d.reject)):
+    for b, fn in ((copia, copiar), (manda, enviar), (limpar, limpa_registro), (fecha, d.reject)):
         b.clicked.connect(fn)
     botoes = QHBoxLayout()
     botoes.addWidget(limpar)
     botoes.addStretch(1)
-    for b in (fecha, copia, envia):
+    for b in (fecha, copia, manda):
         botoes.addWidget(b)
     caixa = QVBoxLayout(d)
     caixa.setContentsMargins(18, 18, 18, 18)
     caixa.setSpacing(12)
     caixa.addWidget(sobre)
     caixa.addWidget(campo, 1)
+    caixa.addWidget(contato)
     caixa.addLayout(botoes)
     d.open()
     return d
