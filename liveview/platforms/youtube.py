@@ -27,6 +27,7 @@ import requests
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .base import (
+    AindaNaoComecou,
     AudioTrack,
     ChatAdapter,
     LoginCandidate,
@@ -70,6 +71,19 @@ LANG_NAMES = {
 
 _AUTHOR_COLORS = ["#ff7043", "#42a5f5", "#66bb6a", "#ab47bc", "#ffca28", "#26c6da",
                   "#ec407a", "#9ccc65", "#7e57c2", "#ffa726", "#5c6bc0", "#8d6e63"]
+
+
+# respostas do YouTube para o que está agendado: "This live event will begin in 3 hours.", "Premieres in 2 days"…
+AGENDADO = re.compile(r"live event will begin|premieres? (?:in|will begin)", re.I)
+_UNIDADES = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000, "year": 31536000}
+
+
+def _inicio_do_texto(msg: str) -> float | None:
+    """Horário aproximado pela frase do YouTube, para quando a data exata não vem."""
+    m = re.search(r"\bin (\d+|an?) (second|minute|hour|day|week|month|year)s?\b", msg, re.I)
+    if m is None:
+        return None
+    return time.time() + (int(m[1]) if m[1].isdigit() else 1) * _UNIDADES[m[2].lower()]
 
 
 class YouTubeAPIError(Exception):
@@ -3878,6 +3892,21 @@ class YouTubeAdapter(PlatformAdapter):
                 self._play_cache.popitem(last=False)
 
     @staticmethod
+    def _agendada(opts: dict, video_id: str, msg: str) -> AindaNaoComecou:
+        """Lê o horário marcado desta live ou estreia: o yt-dlp só o entrega sem exigir os formatos."""
+        import yt_dlp
+
+        info: dict = {}
+        try:
+            with yt_dlp.YoutubeDL({**opts, "ignore_no_formats_error": True}) as ydl:
+                info = ydl.extract_info(f"{ORIGIN}/watch?v={video_id}", download=False) or {}
+        except Exception:  # noqa: BLE001 - fica o tempo que está na própria mensagem
+            pass
+        return AindaNaoComecou(
+            float(info.get("release_timestamp") or 0) or _inicio_do_texto(msg), estreia="premiere" in msg.lower(),
+            titulo=str(info.get("title") or ""), canal=str(info.get("channel") or info.get("uploader") or ""))
+
+    @staticmethod
     def _fmt(selector: str, video_id: str, cookies: dict | None) -> dict:
         import yt_dlp
 
@@ -3914,7 +3943,7 @@ class YouTubeAdapter(PlatformAdapter):
         permanent = (
             "video unavailable", "private video", "video has been removed", "this video is not available",
             "members-only", "members only", "age-restricted", "confirm your age", "not made this video available",
-            "live event will begin", "premieres in", "this live event has ended", "video is not available",
+            "this live event has ended", "video is not available",
         )
         last_exc: Exception | None = None
         info: dict | None = None
@@ -3928,6 +3957,8 @@ class YouTubeAdapter(PlatformAdapter):
                         break
                 except Exception as exc:  # noqa: BLE001
                     last_exc = exc
+                    if AGENDADO.search(str(exc)):
+                        raise YouTubeAdapter._agendada(opts, video_id, str(exc)) from exc
                     low = str(exc).lower()
                     if any(tok in low for tok in permanent):
                         break

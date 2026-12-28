@@ -107,6 +107,17 @@ class PlaybackPlan:
     cleanup: list = field(default_factory=list)   # callbacks chamados ao fechar/substituir a tela
 
 
+class AindaNaoComecou(Exception):
+    """Live ou estreia agendada: não é falha, a tela espera pelo horário dela."""
+
+    def __init__(self, inicio: float | None = None, *, estreia: bool = False, titulo: str = "", canal: str = "") -> None:
+        super().__init__(f"Esta {'estreia' if estreia else 'live'} ainda não começou.")
+        self.inicio = inicio              # epoch do horário marcado; None = o site não informou
+        self.estreia = estreia
+        self.titulo = titulo
+        self.canal = canal
+
+
 # ---------------------------------------------------------------------------
 # Login (captura no navegador do sistema + validação)
 # ---------------------------------------------------------------------------
