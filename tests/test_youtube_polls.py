@@ -319,8 +319,10 @@ class SendValidationTests(unittest.TestCase):
         # resposta válida com acentos/emoji (escapados no JSON) NÃO pode virar recusa
         ok = {"actions": [{"addChatItemAction": {"item": {"liveChatTextMessageRenderer": {"id": "m1", "message": {"runs": [{"text": "olá 🎉"}]}}}}}]}
         self.assertEqual(c._live_chat_refusal(ok), "")
-        self.assertIn("verificação", c._live_chat_refusal({"actions": [{"dimChatItemAction": {}}]}))
-        self.assertIn("verificação", c._live_chat_refusal({"actions": [{"runAttestationCommand": {}}]}))
+        for acao in ("dimChatItemAction", "runAttestationCommand"):      # conferência do YouTube não é recusa
+            self.assertEqual(c._live_chat_refusal({"actions": [{acao: {}}]}), "")
+            self.assertTrue(c._live_chat_em_verificacao({"actions": [{acao: {}}]}))
+        self.assertFalse(c._live_chat_em_verificacao(ok))
         self.assertIn("login", c._live_chat_refusal({"error": {"message": "Must be signed in", "status": "UNAUTHENTICATED"}}))
         self.assertIn("limitou", c._live_chat_refusal({"error": {"message": "Too many requests", "status": "RESOURCE_EXHAUSTED"}}))
         self.assertEqual(c._live_chat_refusal({"actions": []}), "")

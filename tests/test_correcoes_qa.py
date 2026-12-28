@@ -171,6 +171,31 @@ class ChatTests(PastaPropria):
         ad._process_renderer(ad._gen, {"id": "1", "authorExternalChannelId": "UCx", "message": {"runs": [{"text": "oi"}]}}, [])
         self.assertEqual(ad._authors, {"1": "UCx"})
 
+    def test_youtube_conferindo_o_envio_nao_vira_aviso(self):
+        c = YouTubeClient()
+        ad = YouTubeChatAdapter(c)
+        ad.account, ad._video_id = {"name": "eu"}, "v"
+        falhas, certas, chegou = [], [], []
+        ad.sendFailed.connect(lambda r, m: falhas.append(r))
+        ad.sendSucceeded.connect(lambda r, _m: certas.append(r))
+        ad.messageReceived.connect(lambda m: chegou.append(m.get("echo_ref")))
+
+        def na_hora(fn, on_done=None, on_error=None):
+            on_done(fn())
+        esperas = []
+        with mock.patch.object(YouTubeClient, "logged_in", True), mock.patch.object(youtube, "run_async", na_hora), \
+                mock.patch.object(c, "innertube", return_value={"actions": [{"runAttestationCommand": {}}]}), \
+                mock.patch.object(youtube.QTimer, "singleShot", lambda _ms, fn: esperas.append(fn)):
+            ad.send("oi", "r1")
+            self.assertEqual((falhas, certas), ([], []))
+            ad._process_renderer(ad._gen, {"id": "1", "message": {"runs": [{"text": "oi"}]}}, [])
+            self.assertEqual((certas, chegou), (["r1"], ["r1"]))       # troca o "enviando…", sem duplicar
+            esperas.pop()()
+            self.assertEqual(falhas, [])
+            ad.send("sumiu", "r2")
+            esperas.pop()()
+            self.assertEqual(falhas, ["r2"])                           # nunca apareceu: aí sim avisa
+
     def test_links_e_linhas(self):
         for texto, url in (("&lt;https://a.com/x&gt; ok", "https://a.com/x"), ("https://a.com/?a=1&amp;b=2", "https://a.com/?a=1&amp;b=2")):
             self.assertIn(f'href="{url}"', chat_utils._linkify(texto))

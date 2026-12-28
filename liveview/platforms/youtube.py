@@ -24,7 +24,7 @@ from pathlib import Path
 
 import requests
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from .base import (
     AudioTrack,
@@ -1815,13 +1815,17 @@ class YouTubeClient:
             if "rate" in low or "too many" in low or "429" in low:
                 return "O YouTube limitou o envio agora. Aguarde alguns segundos e tente de novo."
             return f"O YouTube recusou a mensagem: {ellipsis(err, 140)}"
-        obj = json.dumps(data, ensure_ascii=True)
-        if "dimChatItemAction" in obj or "runAttestationCommand" in obj:
-            return "O YouTube pediu verificação antes de enviar (anti-bot ou o chat está restrito para a sua conta)."
         return ""
 
+    @staticmethod
+    def _live_chat_em_verificacao(data: dict) -> bool:
+        """O YouTube quis conferir o envio. Não é recusa: a mensagem costuma aparecer logo depois."""
+        obj = json.dumps(data, ensure_ascii=True)
+        return "dimChatItemAction" in obj or "runAttestationCommand" in obj
+
     def send_live_chat_message(self, video_id: str, channel_id: str, text: str, client_message_id: str) -> dict:
-        """Envia a mensagem ao chat ao vivo. Devolve ``{"refused": str, "message_id": str}``.
+        """Envia a mensagem ao chat ao vivo. Devolve ``{"refused": str, "message_id": str}``,
+        com ``"verificando": True`` se só o aparecimento no chat confirma o envio.
 
         A validação usa os dicionários da resposta (nunca ``json.dumps``): textos com acento/emoji
         são escapados como ``\\u00e3`` no JSON e faziam a checagem antiga recusar envios válidos.
@@ -1846,6 +1850,8 @@ class YouTubeClient:
         refused = self._live_chat_refusal(data)
         if refused:
             return {"refused": refused, "message_id": ""}
+        if self._live_chat_em_verificacao(data):
+            return {"refused": "", "message_id": "", "verificando": True}
         mid = ""
         for act in data.get("actions") or []:
             if not isinstance(act, dict):
@@ -2335,6 +2341,9 @@ def _yt_text_of_runs(runs) -> str:
                 sc = r["emoji"].get("shortcuts") or []
                 out.append(str(sc[0]) if sc else "")
     return "".join(out)
+
+
+VERIFICACAO_MS = 45000        # espera pela mensagem que o YouTube resolveu conferir
 
 
 class YouTubeChatAdapter(ChatAdapter):
@@ -3175,7 +3184,7 @@ class YouTubeChatAdapter(ChatAdapter):
             res = self.client.send_live_chat_message(vid, cid, content, client_id)
             if isinstance(res, dict) and res.get("refused"):
                 return {"refused": str(res.get("refused")), "message_id": ""}
-            return {"refused": "", "message_id": str((res or {}).get("message_id") or "") if isinstance(res, dict) else ""}
+            return res if isinstance(res, dict) else {"refused": "", "message_id": ""}
 
         def forget() -> bool:
             """Remove os registros de eco desta mensagem; devolve True se o eco já chegou."""
@@ -3193,6 +3202,11 @@ class YouTubeChatAdapter(ChatAdapter):
 
         def done(res) -> None:
             if gen != self._gen:
+                return
+            if isinstance(res, dict) and res.get("verificando") and not self._echoed_refs.get(message_ref):
+                # em silêncio, à espera da mensagem no chat; só avisa se ela não aparecer
+                QTimer.singleShot(VERIFICACAO_MS, lambda: fail(
+                    "A mensagem não apareceu no chat: o YouTube pode não ter aceitado o envio.", ""))
                 return
             echo_done = forget()
             refused = str((res or {}).get("refused") or "") if isinstance(res, dict) else ""
