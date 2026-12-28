@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
@@ -203,6 +205,21 @@ class ChatAdapter(QObject):
         self.auth = dict(auth or {})
         self.channel: dict | None = None
         self.account: dict | None = None
+        self._de_quem: OrderedDict[str, str] = OrderedDict()     # mensagem -> autor
+
+    def _anota_autor(self, mid, autor) -> None:
+        if mid and autor:
+            self._de_quem[str(mid)] = str(autor)
+            while len(self._de_quem) > 1000:
+                self._de_quem.popitem(last=False)
+
+    def _apaga_do_autor(self, autor) -> None:
+        """Banido ou silenciado: as mensagens da pessoa somem, como no site."""
+        if not autor:
+            return
+        for mid in [m for m, a in self._de_quem.items() if a == str(autor)]:
+            self._de_quem.pop(mid, None)
+            self.messageDeleted.emit(mid)
 
     # ciclo de vida ---------------------------------------------------------
     def start(self, channel: dict, account: dict | None) -> None:  # pragma: no cover
@@ -254,6 +271,8 @@ class PlatformAdapter:
 
     def __init__(self) -> None:
         self.account: dict | None = None
+        # trocar de conta (interface) e conferir a sessão (segundo plano) nunca se misturam
+        self._sessao_trava = threading.RLock()
 
     # ---- login / conta ----------------------------------------------------
     def login_spec(self) -> LoginSpec:  # pragma: no cover
@@ -275,6 +294,9 @@ class PlatformAdapter:
     def recover_session(self) -> bool:
         """Tenta renovar a sessão salva sem deslogar o usuário. Retorna True se recuperou."""
         return False
+
+    def esquece_links(self) -> None:
+        """Recarregar pede um link novo: o guardado pode ser justamente o que falhou."""
 
     def display_name(self) -> str:
         acc = self.account or {}

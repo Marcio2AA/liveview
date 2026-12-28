@@ -124,6 +124,7 @@ class Conversa(QObject):
         self._fila: OrderedDict[str, dict] = OrderedDict()
         self._n = 0
         self._partes: list[str] = []        # partes que faltam de uma mensagem longa
+        self.por_devolver = ""              # texto recusado que ainda não voltou para o campo
         self._no_ar = ""                    # ref da parte que espera a resposta do servidor
         self._carregou = False
         self._prazo = QTimer(self)
@@ -212,6 +213,7 @@ class Conversa(QObject):
         if resp is None and m.get("type") == "reply":
             meta = cu.parse_metadata(m.get("metadata"))
             orig, autor = meta.get("original_message") or {}, meta.get("original_sender") or {}
+            autor = autor if isinstance(autor, dict) else {}
             if isinstance(orig, dict) and orig:
                 resp = {"username": autor.get("username"), "text": cu.plain_content(str(orig.get("content") or ""))}
         alto = m.get("highlight") if isinstance(m.get("highlight"), dict) else {}
@@ -416,7 +418,7 @@ class Conversa(QObject):
     # ---- envio ---------------------------------------------------------------
     def enviar(self, texto: str) -> None:
         limites = getattr(self.adapter, "message_limits", (500, 2048)) or (500, 2048)
-        novas = cu.split_message(texto, int(limites[0]), int(limites[1]))
+        novas = cu.split_message(texto, int(limites[0]), int(limites[1]), manter_linhas=getattr(self.adapter, "multilinha", False) is True)
         self._partes += novas
         self._total += len(novas)
         if not self._no_ar and not self._proxima.isActive():

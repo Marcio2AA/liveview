@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,6 +18,7 @@ from .seguir import segue
 YT_LINK = re.compile(r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:\S*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
 YT_CANAL = re.compile(r"youtube\.com/(?:channel/(UC[\w-]{22})|(@[^/?#\s]+|(?:c|user)/[^/?#\s]+))", re.I)
 TWITCH_VIDEO = re.compile(r"twitch\.tv/(?:videos|\w+/v(?:ideo)?)/(\d+)", re.I)
+KICK_VIDEO = re.compile(r"kick\.com/([\w-]+)(?:/videos/|/?\?(?:\S*&)?video=)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", re.I)
 CANAL_LINK = re.compile(r"(?<![\w.-])(?:https?://)?(?:www\.|m\.)?(kick\.com|twitch\.tv)/([A-Za-z0-9_-]+)", re.I)
 ID_VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
 RESERVADOS = {"videos", "video", "directory", "browse", "categories", "search", "following", "category"}
@@ -29,6 +31,7 @@ class Registro:
 
     def __init__(self) -> None:
         self._itens: dict[str, dict] = {}
+        self._trava = threading.Lock()
 
     def pega(self, chave: str) -> dict | None:
         return self._itens.get(str(chave))
@@ -38,10 +41,11 @@ class Registro:
         ref = str(item.get("channel_slug") or item.get("channel_id") or "")
         ident = str(item.get("id") or "")
         chave = f"{plat}:{tipo}:{ident or ref}"
-        self._itens.pop(chave, None)
-        self._itens[chave] = item
-        while len(self._itens) > self.LIMITE:
-            self._itens.pop(next(iter(self._itens)))
+        with self._trava:
+            self._itens.pop(chave, None)
+            self._itens[chave] = item
+            while len(self._itens) > self.LIMITE:
+                self._itens.pop(next(iter(self._itens)))
         vivo = bool(item.get("live"))
         n = item.get("viewers")
         if plat == "youtube":
@@ -235,8 +239,13 @@ def _tenta(fn, padrao=()):
         return padrao
 
 
-_LIVES_YT_S = 300.0
-_lives_yt: dict[str, tuple[float, dict]] = {}      # canal -> (quando, live achada na página dele)
+_LIVES_YT_S = 55.0             # a página se renova a cada 60 s
+_lives_yt: dict[str, tuple[float, dict | None]] = {}      # canal -> (quando, live achada na página dele)
+
+
+def esquece_lives() -> None:
+    """Uma live terminou ou não abriu: a guardada pode ser a antiga."""
+    _lives_yt.clear()
 
 
 def _live_do_canal(ad, cid: str) -> dict | None:
@@ -245,8 +254,7 @@ def _live_do_canal(ad, cid: str) -> dict | None:
     if guardada and time.monotonic() - guardada[0] < _LIVES_YT_S:
         return guardada[1]
     achada = next((v for v in _tenta(lambda: ad.get_channel(cid, "live")["items"]) if v.get("live") and v.get("video_id")), None)
-    if achada:
-        _lives_yt[cid] = (time.monotonic(), achada)
+    _lives_yt[cid] = (time.monotonic(), achada)
     return achada
 
 
@@ -287,12 +295,21 @@ def seguidos(ad, reg: Registro) -> list[dict]:
     conv = wk.live_item_from_followed if ad.id == "kick" else wt.live_item_from_followed
     itens = [conv(i) for i in ad.get_followed()]
     itens.sort(key=lambda i: (not i["live"], -(i["viewers"] or 0), i["channel"].lower()))
-    return [reg.cartao(i) for i in itens if i["channel_slug"]]
+    cartoes = [reg.cartao(i) for i in itens if i["channel_slug"]]
+    if cartoes and ad.id == "twitch" and getattr(ad.client, "followed_truncated", False) is True:
+        cartoes[0]["incompleta"] = True           # a página avisa que a Twitch não entregou todos
+    return cartoes
 
 
 def video_do_link(ad, reg: Registro, vid: str) -> dict:
     if ad.id == "twitch":
         return reg.cartao({"platform": "twitch", "kind": "vod", "id": vid, "title": "Vídeo da Twitch", "channel": "Twitch"})
+    if ad.id == "kick":
+        slug, _, uuid = vid.partition("?video=")
+        ch = _tenta(lambda: ad.get_channel(slug), {}) or {}
+        v = next((v for v in _tenta(lambda: ad.get_channel_videos(slug, ch.get("id")), []) or [] if v["uuid"] == uuid), None)
+        return reg.cartao(wk.vod_item(ch, v) if ch and v else
+                          {"platform": "kick", "kind": "vod", "id": uuid, "title": "Vídeo da Kick", "channel": slug, "channel_slug": slug})
     info = _tenta(lambda: ad.video_details(vid), {}) or {}
     return reg.cartao({**_yt_item({**info, "video_id": vid, "live": bool(info.get("is_live"))}), "id": vid})
 
@@ -304,18 +321,20 @@ def ler_abertura(valor: str) -> tuple[str, str, str] | None:
         return None
     plataforma, _, resto = valor.partition(":")
     plataforma = plataforma.lower()
-    if plataforma in ("kick", "twitch", "youtube") and resto:
+    if plataforma in ("kick", "twitch", "youtube") and _:
         alvo = resto.strip().strip("/")
     else:
         link = ler_link(valor)
         if link:
             return link
-        plataforma, alvo = ("youtube", valor) if "youtube.com" in valor.lower() or ID_VIDEO.fullmatch(valor) else ("kick", valor)
+        plataforma, alvo = ("youtube", valor) if "youtube.com" in valor.lower() or (ID_VIDEO.fullmatch(valor) and re.search("[A-Z]", valor)) else ("kick", valor)
     if not alvo:
         return None
     link = ler_link(alvo)
     if link:
         return link
+    if "://" in alvo and "youtube.com" not in alvo.lower():
+        return None                          # link de outro site
     if plataforma != "youtube":
         return "canal", plataforma, alvo.lower() if plataforma == "twitch" else alvo
     if ID_VIDEO.fullmatch(alvo):
@@ -337,6 +356,9 @@ def ler_link(texto: str) -> tuple[str, str, str] | None:
     m = TWITCH_VIDEO.search(texto)
     if m:
         return "video", "twitch", m.group(1)
+    m = KICK_VIDEO.search(texto)
+    if m:
+        return "video", "kick", f"{m.group(1).lower()}?video={m.group(2).lower()}"
     m = CANAL_LINK.search(texto)
     if m and m.group(2).lower() not in RESERVADOS:
         return "canal", "kick" if "kick" in m.group(1).lower() else "twitch", m.group(2).lower()

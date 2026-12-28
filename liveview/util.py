@@ -45,7 +45,7 @@ def format_count(n) -> str:
         return "0"
     if n < 1000:
         return str(n)
-    if n < 1_000_000:
+    if n < 999_950:                       # daqui para cima arredondaria para "1000 mil"
         v = n / 1000.0
         txt = f"{v:.1f}".rstrip("0").rstrip(".")
         return txt.replace(".", ",") + " mil"

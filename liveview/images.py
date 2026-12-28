@@ -31,6 +31,7 @@ _IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/png,image/gif,image/*,*/*;q=0.8",
 }
 
+FALHA_ESPERA_S = 60.0       # imagem que falhou volta a ser pedida depois disto
 MAX_ANIM_FRAMES = 300       # quadros mantidos por emote animado (subamostra se exceder)
 MAX_READ_FRAMES = 2000      # limite absoluto ao ler o arquivo
 MAX_ANIM_DIM = 56           # maior dimensão dos quadros em cache (px) para poupar memória
@@ -155,7 +156,7 @@ class ImageLoader(QObject):
         self._anim_decoding: set[str] = set()
         self._animated: set[str] = set()
         self._no_anim: set[str] = set()
-        self._failed: set[str] = set()
+        self._failed: dict[str, float] = {}         # url -> quando falhou
         self._lock = threading.Lock()
         self._disk_lock = threading.Lock()
         self._max_cache = max(1, int(max_cache))
@@ -193,7 +194,7 @@ class ImageLoader(QObject):
                 if isinstance(item, Animation):
                     return item.frames[0] if item.frames else None
                 return item
-            if url in self._failed:
+            if self._falhou_ha_pouco(url):
                 return None
             if url not in self._pending:
                 self._pending.add(url)
@@ -215,7 +216,7 @@ class ImageLoader(QObject):
             if isinstance(item, Animation):
                 self._cache.move_to_end(url)
                 return item
-            if url in self._failed or url in self._no_anim:
+            if self._falhou_ha_pouco(url) or url in self._no_anim:
                 self._pending_anim.discard(url)
                 return None
             self._pending_anim.add(url)
@@ -531,9 +532,13 @@ class ImageLoader(QObject):
             self._pending_anim.discard(url)
             self._no_anim.add(url)
 
+    def _falhou_ha_pouco(self, url: str) -> bool:
+        quando = self._failed.get(url)
+        return quando is not None and time.monotonic() - quando < FALHA_ESPERA_S
+
     def _on_error(self, url: str) -> None:
         with self._lock:
             self._pending.discard(url)
             self._pending_anim.discard(url)
             self._anim_decoding.discard(url)
-            self._failed.add(url)
+            self._failed[url] = time.monotonic()

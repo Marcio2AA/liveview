@@ -84,12 +84,17 @@ def _linkify(escaped_text: str) -> str:
         start, end = m.span()
         url = m.group(0)
         trailing = ""
+        fim = re.search(r"&(?:gt|lt|quot|#x27|#39)(?:;|$)", url)     # <https://…>: o ">" não é do endereço
+        if fim:
+            url, trailing = url[:fim.start()], url[fim.start():]
         while url and url[-1] in ".,;:!?)":
             # mantém ')' se houver '(' correspondente dentro da URL
             if url[-1] == ")" and url.count("(") >= url.count(")"):
                 break
             trailing = url[-1] + trailing
             url = url[:-1]
+        if url.endswith("&amp") and trailing.startswith(";"):
+            url, trailing = url[:-4], "&amp" + trailing
         out.append(escaped_text[pos:start])
         if url:
             out.append(f'<a href="{url}" style="color:#6cb6ff; text-decoration:none;">{url}</a>')
@@ -470,14 +475,17 @@ def _atoms(text: str) -> list[tuple[str, bool]]:
 
 
 def split_message(text: str, max_graphemes: int = MAX_MESSAGE_GRAPHEMES,
-                  max_bytes: int = MAX_MESSAGE_BYTES) -> list[str]:
+                  max_bytes: int = MAX_MESSAGE_BYTES, *, manter_linhas: bool = False) -> list[str]:
     """Divide uma mensagem longa em pedaços aceitos pelo Kick (<=500 grafemas e <=2048 bytes).
 
     - O chat do Kick é de uma linha só: quebras de linha/tabs viram espaço.
     - Tokens [emote:ID:NOME] nunca são partidos.
     - Quando possível o corte é feito em um espaço (sem cortar palavras).
     """
-    normalized = re.sub(r"\s+", " ", text or "").strip()
+    if manter_linhas:                     # comentários do YouTube aceitam mais de uma linha
+        normalized = re.sub(r" *\n *", "\n", re.sub(r"[^\S\n]+", " ", (text or "").replace("\r\n", "\n"))).strip()
+    else:
+        normalized = re.sub(r"\s+", " ", text or "").strip()
     if not normalized:
         return []
     atoms = _atoms(normalized)

@@ -140,15 +140,17 @@ class PipWindow(QWidget):
         return btn
 
     # -- conteúdo --------------------------------------------------------------
-    def attach(self, content: QWidget, video: QWidget) -> None:
+    def attach(self, content: QWidget, *telas: QWidget) -> None:
+        """`telas`: o que pode estar à mostra (o vídeo ou o aviso no lugar dele); todas respondem ao mouse."""
         self._content = content
         self.winId()  # a janela nativa precisa existir antes de receber o vídeo
         self._layout.addWidget(content)
         content.show()
-        self._watched = [(video, video.cursor(), video.hasMouseTracking())]
-        video.setMouseTracking(True)
-        video.setCursor(Qt.ArrowCursor)
-        video.installEventFilter(self)
+        self._watched = [(w, w.cursor(), w.hasMouseTracking()) for w in telas]
+        for w in telas:
+            w.setMouseTracking(True)
+            w.setCursor(Qt.ArrowCursor)
+            w.installEventFilter(self)
 
     def detach(self) -> QWidget | None:
         for w, cursor, tracking in self._watched:
@@ -208,7 +210,7 @@ class PipWindow(QWidget):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() in (QEvent.MouseMove, QEvent.Enter):
             self._reveal_bar()
-        if self._watched and obj is self._watched[0][0]:
+        if any(obj is w for w, _c, _t in self._watched):
             return self._handle_mouse(event, obj)
         return super().eventFilter(obj, event)
 

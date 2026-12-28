@@ -40,7 +40,7 @@ const ic = nome => icone(document.createElement("i"), nome);
 const fundo = (el, url) => { if (url && url.startsWith("https://")) el.style.backgroundImage = `url("${encodeURI(decodeURI2(url))}")`; return el; };
 const decodeURI2 = u => { try { return decodeURI(u); } catch { return u; } };
 function avatar(url, nome, tam) {
-  const el = e("span.av" + (tam || ""), {}, (nome || "?")[0].toUpperCase());
+  const el = e("span.av" + (tam || ""), {}, [...(nome || "?")][0].toUpperCase());
   if (url) { const im = new Image(); im.onload = () => { el.textContent = ""; fundo(el, url); }; im.src = url; }
   return el;
 }
@@ -82,8 +82,8 @@ const eventos = {
 
 let relogioAviso;
 function avisa(texto, tom, relatar) {
-  const a = $("aviso"); a.textContent = relatar ? `${texto} Clique aqui para relatar.` : texto; a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.relatar = relatar || tom === "bug" ? "1" : "";
-  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, tom === "bug" ? 15000 : relatar ? 10000 : 5000);
+  const a = $("aviso"), ms = tom === "bug" ? 15000 : relatar ? 10000 : 5000; a.replaceChildren(e("span", { title: texto }, texto), relatar && e("b", {}, " Clique aqui para relatar.") || ""); a.className = tom === "erro" ? "erro" : ""; a.hidden = false; a.dataset.relatar = relatar || tom === "bug" ? "1" : "";
+  clearTimeout(relogioAviso); relogioAviso = setTimeout(() => a.hidden = true, ms); manda("segura_barra", ms);
 }
 const tenta = p => p.catch(x => avisa(x.message, "erro", x.relatar));
 
@@ -542,7 +542,7 @@ function pintaSeguindo() {
     if (s.erro) corpo.push(e("div.faixa", {}, e("span", {}, `Os canais seguidos não carregaram. ${s.erro}`), e("button.bt", { onclick: () => carregaSeguidos() }, "Tentar de novo")));
     else if (!s.lista.length) corpo.push(e("div.vazio", {}, ninguem));
     const vivos = s.lista.filter(c => c.aovivo).length;
-    if (s.lista.length) corpo.push(e("div.situacao", {}, e("span", {}, `${s.lista.length} canais · ${vivos} ao vivo`)));
+    if (s.lista.length) corpo.push(e("div.situacao", {}, e("span", {}, `${s.lista.length} canais · ${vivos} ao vivo${s.lista.some(c => c.incompleta) ? " · a Twitch não entregou todos os canais offline" : ""}`)));
     corpo.push(...s.lista.map(c => linhaCanal(c, [c.aovivo ? c.publico || "Ao vivo" : "Offline", c.categoria].filter(Boolean).join(" · "), c.aovivo ? c.titulo : "")));
   }
   $("corpo").replaceChildren(...corpo); marcaTocando();
@@ -574,7 +574,8 @@ async function carregaSeguidos(limpa) {
 
 // ---- chat ----
 const linhas = new Map();
-let grudado = true;
+let grudado = true, chatTopo = 0, chatAltura = 0;
+function gruda() { const cx = $("mensagens"); cx.scrollTop = cx.scrollHeight; chatTopo = cx.scrollTop; chatAltura = cx.clientHeight; }
 function corpoMsg(m) {
   if (m.nota) return [m.nota];
   return [m.hora && e("time", {}, m.hora), m.resposta && e("small", {}, "↪ " + m.resposta), m.selo && e("span.sel", { style: `background:${m.seloCor}` }, m.selo), e("b", { style: `color:${m.cor}` }, m.autor),
@@ -592,9 +593,13 @@ function poe(novas) {
   }
   pintaNovas();
   while (linhas.size > 400 && grudado) { const [k, el] = linhas.entries().next().value; el.remove(); linhas.delete(k); }
-  if (grudado) cx.scrollTop = cx.scrollHeight;
+  if (grudado) gruda();
 }
+const rascunhos = new Map(), chaveChat = c => c.tela + c.titulo;
 function abreChat(d) {
+  // cada chat guarda o próprio rascunho: trocar de tela não leva o texto para o canal errado
+  if (A.chat) rascunhos.set(chaveChat(A.chat), $("msg").value);
+  $("msg").value = d && rascunhos.get(chaveChat(d)) || "";
   A.chat = d; A.emotes = null; $("emotes").hidden = true; linhas.clear(); $("mensagens").textContent = ""; grudado = true; pintaNovas(); mudouTexto();
   if (d) poe(d.mensagens);
   pintaChat();
@@ -714,13 +719,15 @@ function liga() {
     pausar: () => manda("pausar"), miniPausa: () => manda("pausar"), rever: () => manda("rever"), mudo: () => manda("mudo"), destaque: () => manda("destaque"), cheia: () => manda("cheia"), pip: () => manda("pip"), stats: () => manda("estatisticas"),
     nova: () => { mostra("inicio"); avisa("Escolha uma live e clique em “Nova tela” no cartão."); }, painelBt: () => { A.painel = !A.painel; pinta(); },
     fecharTela: () => manda("fechar", A.sel.tela), miniFecha: () => manda("fechar", A.sel.tela), miniAbre: () => mostra("player"), miniNome: () => mostra("player"), dCanal: () => abreCanal(A.sel.plataforma, A.sel.ref),
-    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); $("mensagens").scrollTop = $("mensagens").scrollHeight; }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.relatar) manda("relatar"); },
+    entrarChat: () => manda("entrar", A.sel.plataforma), emoteBt: abreEmotes, novasBt: () => { grudado = true; pintaNovas(); gruda(); }, aviso: () => { $("aviso").hidden = true; if ($("aviso").dataset.relatar) manda("relatar"); },
     limpaBusca: () => { $("busca").value = ""; $("busca").focus(); }, fecharChat: () => manda("fechar_chat", A.sel.tela), abrirChat: () => manda("abrir_chat", A.sel.tela),
     inscrever: ev => { const d = A.video.dados; segue("youtube", d.ref, d.canal, !d.inscrito, ev.currentTarget); },
     conta: menuContas, versaoBt: () => manda("atualizar_app"), versaoX: () => manda("dispensar_versao") };
   for (const [id, fn] of Object.entries(clique)) $(id).onclick = fn;
   document.querySelectorAll(".abas button").forEach(b => b.onclick = () => { A.aba = b.dataset.aba; pinta(); });
-  $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (t) entra({ tipo: "busca", plataforma: A.plataforma, termo: t }); };
+  $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (!t) return;
+    const p = { tipo: "busca", plataforma: A.plataforma, termo: t }, igual = chavePagina(A.pagina) === chavePagina(p); visitadas.delete(chavePagina(p));      // buscar de novo traz resultados novos
+    if (igual) { mostra("inicio"); carrega(); } else entra(p); };
   $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; mudouTexto(); $("emotes").hidden = true; grudado = true; pintaNovas(); tenta(pede("enviar", t)); } };
   $("msg").oninput = mudouTexto;
   $("msg").onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("escreve").requestSubmit(); } };
@@ -730,15 +737,23 @@ function liga() {
     b.onpointerup = b.onpointercancel = () => { b.onpointermove = b.onpointerup = b.onpointercancel = null; b.classList.remove("on"); manda("largura", A.largura); };
   };
   const v = $("volume"); v.oninput = () => { A.arrastaVol = true; faixa(v, +v.value, 100); manda("volume", +v.value); }; v.onchange = () => { A.arrastaVol = false; v.blur(); };
-  const t = $("tempo"); t.oninput = () => { A.arrasta = true; A.pos = +t.value; pintaTempo(); }; t.onchange = () => { A.arrasta = false; A.pos = +t.value; manda("posicao", A.pos); t.blur(); };
-  const cx = $("mensagens"); cx.onscroll = () => { grudado = cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40; pintaNovas(); };
-  cx.addEventListener("load", () => { if (grudado) cx.scrollTop = cx.scrollHeight; }, true);   // emote carregou e empurrou o texto
+  // soltar no ponto de partida não gera "change"
+  const solta = () => { A.arrastaVol = false; if (A.arrasta) { A.arrasta = false; A.pos = +t.value; manda("posicao", A.pos); } };
+  addEventListener("pointerup", solta); addEventListener("pointercancel", solta); addEventListener("blur", solta);
+  const t = $("tempo"); t.oninput = () => { A.arrasta = true; A.pos = +t.value; pintaTempo(); }; t.onchange = () => { solta(); t.blur(); }; t.onblur = solta;
+  const cx = $("mensagens"); cx.onscroll = () => {
+    if (cx.scrollHeight - cx.scrollTop - cx.clientHeight < 40) grudado = true;
+    else if (cx.scrollTop < chatTopo && cx.clientHeight === chatAltura) grudado = false;      // só a pessoa rola para cima; a caixa mudar de tamanho não conta
+    else if (grudado) gruda();
+    chatTopo = cx.scrollTop; chatAltura = cx.clientHeight; pintaNovas();
+  };
+  cx.addEventListener("load", () => { if (grudado) gruda(); }, true);   // emote carregou e empurrou o texto
   $("inicio").onscroll = () => { if (A.pagina.mais) A.pagina.mais(); const y = $("inicio").scrollTop; if (!$("inicio").hidden) A.pagina.rolagem = y; $("topo").classList.toggle("solido", y > 40); $("fundo").style.opacity = y > 40 ? Math.max(0, .8 - y / 320) : ""; };
   addEventListener("pointerdown", ev => { if (donoMenu && !$("menu").contains(ev.target) && !donoMenu.contains(ev.target)) fechaMenu(); });
   addEventListener("scroll", ev => { if (donoMenu && ev.target !== $("mensagens")) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
   $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
-  new ResizeObserver(() => { if (grudado) cx.scrollTop = cx.scrollHeight; }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
+  new ResizeObserver(() => { if (grudado) gruda(); }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (!logado() || document.hidden) return; if (A.pagina.tipo === "inscricoes") { if (A.vista === "inicio") renova(); } else carregaSeguidos(); }, 60000);
 }
 new QWebChannel(qt.webChannelTransport, async canal => {
@@ -752,5 +767,5 @@ new QWebChannel(qt.webChannelTransport, async canal => {
   const a = d.abrir;                                  // canal ou vídeo pedido na linha de comando
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
-  else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? (a.plataforma === "twitch" ? "https://www.twitch.tv/videos/" : "https://youtu.be/") + a.alvo : a.alvo });
+  else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? ({ twitch: "https://www.twitch.tv/videos/", kick: "https://kick.com/" }[a.plataforma] || "https://youtu.be/") + a.alvo : a.alvo });
 });

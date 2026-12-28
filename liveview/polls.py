@@ -103,10 +103,13 @@ def _int(value, default: int = 0) -> int:
 
 
 def _count_votes(text: str) -> int:
-    m = re.search(r"(\d[\d.,]*)\s*votos?\b", text or "", re.IGNORECASE)
+    m = re.search(r"(\d[\d.,]*)\s*(mil|mi|k|m|b)?\s*(?:de\s+)?vot(?:os?|es?)\b", text or "", re.IGNORECASE)
     if not m:
         return 0
     try:
+        escala = {"mil": 1e3, "k": 1e3, "mi": 1e6, "m": 1e6, "b": 1e9}.get((m.group(2) or "").lower())
+        if escala:                         # abreviado: "1,2 mil votos"
+            return round(float(m.group(1).rstrip(".,").replace(",", ".")) * escala)
         return int(re.sub(r"[^\d]", "", m.group(1)) or 0)
     except ValueError:
         return 0
@@ -314,6 +317,7 @@ def merge_poll(current: dict | None, incoming: dict) -> dict:
         for key in ("question", "question_html", "author", "meta_text", "poll_type", "source", "thumbnail"):
             if incoming.get(key):
                 merged[key] = incoming[key]
+        merged["closed"] = bool(current.get("closed") or incoming.get("closed"))
         merged["updated_at"] = incoming.get("updated_at") or current.get("updated_at") or ""
     # `total_votes`: prefere a contagem que vem no texto ("123 votos"); se não veio, mantém a anterior
     if incoming.get("meta_text") and _count_votes(str(incoming.get("meta_text"))):

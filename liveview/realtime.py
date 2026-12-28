@@ -186,6 +186,8 @@ class ChatRealtime(QObject):
                 self.disconnected.emit(self._short_error(exc))
             if self._stop_flag.is_set():
                 break
+            if self._abriu:
+                backoff = 1.0
             self._emit_status(f"reconnecting:{int(backoff)}")
             try:
                 await asyncio.sleep(backoff)

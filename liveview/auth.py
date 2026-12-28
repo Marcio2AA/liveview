@@ -84,6 +84,9 @@ class LoginDialog(QDialog):
         self._validating = False
         self._validating_key = ""
         self._tried: set[str] = set()
+        self._adiados: dict[str, int] = {}  # falhas de rede por candidato: os outros passam na frente
+        self._procurando = False
+        self._procura_de_novo = False
         self._processed: set[str] = set()   # candidatos (perfis) já expandidos com sucesso
         self._valid: "dict[str, tuple[LoginCandidate, dict]]" = {}
         self._retry_after = 0.0
@@ -352,14 +355,30 @@ class LoginDialog(QDialog):
             return
         if not force and time.monotonic() < self._retry_after:
             return
-        try:
-            cands = [c for c in (self.spec.candidates() or []) if self._matches_browser(c)]
-        except Exception:  # noqa: BLE001
-            cands = []
+        if self._procurando:
+            self._procura_de_novo = self._procura_de_novo or force
+            return
+        self._procurando = True
+
+        # o chaveiro do sistema pode demorar a responder: a janela não espera por ele
+        def achou(cands) -> None:
+            self._procurando = False
+            de_novo, self._procura_de_novo = self._procura_de_novo, False
+            if de_novo:
+                self._check_candidates(force=True)
+            else:
+                self._usa_candidatos([c for c in cands or [] if self._matches_browser(c)])
+
+        run_async(self.spec.candidates, on_done=achou, on_error=lambda *_a: achou([]))
+
+    def _usa_candidatos(self, cands: list[LoginCandidate]) -> None:
+        if self._finished or self._validating:
+            return
         pending = [
             c for c in cands
             if c.key not in self._tried and c.key not in self._processed and c.key not in self._valid
         ]
+        pending.sort(key=lambda c: self._adiados.get(c.key, 0))
         if pending:
             self._rebuild_choices()
             self._validate(pending[0])
@@ -482,6 +501,7 @@ class LoginDialog(QDialog):
             self._set_busy(False)
             if self._finished:
                 return
+            self._adiados[cand.key] = self._adiados.get(cand.key, 0) + 1
             self._retry_after = time.monotonic() + 5.0
             self._set_status(
                 f"Não foi possível validar a sessão agora ({message}). Tentando novamente em instantes…",

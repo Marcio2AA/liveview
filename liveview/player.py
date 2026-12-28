@@ -459,7 +459,7 @@ class MpvController(QObject):
             return
         if event == "end-file":
             reason = msg.get("reason") or ""
-            err = msg.get("error") or ""
+            err = msg.get("file_error") or msg.get("error") or ""
             if reason == "error":
                 self.has_media = False
                 detail = str(err) if err else "falha desconhecida"

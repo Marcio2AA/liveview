@@ -259,23 +259,23 @@ def _emit(progress: ProgressFn | None, pct: int, message: str) -> None:
 
 
 def _expected_sha256(release: ReleaseInfo, asset_name: str) -> str:
-    """Lê SHA256SUMS.txt da release (se existir) e retorna o hash do arquivo."""
+    """Hash do arquivo em SHA256SUMS.txt. Se a release publica a lista, sem ela nada é instalado."""
     url = release.assets.get("SHA256SUMS.txt", "")
     if not url:
         return ""
     try:
         resp = requests.get(url, timeout=12, headers={"User-Agent": f"LiveView/{__version__}"})
         if resp.status_code != 200:
-            return ""
+            raise UpdateError(f"HTTP {resp.status_code}")
         for line in resp.text.splitlines():
             bits = line.split()
             if len(bits) >= 2 and bits[-1].lstrip("*") == asset_name:
                 digest = bits[0].strip().lower()
                 if re.fullmatch(r"[0-9a-f]{64}", digest):
                     return digest
-    except Exception:  # noqa: BLE001
-        return ""
-    return ""
+    except Exception as exc:  # noqa: BLE001
+        raise UpdateError(f"Não foi possível conferir a integridade da atualização ({exc}). Tente novamente.") from exc
+    raise UpdateError(f"A lista de verificação da versão {release.version} não inclui {asset_name}. Tente novamente mais tarde.")
 
 
 def _sha256_file(path: Path) -> str:

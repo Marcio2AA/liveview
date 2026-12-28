@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from . import platform_support as ps
 APP_NAME = "LiveView"
 APP_ID = "liveview"
 PLATFORMS = ("kick", "twitch", "youtube")
+_trava = threading.RLock()       # ler, mudar e gravar as contas é uma operação só
 
 
 def config_dir() -> Path:
@@ -50,8 +53,9 @@ def _read_json(path: Path, default: Any) -> Any:
 
 def _write_private(path: Path, data: Any) -> None:
     """Grava JSON com permissão 0600 usando escrita atômica."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, nome = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)     # já nasce 0600
+    tmp = Path(nome)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
@@ -91,8 +95,27 @@ def _migrate_legacy_settings() -> dict:
     return old if isinstance(old, dict) else {}
 
 
+def _guarda_ilegivel(path: Path) -> bool:
+    """Um arquivo de contas estragado vira cópia, para a próxima gravação não apagar tudo."""
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            if isinstance(json.load(fh), dict):
+                return False
+    except OSError:
+        return False
+    except ValueError:
+        pass
+    try:
+        os.replace(path, path.with_name(path.name + ".corrompido"))
+    except OSError:
+        return False
+    return True
+
+
 def _read_auth_doc() -> dict:
     path = _auth_path()
+    if _guarda_ilegivel(path):
+        return {}
     data = _read_json(path, None)
     if data is None:
         # primeira execução com o nome novo: tenta migrar do formato/pasta antigos
@@ -122,25 +145,33 @@ def _read_auth_doc() -> dict:
 
 def load_all_auth() -> dict:
     """Retorna {plataforma: dados_da_sessão} (apenas entradas não vazias)."""
-    doc = _read_auth_doc()
+    with _trava:
+        doc = _read_auth_doc()
     return {k: v for k, v in doc.items() if isinstance(v, dict) and v}
 
 
 def load_auth(platform: str) -> dict:
     """Retorna os dados de sessão de uma plataforma (ou {})."""
-    data = _read_auth_doc().get(platform)
+    with _trava:
+        data = _read_auth_doc().get(platform)
     return dict(data) if isinstance(data, dict) else {}
 
 
 def save_auth(platform: str, data: dict) -> None:
     """Salva (substitui) a sessão de uma plataforma, preservando as demais."""
-    doc = _read_auth_doc()
-    doc[platform] = dict(data or {})
-    _write_private(_auth_path(), doc)
+    with _trava:
+        doc = _read_auth_doc()
+        doc[platform] = dict(data or {})
+        _write_private(_auth_path(), doc)
 
 
 def clear_auth(platform: str | None = None) -> None:
     """Remove a sessão de uma plataforma (ou todas, se platform=None)."""
+    with _trava:
+        _clear_auth(platform)
+
+
+def _clear_auth(platform: str | None) -> None:
     if platform is None:
         try:
             _auth_path().unlink()

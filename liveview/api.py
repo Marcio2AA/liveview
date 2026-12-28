@@ -116,7 +116,9 @@ def _friendly_error(raw: str, status: int | None) -> str:
     return raw
 
 
-def _is_auth_error(status: int | None, raw: str) -> bool:
+def _is_auth_error(status: int | None, raw: str, com_conta: bool = True) -> bool:
+    if not com_conta:
+        return False                  # página pública recusada não diz nada sobre a conta
     if status == 401:
         return True
     low = (raw or "").lower()
@@ -501,9 +503,9 @@ class KickAPI:
         except requests.RequestException as exc:
             raise KickAPIError(f"Falha de conexão com o Kick: {exc}", status=None) from exc
 
-    def _error_from_response(self, resp: requests.Response, data: Any) -> KickAPIError:
+    def _error_from_response(self, resp: requests.Response, data: Any, *, com_conta: bool = True) -> KickAPIError:
         raw = _extract_error_text(data, resp.status_code)
-        auth_error = _is_auth_error(resp.status_code, raw) if resp.status_code in (401, 403) else False
+        auth_error = _is_auth_error(resp.status_code, raw, com_conta) if resp.status_code in (401, 403) else False
         if auth_error:
             msg = "Sua sessão expirou ou não está autenticada. Entre na sua conta Kick novamente."
         else:
@@ -514,7 +516,7 @@ class KickAPI:
         resp = self._http(method, url, **kwargs)
         data = _safe_json(resp)
         if resp.status_code >= 400:
-            raise self._error_from_response(resp, data)
+            raise self._error_from_response(resp, data, com_conta=bool(kwargs.get("auth")))
         if data is None:
             if allow_empty:
                 return None
@@ -584,7 +586,12 @@ class KickAPI:
             "video_session": {},
             "user_session": {"non_personalised_ads": True},
         }
-        data = self._call("POST", url, json_body=body)
+        try:
+            data = self._call("POST", url, json_body=body)
+        except KickAPIError as exc:
+            if exc.status == 404 or "NOT_FOUND" in str(exc):
+                raise KickAPIError("Este vídeo não está mais disponível na Kick.", status=404) from exc
+            raise
         pb = data.get("playback_url") if isinstance(data, dict) else None
         if not isinstance(pb, dict):
             raise KickAPIError("O Kick não retornou os dados de reprodução do VOD.")
@@ -785,7 +792,10 @@ class KickAPI:
             raise
         data = _safe_json(resp)
         if resp.status_code >= 400:
-            raise self._error_from_response(resp, data)
+            erro = self._error_from_response(resp, data)
+            if erro.auth_error:
+                return None
+            raise erro
         return normalize_user(data)
 
     def get_followed(self, limit: int = 100, max_pages: int = 10) -> list[dict]:

@@ -76,6 +76,10 @@ class KickLoginSpec(LoginSpec):
 # Chat (Centrifugo + histórico + envio)
 # ---------------------------------------------------------------------------
 
+def _remetente(m: dict) -> dict:
+    return m["sender"] if isinstance(m.get("sender"), dict) else {}
+
+
 class KickChatAdapter(ChatAdapter):
     platform = "kick"
     platform_name = "Kick"
@@ -202,6 +206,7 @@ class KickChatAdapter(ChatAdapter):
             chrono = [m for m in reversed(messages) if isinstance(m, dict)]  # API: mais novo primeiro
             for m in chrono:
                 m["platform"] = "kick"
+                self._anota_autor(m.get("id"), _remetente(m).get("id"))
             self.historyReady.emit(chrono)
             if initial and not messages:
                 pass
@@ -265,6 +270,7 @@ class KickChatAdapter(ChatAdapter):
         try:
             if event == "ChatMessageEvent":
                 payload["platform"] = "kick"
+                self._anota_autor(payload.get("id"), _remetente(payload).get("id"))
                 self.messageReceived.emit(payload)
             elif event == "MessageDeletedEvent":
                 message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
@@ -296,6 +302,7 @@ class KickChatAdapter(ChatAdapter):
         username = user.get("username") or payload.get("username") or "Um usuário"
         if banned:
             self.noticeReceived.emit(f"{username} foi banido do chat.", "warn")
+            self._apaga_do_autor(user.get("id") or payload.get("user_id"))
         else:
             self.noticeReceived.emit(f"{username} foi desbanido.", "muted")
 
@@ -433,14 +440,25 @@ class KickAdapter(PlatformAdapter):
 
     def validate_session(self) -> dict | None:
         """Valida o token salvo (bloqueante). Retorna a conta ou None se expirou."""
-        if not self.api.token:
+        token = self.api.token
+        if not token:
             return None
-        user = self.api.get_me()
-        if not user:
-            return None
-        self.account = user
-        self._persist()
+        user = self.api.get_me(token=token, xsrf=self.api.xsrf)
+        with self._sessao_trava:
+            if self.api.token != token:
+                return self.account              # saiu ou trocou de conta enquanto conferia
+            if not user:
+                return None
+            self.account = user
+            self._persist()
         return user
+
+    def recover_session(self) -> bool:
+        """Um pedido recusado não prova que a sessão acabou: só a consulta da conta diz isso."""
+        return self.validate_session() is not None
+
+    def esquece_links(self) -> None:
+        self._play_cache.clear()
 
     def _persist(self) -> None:
         if not self.account or not self.api.token:
@@ -459,14 +477,16 @@ class KickAdapter(PlatformAdapter):
     def apply_login(self, credentials: dict, account: dict) -> None:
         token = str(credentials.get("session_token") or "")
         xsrf = str(credentials.get("xsrf_token") or "") or None
-        self.api.set_auth(token, xsrf)
-        self.account = account
-        self._persist()
+        with self._sessao_trava:
+            self.api.set_auth(token, xsrf)
+            self.account = account
+            self._persist()
 
     def logout(self) -> None:
-        self.api.set_auth(None)
-        self.account = None
-        config.clear_auth("kick")
+        with self._sessao_trava:
+            self.api.set_auth(None)
+            self.account = None
+            config.clear_auth("kick")
         self._play_cache.clear()
 
     def display_name(self) -> str:

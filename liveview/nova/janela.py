@@ -7,6 +7,7 @@ sobre o vídeo.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
@@ -61,6 +62,7 @@ class Janela(QWidget):
         self._cria_pagina()
         self.ponte.mv.setStyleSheet(build_qss())
         self.ponte.mv.raise_()
+        self._barra_ate = 0.0
         self._vigia = QTimer(self)
         self._vigia.setInterval(200)
         self._vigia.timeout.connect(self._mouse)
@@ -186,6 +188,13 @@ class Janela(QWidget):
                 self.barra_visivel = True
                 self.ponte.agenda_estado()
 
+    def segura_barra(self, ms: int) -> None:
+        """O vídeo cobre a página: um aviso só é visto com a barra aberta."""
+        self._barra_ate = max(self._barra_ate, time.monotonic() + max(0, min(20000, ms)) / 1000)
+        if not self.barra_visivel:
+            self.barra_visivel = True
+            self.ponte.agenda_estado()
+
     def _mouse(self) -> None:
         p = QCursor.pos()
         mexeu = (p - self._cursor).manhattanLength() > 3
@@ -197,7 +206,7 @@ class Janela(QWidget):
         # com o ponteiro sobre a barra ela não some
         q = self.mapFromGlobal(p)
         na_barra = self.barra_visivel and self.height() - 100 < q.y() <= self.height() and (self.cheia or 0 <= q.x() <= self.ponte.mv.x() + self.ponte.mv.width())
-        visivel = na_barra or self._parado < SOME_BARRA_MS
+        visivel = na_barra or self._parado < SOME_BARRA_MS or time.monotonic() < self._barra_ate
         if visivel != self.barra_visivel:
             self.barra_visivel = visivel
             self.ponte.agenda_estado()

@@ -38,7 +38,7 @@ from .base import (
 )
 from .. import browsers, config, relatorio, yt_live
 from ..chat_utils import body_from_parts, chips_html
-from ..polls import POLL_TYPE_VIDEO, merge_poll, parse_poll_renderer, poll_from_action
+from ..polls import POLL_TYPE_VIDEO, _count_votes, merge_poll, parse_poll_renderer, poll_from_action
 from ..util import ellipsis
 from ..workers import run_async
 
@@ -508,6 +508,7 @@ class YouTubeClient:
         self.session.headers.update({"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"})
         self._boot: dict | None = None
         self._avatar_cache: dict[str, str] = {}
+        self._avatar_falhas: dict[str, float] = {}
         self.cookies: dict[str, str] = {}
         self.authuser = "0"
         self.page_id = ""
@@ -524,14 +525,19 @@ class YouTubeClient:
     def _load_boot_cache(self) -> dict | None:
         try:
             data = json.loads(self._boot_file().read_text(encoding="utf-8"))
-            if isinstance(data, dict) and time.time() - float(data.get("ts") or 0) < 6 * 3600 and data.get("key"):
+            if isinstance(data, dict) and time.time() - float(data.get("ts") or 0) < 6 * 3600 and data.get("key") \
+                    and data.get("visitor") and isinstance((data.get("ctx") or {}).get("client"), dict):
                 return data
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
         return None
 
+    def _boot_velho(self) -> bool:
+        """A configuração de emergência (sem rede) só vale por um minuto."""
+        return bool(self._boot.get("emergencia")) and time.time() - self._boot["ts"] > 60
+
     def boot(self, force: bool = False) -> dict:
-        if self._boot is not None and not force:
+        if self._boot is not None and not force and not self._boot_velho():
             return self._boot
         cached = None if force else self._load_boot_cache()
         if cached is not None:
@@ -564,9 +570,11 @@ class YouTubeClient:
                 "key": FALLBACK_KEY, "cv": FALLBACK_CV, "visitor": "", "sts": FALLBACK_STS,
                 "ctx": {"client": {"hl": "pt", "gl": "BR", "visitorData": "", "clientName": "WEB",
                                    "clientVersion": FALLBACK_CV}},
-                "ts": time.time(),
+                "ts": time.time(), "emergencia": True,
             }
         self._boot = boot
+        if boot.get("emergencia"):
+            return boot                       # não vai para o disco
         try:
             self._boot_file().write_text(json.dumps(boot), encoding="utf-8")
         except OSError:
@@ -1371,8 +1379,8 @@ class YouTubeClient:
         if not ref:
             return ""
         key = ref.lower()
-        if key in self._avatar_cache:
-            return self._avatar_cache[key]
+        if self._avatar_cache.get(key) or time.monotonic() - self._avatar_falhas.get(key, -1e9) < 300:
+            return self._avatar_cache.get(key, "")
         cid = ref
         try:
             if not re.match(r"^UC[0-9A-Za-z_-]{22}$", ref):
@@ -1387,6 +1395,9 @@ class YouTubeClient:
                 avatar = str(header.get("avatar") or "")
             except Exception:  # noqa: BLE001
                 avatar = ""
+        if not avatar:
+            self._avatar_falhas[key] = time.monotonic()
+            return ""
         self._avatar_cache[key] = avatar
         if cid:
             self._avatar_cache[str(cid).lower()] = avatar
@@ -2569,7 +2580,7 @@ class YouTubeChatAdapter(ChatAdapter):
         if not states:
             return
         # a entidade não traz o id da enquete: o último lote pertence à enquete aberta/atual
-        current_ids = list(self._polls.keys())
+        current_ids = list(self._polls.keys())[-1:]
         for ent in states[-1:]:
             for pid in current_ids:
                 poll = self._polls.get(pid)
@@ -2607,12 +2618,8 @@ class YouTubeChatAdapter(ChatAdapter):
             if meta:
                 poll["meta_text"] = meta
                 poll["votes_text"] = meta.split("•")[-1].strip()
-                mm = re.search(r"(\d[\d.,]*)\s*votos?", meta, re.IGNORECASE)
-                if mm:
-                    try:
-                        poll["total_votes"] = int(re.sub(r"[^\d]", "", mm.group(1)) or 0)
-                    except ValueError:
-                        pass
+                if re.search(r"\d.*vot", meta, re.IGNORECASE):
+                    poll["total_votes"] = _count_votes(meta)
         if local is not None and str(poll.get("id") or "") not in self._poll_vote_pending:
             for ch in poll.get("choices") or []:
                 ch["selected"] = int(ch.get("index") or 0) == local
@@ -2627,6 +2634,7 @@ class YouTubeChatAdapter(ChatAdapter):
                 info = self.client.next_info(video_id, auth=False)
                 break
             except YouTubeAPIError:
+                self.statusChanged.emit("reconnecting", "tentando de novo…")
                 stop.wait(min(backoff, 8.0))
                 backoff = min(20.0, backoff * 1.5)
         if info is None or gen != self._gen or stop.is_set():
@@ -2979,14 +2987,6 @@ class YouTubeChatAdapter(ChatAdapter):
         self.statusChanged.emit("offline", "encerrado")
         self.chatEnded.emit(reason)
 
-    def _emit_msg(self, gen: int, msg: dict) -> None:
-        if gen != self._gen:
-            return
-        mid = str(msg.get("id") or "")
-        if mid:
-            self._authors[mid] = str((msg.get("meta") or {}).get("channel_id") or msg.get("sender_channel_id") or "")
-        self.messageReceived.emit(msg)
-
     def _process_renderer(self, gen: int, r: dict, ui_ops: list) -> None:
         """Converte um renderer de mensagem (texto/Super Chat) em modelo normalizado (nesta thread).
 
@@ -2999,6 +2999,11 @@ class YouTubeChatAdapter(ChatAdapter):
         msg = self._msg_from_renderer(r)
         plain = str(msg.get("content") or "")
         mid = str(msg.get("id") or "")
+        autor = str(r.get("authorExternalChannelId") or "")
+        if mid and autor:
+            self._authors[mid] = autor
+            while len(self._authors) > 1000:
+                self._authors.pop(next(iter(self._authors)))
         ref = self._take_sent_by_echo(r, plain)
         if ref:
             if gen == self._gen:
@@ -3225,6 +3230,7 @@ class YouTubeCommentsAdapter(ChatAdapter):
     platform_name = "YouTube"
     supports_emotes = True
     message_limits = (10000, 40000)
+    multilinha = True
     logged_out_hint = "Entre na sua conta YouTube para comentar."
     panel_title_prefix = "Comentários"
     composer_placeholder = "Escreva um comentário… (Enter envia · Shift+Enter quebra linha)"
@@ -3437,7 +3443,8 @@ class YouTubeAdapter(PlatformAdapter):
         self._subscribed_cache: dict[str, bool] = {}
         self._play_cache: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
         self._play_cache_lock = threading.RLock()
-        self._persist_lock = threading.RLock()
+        self._persist_lock = self._sessao_trava
+        self._sessao = 0                       # muda a cada entrada ou saída de conta
         self._refresh_lock = threading.RLock()
         self.client.on_cookies_changed = self._on_client_cookies_changed
         self.client.on_auth_refresh = self._refresh_after_auth_error
@@ -3493,6 +3500,15 @@ class YouTubeAdapter(PlatformAdapter):
         if not self.account:
             return
         self._persist()
+
+    def _confirma(self, sessao: int, info: dict) -> bool:
+        """Grava o que a conferência trouxe, se a pessoa não saiu nem trocou de conta no meio."""
+        with self._sessao_trava:
+            if sessao != self._sessao or not self.account:
+                return False
+            self._apply_account_info(info)
+            self._persist()
+            return True
 
     def _apply_account_info(self, info: dict) -> None:
         acc = dict(self.account or {})
@@ -3555,7 +3571,7 @@ class YouTubeAdapter(PlatformAdapter):
         if not self.account:
             return False
         with self._refresh_lock:
-            acc = dict(self.account or {})
+            sessao, acc = self._sessao, dict(self.account or {})
             authuser = str(acc.get("authuser") or self.client.authuser or "0")
             page_id = str(acc.get("page_id") or self.client.page_id or "")
             browser_name = str(acc.get("browser") or "")
@@ -3563,9 +3579,7 @@ class YouTubeAdapter(PlatformAdapter):
             if probe_current:
                 info = self._probe_account(dict(self.client.cookies), authuser, page_id)
                 if info and self._same_account(acc, info):
-                    self._apply_account_info(info)
-                    self._persist()
-                    return True
+                    return self._confirma(sessao, info)
             groups = self._browser_cookie_groups()
             if not include_all_profiles:
                 if browser_name:
@@ -3592,13 +3606,16 @@ class YouTubeAdapter(PlatformAdapter):
                 info = self._probe_account(merged, authuser, page_id)
                 if not info or not self._same_account(acc, info):
                     continue
-                self.client.set_auth(merged, authuser, page_id)
-                self._clear_play_cache()
-                next_acc = dict(acc)
-                next_acc.update({"authuser": authuser, "page_id": page_id, "browser": b, "profile": p})
-                self.account = next_acc
-                self._apply_account_info(info)
-                self._persist({"cookies": merged, "browser": b, "profile": p})
+                with self._sessao_trava:
+                    if sessao != self._sessao:
+                        return False
+                    self.client.set_auth(merged, authuser, page_id)
+                    self._clear_play_cache()
+                    next_acc = dict(acc)
+                    next_acc.update({"authuser": authuser, "page_id": page_id, "browser": b, "profile": p})
+                    self.account = next_acc
+                    self._apply_account_info(info)
+                    self._persist({"cookies": merged, "browser": b, "profile": p})
                 return True
             return False
 
@@ -3622,7 +3639,7 @@ class YouTubeAdapter(PlatformAdapter):
         """Valida a sessão salva; tenta primeiro os cookies frescos do navegador."""
         if not self.client.logged_in:
             return None
-        acc = dict(self.account or {})
+        sessao, acc = self._sessao, dict(self.account or {})
         authuser = str(acc.get("authuser") or self.client.authuser or "0")
         page_id = str(acc.get("page_id") or self.client.page_id or "")
         # 1) cookies frescos do mesmo perfil do navegador (podem ter rotacionado desde o último uso)
@@ -3631,8 +3648,7 @@ class YouTubeAdapter(PlatformAdapter):
         # 2) snapshot salvo ainda válido (ex.: app rotacionou cookies e o navegador não foi usado)
         info = self._probe_account(dict(self.client.cookies), authuser, page_id)
         if info and self._same_account(acc, info):
-            self._apply_account_info(info)
-            self._persist()
+            self._confirma(sessao, info)
             return self.account
         # 3) mesma conta em outro perfil do navegador
         if self._refresh_from_browser(probe_current=False, include_all_profiles=True):
@@ -3642,6 +3658,7 @@ class YouTubeAdapter(PlatformAdapter):
     def apply_login(self, credentials: dict, account: dict) -> None:
         cookies = credentials.get("cookies") if isinstance(credentials.get("cookies"), dict) else {}
         page = str(credentials.get("page_id") or account.get("page_id") or "")
+        self._sessao += 1
         self.client.set_auth(cookies, str(credentials.get("authuser") or account.get("authuser") or "0"), page)
         self._clear_play_cache()
         acc = dict(account or {})
@@ -3658,12 +3675,17 @@ class YouTubeAdapter(PlatformAdapter):
         # descobre o channelId da conta (para "Início"/canal) em segundo plano? feito sob demanda
 
     def logout(self) -> None:
-        self.client.clear_auth()
-        self.account = None
+        with self._sessao_trava:
+            self._sessao += 1
+            self.client.clear_auth()
+            self.account = None
+            config.clear_auth("youtube")
         self._later_ids.clear()
         self._subscribed_cache.clear()
         self._clear_play_cache()
-        config.clear_auth("youtube")
+
+    def esquece_links(self) -> None:
+        self._clear_play_cache()
 
     def display_name(self) -> str:
         acc = self.account or {}

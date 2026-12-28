@@ -34,8 +34,8 @@ DETALHE_TEXTO = 1500          # o fim do rastro é o que interessa; mais que iss
 # erros de programação; os demais já viram mensagem na tela (sem internet, canal que não existe…)
 DE_PROGRAMA = (TypeError, AttributeError, LookupError, NameError, AssertionError, ArithmeticError, RecursionError, ImportError)
 # avisos esperados: sessão, internet e canal fora do ar não são defeito do app
-ESPERADO = re.compile(r"entre na sua conta|sess[aã]o|expir|login|internet|falha de rede|conex[aã]o|timed? ?out|tempo esgotado"
-                      r"|not found|n[aã]o encontrad|offline|terminou|encerrad", re.I)
+ESPERADO = re.compile(r"entre na sua conta|sess[aã]o|expir|login|internet|falha de rede|conex[aã]o|timed? ?out|tempo esgotado|max retries|name resolution"
+                      r"|not[ _]found|mais dispon[ií]ve|n[aã]o encontrad|offline|terminou|encerrad", re.I)
 _trava = threading.RLock()
 _falhas: list[dict] | None = None
 _arquivo_queda = None
@@ -73,7 +73,7 @@ def _segredos() -> list[str]:
 
 def limpa(texto: str) -> str:
     """Tira do texto o que identifica a pessoa ou dá acesso à conta."""
-    t = str(texto or "")
+    t = str(texto or "").encode("utf-8", "replace").decode("utf-8")
     for s in _segredos():
         t = t.replace(s, "[conta]").replace(urllib.parse.quote(s, safe=""), "[conta]")
     for casa in {str(Path.home()), os.path.expanduser("~")}:
@@ -81,6 +81,7 @@ def limpa(texto: str) -> str:
             t = t.replace(casa, "~").replace(casa.replace("\\", "\\\\"), "~")
     t = re.sub(r"(?i)([/\\](?:home|users)[/\\]+)[^/\\\s\"']+", r"\1[usuário]", t)
     t = re.sub(r"(https?://[^\s\"'<>?#]+)[?#][^\s\"'<>]*", r"\1?[…]", t)
+    t = re.sub(r"(?im)\b((?:set-)?cookie['\"]?\s*[:=]\s*)(?!\[)[^\r\n]+", r"\1[segredo]", t)
     t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[e-mail]", t)
     t = re.sub(r"(?i)\b(bearer|oauth)([:\s]+)[\w.~+/=-]{6,}", r"\1\2[segredo]", t)
     t = re.sub(r"(?i)\b([\w-]*(?:token|cookie|password|senha|secret|authorization|session|sapisid|api_?key)[\w-]*)"
@@ -99,7 +100,8 @@ def falhas() -> list[dict]:
         if _falhas is None:
             try:
                 lido = json.loads(_caminho().read_text(encoding="utf-8"))
-                _falhas = [f for f in lido if isinstance(f, dict) and f.get("erro")]
+                _falhas = [{"origem": "?", "quando": "?", "versao": "?", **f, "erro": str(f["erro"])}
+                           for f in lido if isinstance(f, dict) and f.get("erro")]
             except (OSError, ValueError, TypeError):
                 _falhas = []
         return list(_falhas)
@@ -156,7 +158,7 @@ def registra_tarefa(exc: BaseException) -> None:
 def registra_tela(origem: str, mensagem: str, detalhe: str = "") -> bool:
     """Anota um erro que a pessoa está vendo na tela. Diz se vale oferecer o relatório."""
     mensagem = str(mensagem or "").strip()
-    if not mensagem or ESPERADO.search(mensagem):
+    if not mensagem or (ESPERADO.search(mensagem) and "certificate" not in mensagem.lower()):
         return False
     if not any(f["erro"].endswith(limpa(mensagem)[:400]) for f in falhas()[-3:]):      # a tarefa já pode ter anotado
         registra(origem, mensagem, detalhe, toca=False)
@@ -232,6 +234,18 @@ def texto(interface: str = "") -> str:
     return "\n".join(linhas).strip() + "\n"
 
 
+def _sem_registro(atual: str, antes: str, novo: str) -> str:
+    """Tira as falhas do relatório aberto na tela e mantém o que a pessoa escreveu."""
+    marca = "### Falhas anotadas pelo app"
+    cabeca, tem, resto = atual.partition(marca)
+    cabeca = cabeca.replace(antes.splitlines()[2], novo.splitlines()[2])
+    if not tem:
+        return cabeca
+    velhas = set(antes.partition(marca)[2].splitlines())
+    dela = [linha for linha in resto.splitlines() if linha not in velhas]
+    return cabeca + marca + novo.partition(marca)[2] + ("\n" + "\n".join(dela) + "\n" if dela else "")
+
+
 def link(corpo: str) -> tuple[str, bool]:
     """Endereço da issue já preenchida e se o texto coube inteiro."""
     ultimas = falhas()
@@ -271,7 +285,8 @@ def abre(pai, interface: str):
                    "Clique em Enviar: o GitHub abre com tudo preenchido e basta confirmar lá. O relatório fica público "
                    "e é preciso ter conta no GitHub. Se quiser, escreva mais detalhes antes.")
     sobre.setWordWrap(True)
-    campo = QPlainTextEdit(texto(interface))
+    inicial = [texto(interface)]
+    campo = QPlainTextEdit(inicial[0])
     copia, envia, limpar, fecha = QPushButton("Copiar"), QPushButton("Enviar"), QPushButton("Apagar registro"), QPushButton("Fechar")
     envia.setObjectName("envia")
     envia.setDefault(True)
@@ -292,7 +307,9 @@ def abre(pai, interface: str):
 
     def limpa_registro() -> None:
         apaga()
-        campo.setPlainText(texto(interface))
+        novo = texto(interface)
+        campo.setPlainText(_sem_registro(campo.toPlainText(), inicial[0], novo))
+        inicial[0] = novo
 
     for b, fn in ((copia, copiar), (envia, enviar), (limpar, limpa_registro), (fecha, d.reject)):
         b.clicked.connect(fn)

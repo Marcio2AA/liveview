@@ -245,8 +245,8 @@ class StreamSession:
 
     def is_blocking_ad(self) -> bool:
         """True enquanto há anúncio sendo desviado/cortado (para o ícone de escudo na UI)."""
-        with self._lock:
-            return bool(self._state.showing_ad)
+        # sem a trava: ela fica presa enquanto a playlist é baixada, e quem pergunta é a interface
+        return bool(self._state.showing_ad)
 
     def _touch(self) -> None:
         self._last_access = _now()

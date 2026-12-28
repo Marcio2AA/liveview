@@ -141,9 +141,12 @@ class StreamSlot(QFrame):
         pp.addWidget(self.ph_sub)
         pp.addStretch(1)
         self.stack.addWidget(self.placeholder_page)
+        for w in (self.ph_title, self.ph_sub):           # no PiP, o ponteiro sobre o texto também mostra a barra
+            w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         # aviso no lugar do vídeo enquanto ele está no picture-in-picture
         self.detached = False
+        self._abrindo = self._segue_pausado = False
         self.pip_page = QWidget()
         self.pip_page.setObjectName("slotPlaceholder")
         self.pip_page.setAttribute(Qt.WA_StyledBackground, True)
@@ -168,7 +171,7 @@ class StreamSlot(QFrame):
         """Empresta a pilha de vídeo para a janela flutuante."""
         self.detached = True
         self._layout.removeWidget(self.stack)
-        window.attach(self.stack, self.video_frame)
+        window.attach(self.stack, self.video_frame, self.placeholder_page)
         self.pip_page.show()
 
     def attach_from(self, window: PipWindow) -> None:
@@ -259,6 +262,7 @@ class StreamSlot(QFrame):
 
     def reset(self) -> None:
         self.generation += 1
+        self._abrindo = self._segue_pausado = False
         self._run_cleanups()
         try:
             if self._started:
@@ -319,6 +323,10 @@ class StreamSlot(QFrame):
                     self._watch_emit = 0.0
         except Exception:  # noqa: BLE001
             pass
+        # trocar a qualidade ou recarregar não tira o vídeo da pausa
+        if not self._abrindo:
+            self._segue_pausado = bool(not initial and self._started and self.player.paused)
+        self._abrindo = True
         self.set_status("loading", "")
         if initial or self.stack.currentWidget() is not self.video_page:
             title = plan.title or (self.request.title if self.request else "") or "Carregando…"
@@ -358,7 +366,8 @@ class StreamSlot(QFrame):
         self.set_status("playing", "")
         self._show_video()
         self.sync_layout()
-        self.player.set_pause(False)
+        self._abrindo = False
+        self.player.set_pause(self._segue_pausado)
         QTimer.singleShot(120, self.video_frame.sync_native_children)
         QTimer.singleShot(400, self.video_frame.sync_native_children)
 
@@ -376,8 +385,8 @@ class StreamSlot(QFrame):
             except RuntimeError:
                 pass
 
-    def replay(self) -> None:
-        """Reinicia o vídeo após o fim, voltando à página de vídeo (o áudio sozinho era um bug)."""
+    def replay(self, pos: float = 0.0) -> None:
+        """Volta a tocar (do início ou de `pos`) após o fim, voltando à página de vídeo (o áudio sozinho era um bug)."""
         if not self.occupied or self.plan is None or self.plan.is_live or not self._started:
             return
         self.last_error = ""
@@ -388,6 +397,8 @@ class StreamSlot(QFrame):
         QTimer.singleShot(80, self.video_frame.sync_native_children)
         QTimer.singleShot(250, self.video_frame.sync_native_children)
         self.player.replay()
+        if pos > 0:
+            self.player.seek(pos)
 
     def _on_player_error(self, message: str) -> None:
         self._fail(message)
@@ -889,7 +900,9 @@ class MultiViewWidget(QWidget):
         existing = self.find_slot_for_request(request)
         if existing is not None and slot is None:
             self.select_slot(existing)
-            return existing
+            if self.slots[existing].status not in ("error", "ended"):
+                return existing
+            slot = existing                  # falhou ou terminou: abre de novo na mesma tela
         if slot is None:
             sel = self.slots[self._selected]
             slot = self._selected if (sel.occupied or not self.is_empty()) else (self.first_empty_slot() or 0)
@@ -916,8 +929,7 @@ class MultiViewWidget(QWidget):
         """Abre `request` em outra tela (até 4) sem substituir a tela selecionada."""
         existing = self.find_slot_for_request(request)
         if existing is not None:
-            self.select_slot(existing)
-            return existing
+            return self.load_stream(request)
         empty = self.first_empty_slot()
         if empty is None:
             self.toastRequested.emit("Máximo de 4 lives abertas. Feche uma tela para adicionar outra.")
@@ -946,6 +958,11 @@ class MultiViewWidget(QWidget):
                  initial: bool, start_pos: float, audio_id) -> None:
         s = self.slots[idx]
         if gen != s.generation or not s.occupied:
+            for fecha in getattr(plan, "cleanup", None) or []:      # a tela fechou antes: ninguém mais faria isso
+                try:
+                    fecha()
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if not isinstance(plan, PlaybackPlan) or not plan.url:
             self._on_resolve_error(idx, gen, request, "A plataforma não retornou um link de reprodução.", initial=initial)
@@ -1509,7 +1526,11 @@ class MultiViewWidget(QWidget):
         """Vai para `target` sem passar de 1 s antes do fim: além disso o mpv congela no último
         quadro sem avisar que o vídeo terminou."""
         dur = float(s.player.duration or 0.0)
-        s.player.seek(max(0.0, min(dur - 1.0, target) if dur else target))
+        target = max(0.0, min(dur - 1.0, target) if dur else target)
+        if s.status == "ended":
+            s.replay(target)
+        else:
+            s.player.seek(target)
 
     def _change_volume(self, delta: int) -> None:
         s = self.selected_slot()

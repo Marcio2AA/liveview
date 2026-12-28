@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 import traceback
 
 from .. import __version__, config, relatorio
@@ -67,6 +68,7 @@ class Ponte(QObject):
         self._abrir = itens.ler_abertura(abrir)
         self._validadas: set[str] = set()
         self._renovando: set[str] = set()
+        self._renovou: dict[str, float] = {}
         self.registro = itens.Registro()
         self.adaptadores: dict = {}
         for classe in (KickAdapter, TwitchAdapter, YouTubeAdapter):
@@ -98,7 +100,10 @@ class Ponte(QObject):
         mv._apply_autohide()
         mv.bar.hide()
         mv.hide()
-        mv._volume = int(config.load_settings().get("volume", 100))
+        try:
+            mv._volume = max(0, min(100, int(config.load_settings().get("volume", 100))))
+        except (TypeError, ValueError, OverflowError):
+            mv._volume = 100
         resolve = mv._run_resolve
 
         def resolve_do_inicio(*a, initial, start_pos, **k) -> None:
@@ -128,7 +133,9 @@ class Ponte(QObject):
         mv.streamStarted.connect(lambda i, req, _p: self._comecou(i, req))
         mv.slotClosed.connect(self._fechou)
         mv.streamEnded.connect(lambda _i, m: self.aviso(m or "A live terminou."))
+        mv.streamEnded.connect(lambda *_a: itens.esquece_lives())
         mv.streamError.connect(lambda _i, m: self.aviso(m, "erro"))
+        mv.streamError.connect(self._video_falhou)
         mv.streamReloaded.connect(lambda i, _p: self._troca_acabou(i))
         mv.streamError.connect(lambda i, _m: self._troca_acabou(i))
         mv.toastRequested.connect(self.aviso)
@@ -235,9 +242,11 @@ class Ponte(QObject):
 
     def _envia_tempo(self) -> None:
         s = self.mv.selected_slot()
-        if not s.occupied or s.plan is None or s.plan.is_live:
+        if not s.occupied or (s.plan is not None and s.plan.is_live):
             return
-        texto = json.dumps({"pos": int(s.player.time_pos or 0), "dur": int(s.player.duration or s.plan.duration or 0)})
+        # sem vídeo aberto (carregando ou erro) não vale o tempo do anterior
+        tempo = {"pos": int(s.player.time_pos or 0), "dur": int(s.player.duration or s.plan.duration or 0)} if s.plan else {"pos": 0, "dur": 0}
+        texto = json.dumps(tempo)
         if texto != self._tempo_ant:
             self._tempo_ant = texto
             self.canal.evento.emit("tempo", texto)
@@ -253,6 +262,7 @@ class Ponte(QObject):
         except Exception as exc:  # noqa: BLE001 - um comando ruim não derruba a janela
             if isinstance(exc, relatorio.DE_PROGRAMA):
                 relatorio.registra(f"Comando {metodo}", exc, traceback.format_exc())
+                return self._falha(ident, "O LiveView encontrou um problema.", relatar=True)
             self._falha(ident, str(exc))
 
     def _responde(self, ident: int, dados=None) -> None:
@@ -260,7 +270,7 @@ class Ponte(QObject):
             self.emite("resposta", {"id": ident, "ok": True, "dados": dados})
 
     def _falha(self, ident: int, erro: str, relatar: bool = False) -> None:
-        if re.search(r"not found", str(erro), re.I):
+        if re.search(r"not[ _]found", str(erro), re.I):
             erro = "Canal ou vídeo não encontrado."
         if ident:
             self.emite("resposta", {"id": ident, "ok": False, "erro": str(erro)[:300] or "Não foi possível carregar.",
@@ -417,8 +427,16 @@ class Ponte(QObject):
             if s.occupied:
                 self.mv.close_slot(s.idx)
 
+    def _video_falhou(self, tela: int, _motivo: str = "") -> None:
+        """A próxima tentativa, pelo botão ou pelo cartão, busca um link novo."""
+        req = self.mv.slots[int(tela)].request
+        if req is not None and req.platform in self.adaptadores:
+            self.adaptadores[req.platform].esquece_links()
+            itens.esquece_lives()
+
     def m_recarregar(self, _id, tela: int) -> None:
         s = self.mv.slots[int(tela)]
+        self._video_falhou(tela)
         if s.occupied and s.plan is not None and s.status not in ("error", "ended", "resolving"):
             pedida, trocando = self._qualidade(s) or None, self._pendente(s)
             self.mv.reload_slot(int(tela), variant_id=pedida, audio_id=None, variant_changed=trocando)   # mantém qualidade e posição
@@ -434,6 +452,9 @@ class Ponte(QObject):
     def m_mudo(self, _id) -> None:
         self.mv._toggle_mute()
         self.agenda_estado()
+
+    def m_segura_barra(self, _id, ms: float) -> None:
+        self.janela.segura_barra(int(ms))
 
     def m_volume(self, _id, valor: float) -> None:
         self.mv._on_volume_slider(max(0, min(100, round(valor))))
@@ -680,15 +701,17 @@ class Ponte(QObject):
     def _sessao_invalida(self, plataforma: str) -> None:
         """Um pedido foi recusado: tenta renovar a sessão antes de pedir novo login."""
         ad = self.adaptadores[plataforma]
-        if not ad.account or plataforma in self._renovando:
-            return
+        if not ad.account or plataforma in self._renovando or time.monotonic() - self._renovou.get(plataforma, -1e9) < 60:
+            return                           # acabou de ser confirmada: a recusa é só daquele pedido
         self._renovando.add(plataforma)
         antes = ad.account
 
         def feito(ok) -> None:
             self._renovando.discard(plataforma)
             if ok and ad.account:
-                self._conta_mudou(plataforma)
+                self._renovou[plataforma] = time.monotonic()
+                if plataforma == "youtube":          # só nele a renovação troca a credencial
+                    self._conta_mudou(plataforma)
             elif ad.account is antes:
                 self._sessao_expirou(plataforma)
 
@@ -710,7 +733,8 @@ class Ponte(QObject):
                 req = self.mv.slots[c.tela].request
                 if req is not None:
                     self._abre_conversa(c.tela, req)
-        self.agenda_estado()
+        self._junta.stop()
+        self._envia_estado()                 # a página precisa saber da conta antes de refazer as listas
         if plataforma == "youtube":
             self.historico.limpa()
             self._le_salvos()
@@ -721,6 +745,7 @@ class Ponte(QObject):
     def _carregando(self, tela: int, _req) -> None:
         self._fecha_conversa(tela)
         self._mostra_conversa()
+        self._envia_tempo()
         self.agenda_estado()
 
     def _selecao(self, _tela: int) -> None:
@@ -803,9 +828,19 @@ class Ponte(QObject):
             c.encerrada.connect(self._chat_acabou)
             c.sessaoInvalida.connect(lambda _m, p=req.platform: self._sessao_invalida(p))
             c.aviso.connect(lambda m: self.aviso(m, "erro"))
-            c.devolve.connect(lambda t, texto: self._se_atual(t, "chat-devolve", {"tela": t, "texto": texto}))
+            c.devolve.connect(self._devolve_texto)
         if tela == self.mv.selected:
             self._mostra_conversa()
+
+    def _devolve_texto(self, tela: int, texto: str = "") -> None:
+        """O que não foi enviado volta para o campo; com outra tela na frente, espera a vez."""
+        c = self.conversas.get(tela)
+        if c is None:
+            return
+        c.por_devolver = f"{c.por_devolver} {texto}".strip()
+        if c.por_devolver and tela == self.mv.selected:
+            texto, c.por_devolver = c.por_devolver, ""
+            self.emite("chat-devolve", {"tela": tela, "texto": texto})
 
     def _se_atual(self, tela: int, nome: str, dados: dict) -> None:
         if tela == self.mv.selected:
@@ -821,6 +856,8 @@ class Ponte(QObject):
         for outra in self.conversas.values():
             outra.na_tela(outra is c)
         self.emite("chat-abre", {**c.resumo(), "mensagens": c.mensagens()} if c else None)
+        if c is not None:
+            self._devolve_texto(c.tela)
 
     def _chat_acabou(self, tela: int, motivo: str) -> None:
         s = self.mv.slots[tela]

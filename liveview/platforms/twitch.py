@@ -46,6 +46,8 @@ CLIENT_ID = "ue6666qo983tsx6so1t0vnawi233wa"
 CLIENT_ID_FALLBACK = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 IRC_URL = "wss://irc-ws.chat.twitch.tv:443"
+IRC_SILENCIO_S = 60.0         # sem nada do servidor por este tempo, pergunta se ele ainda está lá
+IRC_RESPOSTA_S = 15.0
 EMOTE_CDN = "https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0"
 _PLAY_CACHE_TTL = 200.0
 ADBLOCK_PAT_HASH = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9"
@@ -304,13 +306,16 @@ class TwitchClient:
         self.auth_token = (token or "").strip()
 
     def gql(self, query: str, variables: dict | None = None, *, auth: bool = False,
-            client_id: str = CLIENT_ID, _retry: bool = False) -> dict:
+            client_id: str = CLIENT_ID, _retry: bool = False, token: str | None = None,
+            parcial: bool = False) -> dict:
+        """`token` usa outra sessão só neste pedido; `parcial` aceita a conta que veio junto de um erro."""
+        token = self.auth_token if token is None else token
         headers = {
             "Client-ID": client_id, "Content-Type": "application/json", "User-Agent": UA,
             "Origin": "https://www.twitch.tv", "Referer": "https://www.twitch.tv/",
         }
-        if auth and self.auth_token:
-            headers["Authorization"] = f"OAuth {self.auth_token}"
+        if auth and token:
+            headers["Authorization"] = f"OAuth {token}"
         try:
             r = self.session.post(GQL_URL, headers=headers, json={"query": query, "variables": variables or {}}, timeout=20)
         except requests.RequestException as exc:
@@ -318,6 +323,8 @@ class TwitchClient:
         try:
             data = r.json()
         except ValueError:
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         if r.status_code == 401:
             raise TwitchAPIError("Sessão da Twitch expirada ou inválida. Entre na sua conta novamente.", status=401, auth_error=True)
@@ -330,10 +337,13 @@ class TwitchClient:
             msg = first.get("message") or "erro GraphQL"
             if code == "Unauthenticated":
                 raise TwitchAPIError("Entre na sua conta Twitch para continuar.", status=401, auth_error=True)
+            conta = (data.get("data") or {}).get("currentUser") if parcial else None
+            if isinstance(conta, dict) and any(isinstance(v, dict) for v in conta.values()):
+                return data
             # desafio de integridade é intermitente: tenta uma vez com o outro Client-ID
             if code == "IntegrityCheckFailed" and not _retry:
                 other = CLIENT_ID_FALLBACK if client_id != CLIENT_ID_FALLBACK else CLIENT_ID
-                return self.gql(query, variables, auth=auth, client_id=other, _retry=True)
+                return self.gql(query, variables, auth=auth, client_id=other, _retry=True, token=token, parcial=parcial)
             raise TwitchAPIError(f"Twitch retornou um erro ({msg}).", status=200,
                                  blocked=code == "IntegrityCheckFailed")
         return data
@@ -541,17 +551,12 @@ class TwitchClient:
         tok = (token if token is not None else self.auth_token) or ""
         if not tok:
             return None
-        saved = self.auth_token
-        self.auth_token = tok
         try:
-            try:
-                data = self.gql(Q_CURRENT_USER, {}, auth=True)
-            except TwitchAPIError as exc:
-                if exc.status == 401:
-                    return None
-                raise
-        finally:
-            self.auth_token = saved
+            data = self.gql(Q_CURRENT_USER, {}, auth=True, token=tok)
+        except TwitchAPIError as exc:
+            if exc.status == 401:
+                return None
+            raise
         user = (data.get("data") or {}).get("currentUser")
         if not isinstance(user, dict) or not user.get("login"):
             return None
@@ -575,7 +580,7 @@ class TwitchClient:
         if not self.auth_token:
             raise TwitchAPIError("Entre na sua conta Twitch para ver os canais seguidos.", status=401, auth_error=True)
         try:
-            data = self.gql(Q_FOLLOWED_CHANNELS, {"first": 100}, auth=True)
+            data = self.gql(Q_FOLLOWED_CHANNELS, {"first": 100}, auth=True, parcial=True)
         except TwitchAPIError as exc:
             if exc.auth_error:
                 raise
@@ -596,12 +601,15 @@ class TwitchClient:
 
     def _followed_extra(self, query: str, campo: str) -> dict[str, dict]:
         """Consulta que completa a lista; se a Twitch recusar, a lista principal continua valendo."""
-        try:
-            data = self.gql(query, {"first": 100}, auth=True)
-        except TwitchAPIError as exc:
-            if exc.auth_error:
-                raise
-            return {}
+        for tentativa in (1, 2):
+            try:
+                data = self.gql(query, {"first": 100}, auth=True, parcial=True)
+                break
+            except TwitchAPIError as exc:
+                if exc.auth_error:
+                    raise
+                if tentativa == 2 or exc.blocked:
+                    return {}
         cur = (data.get("data") or {}).get("currentUser") or {}
         return self._followed_nodes(cur.get(campo) or {})
 
@@ -909,8 +917,8 @@ _IRC_BADGE_CHIPS = {
 def _irc_unescape(value: str) -> str:
     if not value:
         return ""
-    return (value.replace("\\s", " ").replace("\\:", ";").replace("\\\\", "\\")
-            .replace("\\r", "\r").replace("\\n", "\n"))
+    trocas = {"s": " ", ":": ";", "r": "\r", "n": "\n"}
+    return re.sub(r"\\(.?)", lambda m: trocas.get(m.group(1), m.group(1)), value, flags=re.S)
 
 
 def parse_irc_line(line: str) -> dict | None:
@@ -1184,15 +1192,24 @@ class TwitchChatAdapter(ChatAdapter):
                 first = False
                 falhas = 0
                 backoff = 2.0
+                ouviu, perguntou = time.monotonic(), False
                 try:
                     while not stop_event.is_set() and gen == self._gen:
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
+                            # depois de suspender o computador ou trocar de rede, a conexão morre sem avisar
+                            calado = time.monotonic() - ouviu
+                            if calado > IRC_SILENCIO_S + IRC_RESPOSTA_S:
+                                raise ConnectionError("a conexão do chat parou de responder")
+                            if calado > IRC_SILENCIO_S and not perguntou:
+                                perguntou = True
+                                await ws.send("PING :liveview")
                             continue
+                        ouviu, perguntou = time.monotonic(), False
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8", "replace")
-                        for line in str(raw).splitlines():
+                        for line in str(raw).split("\r\n"):
                             await self._handle_line(ws, line, gen, token)
                 finally:
                     writer.cancel()
@@ -1272,6 +1289,7 @@ class TwitchChatAdapter(ChatAdapter):
                         self._sent.pop(i)
                         msg["ref"] = ref
                         break
+            self._anota_autor(msg["id"], tags.get("user-id"))
             self.messageReceived.emit(msg)
             return
         if cmd == "USERNOTICE":
@@ -1296,6 +1314,12 @@ class TwitchChatAdapter(ChatAdapter):
                     text = f"✨ {user}: {msg_id}"
             tone = "accent"
             self.noticeReceived.emit(f"⭐ {text}" if not text.startswith(("⭐", "🎁", "📺", "✨", "💎")) and msg_id in ("sub", "resub") else text, tone)
+            escrito = (parsed.get("trailing") or "").strip()
+            if escrito and escrito != text:           # o que a pessoa escreveu junto da reinscrição
+                msg = _twitch_message_from_line({**parsed, "nick": tags.get("login") or ""}, self._channel_login)
+                if msg is not None:
+                    self._anota_autor(msg["id"], tags.get("user-id"))
+                    self.messageReceived.emit(msg)
             return
         if cmd == "CLEARCHAT":
             if gen != self._gen:
@@ -1310,6 +1334,7 @@ class TwitchChatAdapter(ChatAdapter):
                         self.noticeReceived.emit(f"🔨 {target} levou timeout.", "warn")
                 else:
                     self.noticeReceived.emit(f"🔨 {target} foi banido do chat.", "warn")
+                self._apaga_do_autor(tags.get("target-user-id"))
             else:
                 self.chatCleared.emit()
             return
@@ -1324,6 +1349,7 @@ class TwitchChatAdapter(ChatAdapter):
             text = (parsed.get("trailing") or "").strip()
             low = text.lower()
             if "login authentication failed" in low:
+                self._authed = False
                 self.noticeReceived.emit(
                     "A Twitch recusou a autenticação do chat (o token pode não ter permissão de chat). "
                     "Você continua vendo o chat, mas não poderá enviar mensagens.",
@@ -1425,14 +1451,25 @@ class TwitchAdapter(PlatformAdapter):
         return self.account
 
     def validate_session(self) -> dict | None:
-        if not self.client.auth_token:
+        token = self.client.auth_token
+        if not token:
             return None
-        user = self.client.current_user()
-        if not user:
-            return None
-        self.account = user
-        self._persist()
+        user = self.client.current_user(token)
+        with self._sessao_trava:
+            if self.client.auth_token != token:
+                return self.account              # saiu ou trocou de conta enquanto conferia
+            if not user:
+                return None
+            self.account = user
+            self._persist()
         return user
+
+    def recover_session(self) -> bool:
+        """Um pedido recusado não prova que a sessão acabou: só a própria Twitch diz isso."""
+        return self.validate_session() is not None
+
+    def esquece_links(self) -> None:
+        self._play_cache.clear()
 
     def _persist(self) -> None:
         if not self.account or not self.client.auth_token:
@@ -1448,14 +1485,16 @@ class TwitchAdapter(PlatformAdapter):
 
     def apply_login(self, credentials: dict, account: dict) -> None:
         token = str(credentials.get("auth_token") or "").strip()
-        self.client.set_auth(token)
-        self.account = account
-        self._persist()
+        with self._sessao_trava:
+            self.client.set_auth(token)
+            self.account = account
+            self._persist()
 
     def logout(self) -> None:
-        self.client.set_auth("")
-        self.account = None
-        config.clear_auth("twitch")
+        with self._sessao_trava:
+            self.client.set_auth("")
+            self.account = None
+            config.clear_auth("twitch")
         self._play_cache.clear()
 
     def display_name(self) -> str:

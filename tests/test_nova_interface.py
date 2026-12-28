@@ -192,6 +192,9 @@ class ContasTests(unittest.TestCase):
         self.termina(True)
         self.ad.logout.assert_not_called()
         self.ponte._sessao_invalida("kick")
+        self.assertEqual(self.tarefas, [])          # conta recém-confirmada: não entra em laço com a página
+        self.ponte._renovou.clear()
+        self.ponte._sessao_invalida("kick")
         self.termina(False)
         self.ad.logout.assert_called_once()
 
