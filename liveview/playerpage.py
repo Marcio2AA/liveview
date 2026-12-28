@@ -313,7 +313,7 @@ class PlayerController(QObject):
             if not slot.occupied or slot.request is None or idx in self._live_busy:
                 continue
             req = slot.request
-            if req.kind != "live":
+            if req.kind != "live" or slot.status == "waiting":     # agendada: ainda não está no ar
                 continue
             adapter = self.adapters.get(req.platform)
             if adapter is None:

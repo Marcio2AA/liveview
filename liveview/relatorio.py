@@ -35,7 +35,7 @@ DETALHE_TEXTO = 1500          # o fim do rastro é o que interessa; mais que iss
 DE_PROGRAMA = (TypeError, AttributeError, LookupError, NameError, AssertionError, ArithmeticError, RecursionError, ImportError)
 # avisos esperados: sessão, internet e canal fora do ar não são defeito do app
 ESPERADO = re.compile(r"entre na sua conta|sess[aã]o|expir|login|internet|falha de rede|conex[aã]o|timed? ?out|tempo esgotado|max retries|name resolution"
-                      r"|not[ _]found|mais dispon[ií]ve|n[aã]o encontrad|offline|terminou|encerrad", re.I)
+                      r"|not[ _]found|mais dispon[ií]ve|n[aã]o encontrad|offline|ainda n[aã]o come[cç]ou|terminou|encerrad", re.I)
 _trava = threading.RLock()
 _falhas: list[dict] | None = None
 _arquivo_queda = None

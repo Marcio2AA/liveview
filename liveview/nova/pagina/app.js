@@ -127,10 +127,10 @@ function pinta() {
   pintaConta(); pintaVersao(st.atualizacao);
   $("plataformas").replaceChildren(...A.plataformas.map(p => e("button" + (p.id === A.plataforma ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === A.plataforma ? "true" : null }, p.nome)));
   if (sel) {
-    const video = !sel.aovivo, parado = sel.estado === "paused" || sel.estado === "ended", abrindo = sel.estado === "resolving" || sel.estado === "loading";
+    const video = !sel.aovivo, parado = sel.estado === "paused" || sel.estado === "ended", espera = sel.estado === "waiting", abrindo = espera || sel.estado === "resolving" || sel.estado === "loading";
     for (const id of ["pausar", "miniPausa"]) { icone($(id).firstElementChild, parado ? "play" : "pausa"); $(id).disabled = !sel.pronta; }
     $("dTitulo").textContent = $("dTitulo").title = sel.titulo || sel.canal;
-    $("dCanal").textContent = abrindo ? "Abrindo…" : [sel.canal, sel.categoria, sel.soaudio ? "só áudio" : "ao vivo", sel.publico || ytAssistindo(sel)].filter(Boolean).join(" · ");
+    $("dCanal").textContent = espera ? "Aguardando começar" : abrindo ? "Abrindo…" : [sel.canal, sel.categoria, sel.soaudio ? "só áudio" : "ao vivo", sel.publico || ytAssistindo(sel)].filter(Boolean).join(" · ");
     $("dCanal").hidden = video && !abrindo; $("linha").hidden = !video || abrindo;
     $("dCanal").disabled = !sel.ref; $("rever").hidden = !video; $("rever").disabled = !sel.pronta; $("tempo").disabled = !sel.pronta;
     const semSom = st.mudo || !st.volume;
@@ -605,7 +605,7 @@ function abreChat(d) {
   pintaChat();
 }
 function pintaChat() {
-  const c = A.chat, abrindo = A.sel && (A.sel.estado === "resolving" || A.sel.estado === "loading");
+  const c = A.chat, abrindo = A.sel && ["resolving", "loading", "waiting"].includes(A.sel.estado);
   $("chatTitulo").textContent = c ? c.titulo + (c.estado === "connected" ? "" : c.estado === "offline" ? " (desconectado)" : " (conectando…)") : abrindo ? "O chat abre junto com o vídeo." : A.sel && A.sel.chat === "fechado" ? "Você fechou o chat desta tela." : "Este vídeo não tem chat.";
   $("fecharChat").hidden = !c; $("abrirChat").hidden = !!c || !(A.sel && A.sel.chat === "fechado");
   const comChat = A.st.telas.filter(t => t.chat); $("telasChat").hidden = comChat.length < 2;

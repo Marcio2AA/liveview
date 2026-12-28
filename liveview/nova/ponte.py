@@ -904,6 +904,8 @@ class Ponte(QObject):
         for i, s in enumerate(self.mv.slots):
             if not s.occupied or s.request is None or s.request.kind != "live" or i in self._ocupadas:
                 continue
+            if s.status == "waiting":            # agendada: ainda não está no ar, e a própria tela espera por ela
+                continue
             ad, req, g = self.adaptadores[s.request.platform], s.request, s.generation
             self._ocupadas.add(i)
 

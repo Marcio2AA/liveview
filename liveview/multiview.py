@@ -37,7 +37,7 @@ from . import config, keep_awake
 from .buttons import ActionButton
 from .icons import icon
 from .pip import PipWindow
-from .platforms.base import PlaybackPlan, StreamRequest
+from .platforms.base import AindaNaoComecou, PlaybackPlan, StreamRequest
 from .video import VideoFrame, create_mpv_controller
 from .util import format_count, format_duration
 from .workers import run_async
@@ -49,6 +49,41 @@ SPEED_OPTIONS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0033"}
 PLATFORM_NAMES = {"kick": "KICK", "twitch": "TWITCH", "youtube": "YOUTUBE"}
 APP_ACCENT = "#ff7a1a"
+ESPERA_FALHAS = 5          # consultas seguidas sem resposta (internet fora) antes de desistir da espera
+
+
+def proxima_consulta(inicio: float | None, agora: float) -> float:
+    """Segundos até perguntar de novo se a live agendada começou.
+
+    Longe do horário pergunta pouco (ele pode ser antecipado ou adiado), perto dele a cada 30 s
+    e, se atrasar, vai espaçando até 5 min."""
+    if inicio is None:
+        return 60.0
+    falta = inicio - agora
+    return max(30.0, min(falta / 2, 1800.0)) if falta > 0 else max(30.0, min(-falta / 5, 300.0))
+
+
+def contador(inicio: float | None, agora: float) -> str:
+    """Contagem regressiva: “09:41”, “4:49:10”, “3 dias 01:00:00”; vazio sem horário ou depois dele."""
+    falta = math.ceil(inicio - agora) if inicio is not None else 0
+    if falta <= 0:
+        return ""
+    dias, resto = divmod(falta, 86400)
+    h, m, seg = resto // 3600, resto % 3600 // 60, resto % 60
+    if dias:
+        return f"{dias} dia{'s' if dias > 1 else ''} {h:02}:{m:02}:{seg:02}"
+    return f"{h}:{m:02}:{seg:02}" if h else f"{m:02}:{seg:02}"
+
+
+def texto_da_espera(inicio: float | None, agora: float) -> str:
+    """O horário marcado, na hora local: “Começa hoje às 21:00.”"""
+    if inicio is None:
+        return "Deve começar a qualquer momento."
+    if inicio <= agora:
+        return "Já passou do horário marcado: deve começar a qualquer momento."
+    quando, hoje = time.localtime(inicio), time.localtime(agora)
+    dia = "hoje" if quando[:3] == hoje[:3] else time.strftime("em %d/%m" if quando[0] == hoje[0] else "em %d/%m/%Y", quando)
+    return f"Começa {dia} às {time.strftime('%H:%M', quando)}."
 
 
 # ---------------------------------------------------------------------------
@@ -79,12 +114,15 @@ class StreamSlot(QFrame):
         self.occupied = False
         self.selected = False
         self.focused_border = False
-        self.status = "empty"      # empty | resolving | loading | playing | paused | error | ended
+        self.status = "empty"      # empty | resolving | loading | waiting | playing | paused | error | ended
         self.variant_id: str | None = None
         self.audio_id: str | None = None
         self.speed = 1.0
         self.generation = 0
         self.last_error = ""
+        self.espera: AindaNaoComecou | None = None     # live ou estreia agendada que esta tela aguarda
+        self.consulta_em = 0.0                         # hora (epoch) da próxima consulta; inf = consultando
+        self.consultas_falhas = 0
         self._started = False
         # beacon de histórico: requisição em reprodução, segundos assistidos, última posição
         self.watched_request: StreamRequest | None = None
@@ -134,6 +172,11 @@ class StreamSlot(QFrame):
         self.ph_title.setWordWrap(True)
         self.ph_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #efeff1;")
         pp.addWidget(self.ph_title)
+        self.ph_contador = QLabel("")              # contagem regressiva da live ou estreia agendada
+        self.ph_contador.setAlignment(Qt.AlignCenter)
+        self.ph_contador.setStyleSheet(f"font-size: 34px; font-weight: 700; color: {APP_ACCENT};")
+        self.ph_contador.hide()
+        pp.addWidget(self.ph_contador)
         self.ph_sub = QLabel("")
         self.ph_sub.setAlignment(Qt.AlignCenter)
         self.ph_sub.setWordWrap(True)
@@ -141,7 +184,7 @@ class StreamSlot(QFrame):
         pp.addWidget(self.ph_sub)
         pp.addStretch(1)
         self.stack.addWidget(self.placeholder_page)
-        for w in (self.ph_title, self.ph_sub):           # no PiP, o ponteiro sobre o texto também mostra a barra
+        for w in (self.ph_title, self.ph_contador, self.ph_sub):           # no PiP, o ponteiro sobre o texto também mostra a barra
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
         # aviso no lugar do vídeo enquanto ele está no picture-in-picture
@@ -230,11 +273,13 @@ class StreamSlot(QFrame):
         super().resizeEvent(event)
         self.sync_layout()
 
-    def _show_placeholder(self, title: str, subtitle: str = "", tone: str = "normal") -> None:
+    def _show_placeholder(self, title: str, subtitle: str = "", tone: str = "normal", contagem: str = "") -> None:
         self.ph_title.setText(title)
         self.ph_title.setStyleSheet(
             "font-size: 15px; font-weight: 700; color: " + ("#ff8080" if tone == "error" else "#efeff1") + ";"
         )
+        self.ph_contador.setText(contagem)
+        self.ph_contador.setVisible(bool(contagem))
         self.ph_sub.setText(subtitle)
         self.ph_sub.setVisible(bool(subtitle))
         self.stack.setCurrentWidget(self.placeholder_page)
@@ -276,6 +321,8 @@ class StreamSlot(QFrame):
         self.audio_id = None
         self.speed = 1.0  # a velocidade é da mídia, não da tela: a próxima (talvez uma live) abre em 1x
         self.last_error = ""
+        self.espera = None
+        self.consultas_falhas = 0
         self.watched_request = None
         self._watched = 0.0
         self._watch_pos = 0.0
@@ -301,6 +348,23 @@ class StreamSlot(QFrame):
         title = request.channel or request.channel_slug or request.title or "Carregando…"
         self._show_placeholder("Carregando…", title)
 
+    def aguarda(self, espera: AindaNaoComecou) -> None:
+        """Fica na tela até a live ou estreia agendada começar."""
+        if espera.inicio is None and self.espera is not None:
+            espera.inicio = self.espera.inicio       # passada a hora, o YouTube para de informar o horário
+        self.espera = espera
+        self.consultas_falhas = 0
+        self.consulta_em = time.time() + proxima_consulta(espera.inicio, time.time())
+        self.mostra_espera()
+        if self.status != "waiting":
+            self.set_status("waiting", "")
+
+    def mostra_espera(self) -> None:
+        if self.espera is not None:
+            agora = time.time()
+            self._show_placeholder(str(self.espera), f"{texto_da_espera(self.espera.inicio, agora)}\n"
+                                   "Deixe a tela aberta: o vídeo entra sozinho.", contagem=contador(self.espera.inicio, agora))
+
     def apply_plan(self, plan: PlaybackPlan, *, initial: bool, start_pos: float = 0.0) -> None:
         if self.plan is not None and self.plan is not plan:
             for fn in list(getattr(self.plan, "cleanup", None) or []):
@@ -309,6 +373,7 @@ class StreamSlot(QFrame):
                 except Exception:  # noqa: BLE001
                     pass
         self.plan = plan
+        self.espera = None
         if initial:
             self.variant_id = plan.selected_variant or None
             self.audio_id = plan.selected_audio or None
@@ -562,6 +627,11 @@ class MultiViewWidget(QWidget):
         self._pip: PipWindow | None = None
         self._pip_idx = -1
         self._dividers: list[QFrame] = []
+
+        # contagem das lives e estreias agendadas; só anda enquanto alguma tela espera
+        self._relogio_espera = QTimer(self)
+        self._relogio_espera.setInterval(1000)
+        self._relogio_espera.timeout.connect(self._anda_espera)
 
         # Auto-hide da barra de controles inferior (opcional, lembrado nas configs).
         self._autohide_enabled = bool(config.load_settings().get("controls_autohide", False))
@@ -943,8 +1013,11 @@ class MultiViewWidget(QWidget):
         if not initial:
             s.set_status("resolving", "")
 
-        def work() -> PlaybackPlan:
-            return adapter.resolve(request, variant_id=variant_id, audio_id=audio_id)
+        def work() -> PlaybackPlan | AindaNaoComecou:
+            try:
+                return adapter.resolve(request, variant_id=variant_id, audio_id=audio_id)
+            except AindaNaoComecou as espera:
+                return espera
 
         def done(plan, g=gen, i=idx, init=initial, pos=start_pos, req=request, aid=audio_id) -> None:
             self._on_plan(i, g, req, plan, initial=init, start_pos=pos, audio_id=aid)
@@ -963,6 +1036,12 @@ class MultiViewWidget(QWidget):
                     fecha()
                 except Exception:  # noqa: BLE001
                     pass
+            return
+        if isinstance(plan, AindaNaoComecou) and initial:
+            request.title = request.title or plan.titulo
+            request.channel = request.channel or plan.canal
+            s.aguarda(plan)
+            self._relogio_espera.start()
             return
         if not isinstance(plan, PlaybackPlan) or not plan.url:
             self._on_resolve_error(idx, gen, request, "A plataforma não retornou um link de reprodução.", initial=initial)
@@ -999,6 +1078,11 @@ class MultiViewWidget(QWidget):
         if gen != s.generation:
             return
         msg = message or "Falha ao carregar a transmissão."
+        if s.espera is not None and s.consultas_falhas < ESPERA_FALHAS:
+            s.consultas_falhas += 1              # a internet pode ter caído: a espera continua
+            s.consulta_em = time.time() + 60
+            return
+        s.espera = None
         if initial and request.kind == "live":
             # live indisponível (offline/removida): libera a tela e fecha o chat
             s.last_error = msg
@@ -1016,6 +1100,18 @@ class MultiViewWidget(QWidget):
             self._sync_quality_combo(s)
             self._sync_audio_combo(s)
             self._sync_controls()
+
+    def _anda_espera(self) -> None:
+        """A cada segundo: atualiza a contagem e, na hora, pergunta se a live começou."""
+        esperando = [s for s in self.slots if s.occupied and s.status == "waiting" and s.espera is not None]
+        if not esperando:
+            self._relogio_espera.stop()
+            return
+        for s in esperando:
+            s.mostra_espera()
+            if time.time() >= s.consulta_em:         # hora do relógio: vale também depois de suspender o computador
+                s.consulta_em = math.inf
+                self._run_resolve(s.idx, s.generation, s.request, None, None, initial=True, start_pos=0.0)
 
     def reload_slot(self, idx: int, *, variant_id: str | None, audio_id: str | None,
                     variant_changed: bool = False, audio_changed: bool = False) -> None:
@@ -1139,6 +1235,7 @@ class MultiViewWidget(QWidget):
                     pass
 
     def shutdown(self) -> None:
+        self._relogio_espera.stop()
         self.close_pip()
         for s in self.slots:
             s.shutdown()
@@ -1293,6 +1390,8 @@ class MultiViewWidget(QWidget):
         extra = ""
         if req.kind == "live" and s.status in ("resolving", "loading"):
             extra = " · carregando…"
+        elif s.status == "waiting":
+            extra = " · aguardando começar"
         elif s.status == "error":
             extra = " · erro"
         self.info_label.setText(f"{name}{extra}")
