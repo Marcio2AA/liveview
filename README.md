@@ -315,6 +315,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Canais seguidos e relatório de problema (0.8.33):** a lista de seguidos deixava de mostrar gente ao vivo: na Twitch, para quem segue mais de 100 canais; no YouTube, quando o canal não tinha vídeo recente no feed. Agora ela usa a mesma lista do menu lateral dos sites. Os erros mostrados na tela já entram no relatório de problema, que abre pronto para enviar e não se perde mais no login do GitHub.
 - **Protetor de tela no Linux (0.8.32):** no Wayland (KDE e outros), o protetor de tela ligava mesmo com uma live ou vídeo tocando; agora o app pede ao ambiente gráfico para manter a tela ligada durante a reprodução.
 - **Som nas lives acima de 1080p e protetor de tela (0.8.31):** lives do YouTube em 1440p e 2160p tocavam sem som; agora o som acompanha a imagem. No macOS e no Windows, o protetor de tela não liga mais enquanto uma live ou vídeo está tocando (com tudo pausado ou parado, volta ao normal).
 - **Escolha do navegador e lives em 4K (0.8.30):** a janela de login da Kick, da Twitch e do YouTube tem agora uma lista dos navegadores encontrados no computador, para escolher de qual ler a sessão. Lives do YouTube transmitidas em 1440p ou 2160p mostram essas qualidades no menu (no automático continuam até 1080p). A busca de navegadores fora da lista conhecida também melhorou no Windows e no macOS.
