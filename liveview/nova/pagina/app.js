@@ -635,6 +635,7 @@ function pintaChat() {
   $("mensagens").dataset.vazio = c ? c.vazio : "";
   const f = c && c.fixada; $("fixada").hidden = !f; if (f) $("fixada").replaceChildren(e("div", {}, "📌 ", corpoMsg(f)), e("button.ic", { title: "Esconder", "aria-label": "Esconder a mensagem fixada", onclick: () => manda("esconder_fixada") }, ic("fechar")));
   $("regras").hidden = !(c && c.regras); $("regras").textContent = c ? c.regras : "";
+  $("restricao").hidden = !(c && c.restricao); $("restricao").textContent = c ? c.restricao : "";
   pintaEnquete(c && c.enquete); pintaEnvio();
   if (c && A.emotes && A.nEmotes !== c.nEmotes) { A.emotes = null; if (!$("emotes").hidden) carregaEmotes(); }
   $("escreve").hidden = !(c && c.logado); $("entrarChat").hidden = !c || c.logado; $("emoteBt").hidden = !c; if (c) $("msg").placeholder = c.dica;

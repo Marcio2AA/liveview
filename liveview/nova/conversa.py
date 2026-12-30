@@ -177,7 +177,8 @@ class Conversa(QObject):
             dica = getattr(self.adapter, "composer_placeholder", "") or dica
         return {"tela": self.tela, "titulo": self.titulo, "estado": self.estado, "detalhe": self.detalhe,
                 "logado": logado, "dica": dica.split(" (Enter")[0], "fixada": self.fixada,
-                "regras": regras_do_chat(getattr(self.adapter, "channel", None)), "enquete": self._cartao_enquete(logado),
+                "regras": regras_do_chat(getattr(self.adapter, "channel", None)),
+                "restricao": str(getattr(self.adapter, "restricao", "") or ""), "enquete": self._cartao_enquete(logado),
                 "envio": [self._feitas, self._total], "nEmotes": sum(len(s.get("emotes") or []) for s in self.secoes),
                 "vazio": str(getattr(self.adapter, "empty_history_text", "") or "Nenhuma mensagem ainda.") if self._carregou else ""}
 

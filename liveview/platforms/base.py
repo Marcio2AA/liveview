@@ -221,6 +221,7 @@ class ChatAdapter(QObject):
     supports_polls = False
     message_limits = (500, 2048)         # (máx. grafemas, máx. bytes UTF-8) por mensagem
     logged_out_hint = "Entre na sua conta para participar do chat."
+    restricao = ""                       # quem pode escrever neste chat, no texto da plataforma ("" = todos)
 
     def __init__(self, *, auth: dict | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)

@@ -1830,6 +1830,10 @@ class YouTubeClient:
             if "rate" in low or "too many" in low or "429" in low:
                 return "O YouTube limitou o envio agora. Aguarde alguns segundos e tente de novo."
             return f"O YouTube recusou a mensagem: {ellipsis(err, 140)}"
+        motivo = data.get("errorMessage")            # recusa em HTTP 200, com o texto que o site mostra
+        if motivo:
+            texto = _text(_find_first(motivo, "errorText")).strip()
+            return f"O YouTube não aceitou a mensagem: {ellipsis(texto, 200)}" if texto else "O YouTube não aceitou a mensagem."
         return ""
 
     @staticmethod
@@ -2358,6 +2362,53 @@ def _yt_text_of_runs(runs) -> str:
     return "".join(out)
 
 
+def _tipo_do_aviso(r: dict) -> str:
+    """O ``id`` dos avisos do YouTube traz o tipo em base64, igual em todo idioma: "SUBSCRIBERS_ONLY_VEM2026/12/30…"."""
+    ident = urllib.parse.unquote(str(r.get("id") or ""))
+    try:
+        achou = re.search(rb"([A-Z_]+)_VEM", base64.b64decode(ident + "=" * (-len(ident) % 4)))
+    except ValueError:
+        return ""
+    return achou.group(1).decode("ascii") if achou else ""
+
+
+def _e_restricao(r) -> bool:
+    tipo = _tipo_do_aviso(r) if isinstance(r, dict) else ""
+    return "_ONLY" in tipo
+
+
+def regras_do_chat(lcc: dict, antes: tuple[str, str] = ("", "")) -> tuple[str, str]:
+    """(quem pode escrever, modo lento) depois desta leitura do chat, no texto do próprio YouTube.
+
+    A primeira leitura traz o ``actionPanel`` e as mudanças de modo ainda em vigor: vale por inteiro.
+    As seguintes só trazem o que mudou, então partem de ``antes``.
+    """
+    painel = lcc.get("actionPanel")
+    quem, lento = ("", "") if painel else antes
+    for r in _itens_do_chat(lcc, "liveChatModeChangeMessageRenderer"):
+        icone = str((r.get("icon") or {}).get("iconType") or "")
+        titulo, regra = _text(r.get("text")).strip(), _text(r.get("subtext")).strip()
+        if icone in ("TAB_SUBSCRIPTIONS", "MEMBERSHIPS"):
+            quem = regra or titulo
+        elif icone == "SLOW_MODE":
+            lento = f"Modo lento: {regra[:1].lower()}{regra[1:]}" if regra else "Modo lento ativado"
+        elif icone == "QUESTION_ANSWER":             # um modo foi desligado: o ícone é o mesmo para todos
+            de_quem = re.search(r"inscrit|membro|subscri|member", titulo, re.I)
+            quem, lento = ("", lento) if de_quem else (quem, "") if re.search(r"restri|lento|slow", titulo, re.I) else ("", "")
+    if not quem:
+        quem = next((_text(r.get("message")).strip() for r in _itens_do_chat(lcc, "liveChatViewerEngagementMessageRenderer") if _e_restricao(r)), "")
+    if isinstance(painel, dict):                     # o que ele diz desta conta vale mais que a regra geral
+        barrada = painel.get("liveChatRestrictedParticipationRenderer") or {}
+        recado = ((painel.get("liveChatMessageInputRenderer") or {}).get("interactionMessage") or {}).get("messageRenderer") or {}
+        quem = _text(barrada.get("message")).strip() or _text(recado.get("text")).strip() or quem
+    return quem, lento
+
+
+def _itens_do_chat(lcc: dict, tipo: str) -> list[dict]:
+    itens = [((a.get("addChatItemAction") or {}).get("item") or {}).get(tipo) for a in lcc.get("actions") or [] if isinstance(a, dict)]
+    return [r for r in itens if isinstance(r, dict)]
+
+
 VERIFICACAO_MS = 45000        # espera pela mensagem que o YouTube resolveu conferir
 
 
@@ -2384,6 +2435,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._token = ""
         self._live_ended = False
         self._replay = False
+        self._sem_chat = False                   # chat desativado pelo canal
         # eco da mensagem enviada: clientMessageId -> {"content", "ref", "done"}
         self._sent_pending: dict[str, dict] = {}
         self._recent_sent: dict[str, tuple[str, float]] = {}  # texto -> (id, timestamp)
@@ -2408,6 +2460,7 @@ class YouTubeChatAdapter(ChatAdapter):
         self._redirecionou = set()
         self._live_ended = False
         self._replay = False
+        self.restricao, self._sem_chat = "", False
         self._polls = {}
         self._poll_vote_local = {}
         self._poll_vote_pending = ""
@@ -2675,7 +2728,8 @@ class YouTubeChatAdapter(ChatAdapter):
                 pass
         if not info.get("chat_available") or not info.get("chat_continuation"):
             msg = info.get("chat_message") or "O chat não está disponível para esta transmissão (chat desativado)."
-            self.noticeReceived.emit(msg, "muted")
+            self._sem_chat = True
+            self._on_thread(lambda: self._muda_restricao(msg), gen)
             self.statusChanged.emit("offline", "chat indisponível")
             return
         token = str(info["chat_continuation"])
@@ -2687,6 +2741,7 @@ class YouTubeChatAdapter(ChatAdapter):
         empty_streak = 0
         backoff = 2.0
         need_reload = False
+        regras = ("", "")
         while not stop.is_set() and gen == self._gen:
             self._wake.clear()
             if need_reload or self._poll_reload.is_set():
@@ -2762,6 +2817,10 @@ class YouTubeChatAdapter(ChatAdapter):
             # e coleta os dados das enquetes; os avisos para a interface vão por _on_thread (UI thread).
             ui_ops: list = []
             force_cont = self._process_actions(gen, actions, ui_ops)
+            if not replay:
+                regras = regras_do_chat(lcc, regras)
+                aviso = " ".join(r if r.endswith((".", "!")) else r + "." for r in regras if r)
+                self._on_thread(lambda t=aviso: self._muda_restricao(t), gen)
             poll_states = self._framework_poll_states(data)
             for fn in ui_ops:
                 if getattr(fn, "_direct", False):
@@ -2807,6 +2866,11 @@ class YouTubeChatAdapter(ChatAdapter):
                     return
         if gen == self._gen and not stop.is_set():
             self.statusChanged.emit("offline", "")
+
+    def _muda_restricao(self, texto: str) -> None:
+        if texto != self.restricao:
+            self.restricao = texto
+            self.streamEvent.emit("modes", [texto] if texto else [])
 
     def _run_ui_op(self, fn) -> None:
         try:
@@ -3138,7 +3202,7 @@ class YouTubeChatAdapter(ChatAdapter):
         if "liveChatViewerEngagementMessageRenderer" in item:
             r = item["liveChatViewerEngagementMessageRenderer"]
             text = _yt_text_of_runs((r.get("message") or {}).get("runs"))
-            if text:
+            if text and (self._replay or not _e_restricao(r)):      # a restrição fica fixa junto ao campo
                 ui_ops.append(lambda t=text: self.noticeReceived.emit(t, "muted"))
             return
         if "giftMessageViewModel" in item:
@@ -3207,6 +3271,9 @@ class YouTubeChatAdapter(ChatAdapter):
         if not self._video_id:
             self.sendFailed.emit(message_ref, "O chat não está aberto.")
             return
+        if self._sem_chat:
+            self.sendFailed.emit(message_ref, self.restricao or "O chat desta live está desativado.")
+            return
         vid, cid = self._video_id, self._channel_id
         client_id = str(uuid.uuid4())
         gen = self._gen
@@ -3249,7 +3316,8 @@ class YouTubeChatAdapter(ChatAdapter):
             if isinstance(res, dict) and res.get("verificando") and not self._echoed_refs.get(message_ref):
                 # em silêncio, à espera da mensagem no chat; só avisa se ela não aparecer
                 QTimer.singleShot(VERIFICACAO_MS, lambda: fail(
-                    "A mensagem não apareceu no chat: o YouTube pode não ter aceitado o envio.", ""))
+                    f"A mensagem não apareceu no chat. {self.restricao}" if self.restricao
+                    else "A mensagem não apareceu no chat: o YouTube pode não ter aceitado o envio.", ""))
                 return
             echo_done = forget()
             refused = str((res or {}).get("refused") or "") if isinstance(res, dict) else ""
