@@ -2,7 +2,8 @@
 
 Abre a janela com uma plataforma de mentira (sem rede e sem as contas do usuário), espera a página
 desenhar os cartões e, com um vídeo local, clica em um deles e confere se a imagem aparece no lugar
-que a página pediu. Roda no CI e nos pacotes de Linux, Windows e macOS.
+que a página pediu. Depois abre a aba YouTube Music, toca o mesmo arquivo só com áudio e confere a barra
+e a fila. Roda no CI e nos pacotes de Linux, Windows e macOS.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ def _testa(midia: str, r: dict) -> None:
     from PySide6.QtWidgets import QApplication
 
     from ..platforms.base import PlaybackPlan, StreamRequest
-    from . import itens, ponte
+    from . import itens, musica, ponte
 
     class Plataforma:
         color, account = "#53fc18", None
@@ -51,10 +52,24 @@ def _testa(midia: str, r: dict) -> None:
         def resolve(self, _req, **_k): return PlaybackPlan(url=os.path.abspath(midia), is_live=False, title="Vídeo de teste")
         def create_chat(self, _req): return None
         def is_live(self, _req): return True
+        def resolve_audio(self, _v, _q="alta"): return self.resolve(None)
+        client = None
 
     def plataforma(ident):
         return type(ident, (Plataforma,), {"id": ident, "name": ident.title()})
 
+    faixas = [{"tipo": "faixa", "id": f"musica0000{i}", "titulo": f"Música {i}", "sub": "Banda", "artistas": [{"nome": "Banda", "ref": "UCx"}], "artista": "Banda", "album": None,
+               "capa": "", "dur": "0:02", "extra": "", "lista": "", "params": "", "explicito": False, "gostei": "", "svid": "", "fora": False, "video": False} for i in range(3)]
+
+    class ClienteMusica:
+        def __init__(self, _yt): pass
+        def navega(self, _ref, _params=""):
+            return {"cab": {}, "mais": "", "assuntos": [], "paises": None, "aviso": "", "secoes": [
+                {"titulo": "Músicas", "acima": "", "forma": "faixas", "itens": faixas, "mais": None, "tudo": None, "continua": ""}]}
+        def fila(self, **_k): return {"faixas": faixas, "atual": 0, "lista": "RDteste", "mais": "", "radio": None, "abas": {"letra": "L"}, "gostei": ""}
+        def letra(self, _ref): return {"linhas": [[0.0, 1.0, "Verso 1"], [1.0, 2.0, "Verso 2"]], "texto": "", "fonte": "Teste"}
+
+    musica.MusicClient = ClienteMusica
     ponte.KickAdapter, ponte.TwitchAdapter, ponte.YouTubeAdapter = map(plataforma, ("kick", "twitch", "youtube"))
     itens.seguidos = lambda _ad, _reg: []
     itens.vitrine = lambda ad, reg, *_a: {"titulo": "Teste", "itens": [
@@ -106,6 +121,21 @@ def _testa(midia: str, r: dict) -> None:
             espera("imagem do vídeo", imagem)
             js("document.getElementById('fecharTela').click()")
             espera("fechar a tela", lambda: mv.is_empty() and not mv.isVisible())
+        r["etapa"] = "aba YouTube Music"
+        js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")
+        espera("músicas na página", lambda: js("document.querySelectorAll('.mLinha').length") == 3)
+        if midia:
+            t = janela.ponte.musica.t
+            js("document.querySelector('.mLinha .mNome').click()")
+            espera("música tocando", lambda: t.tocando and not t.carregando and t.posicao()[0] > 0.2 and js("!document.getElementById('musica').hidden"))
+            js("document.getElementById('mAbre').click()")
+            espera("fila na página", lambda: js("document.querySelectorAll('#tFila .mLinha').length") == 3)
+            js("document.querySelector('[data-taba=letra]').click()")
+            espera("letra acompanhando", lambda: js("(document.querySelector('.verso.on') || {}).textContent"))
+            espera("música seguinte", lambda: t.i >= 1)
+            js("document.getElementById('mFecha').click()")
+            espera("fechar a música", lambda: not t.fila and js("document.getElementById('musica').hidden"))
+            r["musica"] = True
         r["ok"], r["etapa"] = True, "fim"
     finally:
         janela.close()

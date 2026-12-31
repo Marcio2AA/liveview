@@ -341,6 +341,7 @@ class LibMpvController(QObject):
         self._ctx = None
         self._rctx = None
         self._surface = None
+        self._so_audio = False
         self._connected = False
         self._stopping = False
         self._observing = False
@@ -378,12 +379,16 @@ class LibMpvController(QObject):
 
     # -- ciclo de vida -----------------------------------------------------
     def is_running(self) -> bool:
-        return bool(self._connected and self._ctx and self._rctx)
+        return bool(self._connected and self._ctx and (self._rctx or self._so_audio))
 
     def start(self, target, *, user_agent: str = "Mozilla/5.0", referrer: str = "",
-              headers: dict[str, str] | None = None) -> None:
-        """Inicia o libmpv e associa a renderização ao widget `target` (LibMpvVideoSurface)."""
-        if isinstance(target, int):
+              headers: dict[str, str] | None = None, so_audio: bool = False) -> None:
+        """Inicia o libmpv e associa a renderização ao widget `target` (LibMpvVideoSurface).
+
+        Com `so_audio` (YouTube Music) não há imagem, e o `target` é ignorado."""
+        if so_audio:
+            target = None
+        elif isinstance(target, int):
             raise RuntimeError("Backend libmpv precisa de um widget de vídeo (não de um XID).")
         widget = target
         cfg = (user_agent or "Mozilla/5.0", referrer or "", tuple(sorted((headers or {}).items())))
@@ -393,6 +398,7 @@ class LibMpvController(QObject):
         self.shutdown()
         self._stopping = False
         self._cfg = cfg
+        self._so_audio = so_audio
 
         lib = load_libmpv()
         ctx = lib.mpv_create()
@@ -408,7 +414,9 @@ class LibMpvController(QObject):
 
         try:
             opt("config", "no", required=True)
-            opt("vo", "libmpv", required=True)
+            opt("vo", "null" if so_audio else "libmpv", required=True)
+            if so_audio:
+                opt("vid", "no", required=True)
             opt("hwdec", "auto-safe")
             opt("idle", "yes")
             opt("keep-open", "yes")
@@ -443,7 +451,25 @@ class LibMpvController(QObject):
             self._lib = None
             raise
 
-        # contexto de renderização por software
+        if not so_audio:
+            self._cria_render(lib, ctx)
+
+        self._surface = widget
+        if hasattr(widget, "set_player"):
+            widget.set_player(self)
+        self._connected = True
+        self._stopping = False
+        self._observing = False
+        self.has_media = False
+        self.eof = False
+        self.time_pos = 0.0
+        self.duration = 0.0
+        self._observe_all()
+        self._timer.start()
+        self._pump()
+
+    def _cria_render(self, lib, ctx) -> None:
+        """Contexto de renderização por software."""
         rctx = c_void_p()
         api = c_char_p(b"sw")
         params = (_RenderParam * 2)(
@@ -460,20 +486,6 @@ class LibMpvController(QObject):
 
         self._update_cb = _RENDER_CB(self._on_mpv_update)
         lib.mpv_render_context_set_update_callback(self._rctx, cast(self._update_cb, c_void_p), None)
-
-        self._surface = widget
-        if hasattr(widget, "set_player"):
-            widget.set_player(self)
-        self._connected = True
-        self._stopping = False
-        self._observing = False
-        self.has_media = False
-        self.eof = False
-        self.time_pos = 0.0
-        self.duration = 0.0
-        self._observe_all()
-        self._timer.start()
-        self._pump()
 
     def _observe_all(self) -> None:
         if self._observing or not self._ctx or not self._lib:

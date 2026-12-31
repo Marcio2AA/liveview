@@ -16,6 +16,11 @@ const ICONES = {
   depois: "M12 3a9 9 0 100 18 9 9 0 000-18zM13.2 7.5v4.6l3.5 2.1-1.2 2-4.7-2.9V7.5z",
   enviar: "M3 20.5V14l8-2-8-2V3.5L22 12z",
   problema: "M12 2 1 21h22zM11 9h2v6h-2zm0 8h2v2h-2z",
+  anterior: "M6 5h2.6v14H6zM19 5v14L9.5 12z", proxima: "M15.4 5H18v14h-2.6zM5 5l9.5 7L5 19z", pontos: "M12 4a2 2 0 110 4 2 2 0 010-4zM12 10a2 2 0 110 4 2 2 0 010-4zM12 16a2 2 0 110 4 2 2 0 010-4z",
+  aleatorio: "M16 4h5v5l-1.8-1.8-4 4-1.7-1.7 4-4zM3 6.7L4.7 5l14.5 14.5V15H21v6h-5l1.7-1.7zM3 17.8l5.8-5.8 1.7 1.7L4.7 19.5z", repetir: "M7 7h10v3l4-4-4-4v3H5v6h2zM17 17H7v-3l-4 4 4 4v-3h12v-6h-2z",
+  repete1: "M7 7h10v3l4-4-4-4v3H5v6h2zM17 17H7v-3l-4 4 4 4v-3h12v-6h-2zM11 9h2v6h-1.6v-4.2H10V9.8z", acima: "M12 7.5l7.5 7.5-1.8 1.8L12 11.1l-5.7 5.7L4.5 15z", abaixo: "M12 16.5L4.5 9l1.8-1.8L12 12.9l5.7-5.7L19.5 9z",
+  lista: "M3 5h12v2.4H3zM3 10h12v2.4H3zM3 15h8v2.4H3zM17 13v-3h2.4v3h3v2.4h-3v3H17v-3h-3V13z", radio: "M12 9.5a2.5 2.5 0 110 5 2.5 2.5 0 010-5zM7 7l1.6 1.6a4.8 4.8 0 000 6.8L7 17a7 7 0 010-10zM17 7a7 7 0 010 10l-1.6-1.6a4.8 4.8 0 000-6.8zM4 4l1.6 1.6a9 9 0 000 12.8L4 20A11.3 11.3 0 014 4zM20 4a11.3 11.3 0 010 16l-1.6-1.6a9 9 0 000-12.8z",
+  clipe: "M4 6h11v12H4zM16.5 10L21 7.2v9.6L16.5 14z", disco: "M12 3a9 9 0 100 18 9 9 0 000-18zm0 6.5a2.5 2.5 0 110 5 2.5 2.5 0 010-5z", lixo: "M9 3h6v2h5v2.4H4V5h5zM6 9h12l-1 12H7z", lapis: "M4 16.5L15 5.5 18.5 9l-11 11H4zM16.4 4.1l1.7-1.6 3.4 3.4-1.6 1.7z", copiar: "M8 3h12v14H8zM4 7h2v12h10v2H4z",
   certo: "M9.5 16.2L5.3 12l-1.8 1.8 6 6L21 8.3l-1.8-1.8z",
   buscar: "M10 3a7 7 0 015.6 11.2l5 5-1.8 1.8-5-5A7 7 0 1110 3zm0 2.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z", conta: "M12 4a4 4 0 110 8 4 4 0 010-8zM4 20c0-4 3.6-6 8-6s8 2 8 6z",
 };
@@ -66,7 +71,8 @@ const eventos = {
   clique() { mostra("player"); },
   tecla(t) { if (valeAqui(t)) atalho(t); },
   conta(d) {
-    for (const p of [...A.trilha, ...visitadas.values()]) if (p.plataforma === d.plataforma) p.guardado = null;
+    for (const p of [...A.trilha, ...visitadas.values()]) if (p.plataforma === d.plataforma || (p.plataforma === "music" && d.plataforma === "youtube")) p.guardado = null;
+    if (d.plataforma === "youtube" && A.plataforma === "music") carrega();
     if (d.plataforma === A.plataforma) { carregaSeguidos(); if (["vitrine", "canal", "seguindo", ...Object.keys(LISTAS)].includes(A.pagina.tipo)) carrega(); }
   },
   depois(d) { A.depois = new Set(d.ids); marcaDepois(); if (A.pagina && A.pagina.tipo === "depois") tiraRemovidos(); },
@@ -123,7 +129,7 @@ function pinta() {
   b.toggle("semTopo", noPlayer && A.semTopo && !st.cheia); b.toggle("barraSome", noPlayer && !st.cheia && st.some && !st.barra);
   b.toggle("semPainel", !A.painel || !!st.cheia);
   $("inicio").hidden = noPlayer; $("fundo").hidden = noPlayer; $("player").hidden = !noPlayer;
-  $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1); $("inicio").classList.toggle("comMini", st.telas.length > 0);
+  $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1) || M.aberto || !$("veu").hidden; $("inicio").classList.toggle("comMini", st.telas.length > 0);
   $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
   pintaConta(); pintaVersao(st.atualizacao);
   $("plataformas").replaceChildren(...A.plataformas.map(p => e("button" + (p.id === A.plataforma ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === A.plataforma ? "true" : null }, p.nome)));
@@ -151,7 +157,7 @@ function pinta() {
   if (aba === "ajustes" && noPlayer) pintaAjustes();
   if (doYt && noPlayer) carregaVideo();              // a barra também mostra a inscrição
   pintaInscrever();
-  pintaChat(); ajusta();
+  pintaChat(); pintaMusica(); ajusta();
 }
 const faixa = (el, v, max) => { el.max = max; el.value = v; el.style.setProperty("--v", (max ? v / max * 100 : 0) + "%"); };
 const relogio = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), z = n => String(n).padStart(2, "0"), m = Math.floor(s / 60) % 60; return (h ? h + ":" + z(m) : m) + ":" + z(s % 60); };
@@ -213,15 +219,17 @@ function pintaAjustes() {
 }
 
 // ---- navegação ----
-function trocaPlataforma(p) { if (p === A.plataforma) return; A.plataforma = p; manda("plataforma", p); $("busca").placeholder = `Buscar ${p === "youtube" ? "no" : "na"} ${nomePlat(p)} ou colar link`; carregaSeguidos(true); }
+function trocaPlataforma(p) { if (p === A.plataforma) return; A.plataforma = p; manda("plataforma", p); $("busca").placeholder = `Buscar ${noOuNa(p)} ${nomePlat(p)} ou colar link`; fechaSugestoes(); carregaSeguidos(true); }
+const noOuNa = p => p === "youtube" || p === "music" ? "no" : "na";
 function vaiPara(p) {
+  abreTocando(false);
   const a = A.pagina, aqui = a && a.tipo === "vitrine" && a.plataforma === p;
   if (aqui && A.vista === "inicio") visitadas.delete(chavePagina(a)); else guarda();      // clicar de novo na mesma página atualiza
   trocaPlataforma(p); $("busca").value = ""; A.trilha = []; abrePagina({ tipo: "vitrine", plataforma: p });
 }
 // ---- páginas já abertas voltam como estavam, sem buscar tudo de novo ----
 const visitadas = new Map();
-const chavePagina = p => JSON.stringify([p.plataforma, p.tipo, p.ref, p.tipo === "busca" && p.termo, p.cat && p.cat.slug]);
+const chavePagina = p => JSON.stringify([p.plataforma, p.tipo, p.ref, p.tipo === "busca" && p.termo, p.cat && p.cat.slug, p.params, p.filtro]);
 function guarda() {
   const p = A.pagina;
   if (!p || p.falhou || $("atualizar").disabled) return;
@@ -236,7 +244,7 @@ function abrePagina(p) {
   if (!g || Date.now() - g.quando > 600000) { $("inicio").scrollTop = 0; return carrega(); }
   pedido++; $("atualizar").disabled = false;                      // voltou: a página reaparece como estava
   $("cabeca").replaceChildren(...g.cabeca); $("corpo").replaceChildren(...g.corpo);
-  $("fundo").style.backgroundImage = g.fundo; $("fundo").classList.toggle("on", g.on); $("seguidos").hidden = p.tipo !== "vitrine";
+  $("fundo").style.backgroundImage = g.fundo; $("fundo").classList.toggle("on", g.on); $("seguidos").hidden = p.tipo !== "vitrine" || p.plataforma === "music";
   document.querySelectorAll("#cabeca .voltar").forEach(b => b.hidden = !A.trilha.length);
   $("inicio").scrollTop = g.rolagem; if (p.tipo === "seguindo") pintaSeguindo(); marcaTocando(); if (LISTAS[p.tipo]) renova();
 }
@@ -245,7 +253,7 @@ function entra(p) {
 }
 function pintaSecoes() {
   const atual = { categoria: "categorias" }[A.pagina.tipo] || A.pagina.tipo;
-  $("secoes").replaceChildren(...(A.plataforma === "youtube" ? [["vitrine", "Início"], ["inscricoes", "Inscrições"], ["historico", "Histórico"], ["depois", "Assistir mais tarde"]] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) =>
+  $("secoes").replaceChildren(...(A.plataforma === "music" ? SECOES_MUSIC : A.plataforma === "youtube" ? [["vitrine", "Início"], ["inscricoes", "Inscrições"], ["historico", "Histórico"], ["depois", "Assistir mais tarde"]] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) =>
     e("button" + (tipo === atual ? ".on" : ""), { "aria-current": tipo === atual ? "page" : null, onclick: () => tipo === "vitrine" ? vaiPara(A.plataforma) : A.pagina.tipo !== tipo && entra({ tipo, plataforma: A.plataforma }) }, nome)));
 }
 function volta() { const p = A.trilha.pop(); if (p) { guarda(); trocaPlataforma(p.plataforma); abrePagina(p); } }
@@ -260,6 +268,7 @@ let pedido = 0;
 async function carrega() {
   const p = A.pagina, meu = ++pedido;
   p.mais = p.segue = null; p.falhou = false;
+  if (p.plataforma === "music") return carregaMusica(p, meu);
   if (p.tipo === "seguindo") { $("fundo").classList.remove("on"); $("seguidos").hidden = true; pintaSeguindo(); return carregaSeguidos(); }
   if (p.tipo === "categorias" || p.tipo === "categoria") { $("fundo").classList.remove("on"); $("seguidos").hidden = true; $("atualizar").disabled = false; return p.tipo === "categoria" ? paginaCategoria(p) : paginaCategorias(p); }
   $("cabeca").replaceChildren(titulo(LISTAS[p.tipo] ? LISTAS[p.tipo].nome : p.tipo === "busca" ? `Busca: ${p.termo}` : p.tipo === "canal" ? "Canal" : `Ao vivo ${p.plataforma === "youtube" ? "no" : "na"} ${nomePlat(p.plataforma)}`,
@@ -504,7 +513,7 @@ function pintaVersao(v) {
 function menuContas() {
   const acao = (nome, dica, faz) => e("button.bt", { role: "menuitem", title: dica, onclick: () => { fechaMenu(); faz(); } }, nome);
   abreMenu($("conta"), [
-    ...A.plataformas.map(p => {
+    ...A.plataformas.filter(p => p.id !== "music").map(p => {            // o YouTube Music usa a conta do YouTube
       const c = A.st.contas[p.id];
       return e("div.conta", {}, avatar(c && c.avatar, c ? c.nome : p.nome, ".m"), e("div.txt", {}, e("b", {}, c ? c.nome : p.nome), e("small", { title: c && c.detalhe }, c ? [p.nome, c.detalhe].filter(Boolean).join(" · ") : "Sem conta conectada")),
         c ? [acao("Trocar", p.id === "youtube" ? "Trocar de conta ou canal" : `Trocar de conta: ${p.nome}`, () => manda("entrar", p.id)), acao("Sair", `Sair da conta: ${p.nome}`, () => manda("sair", p.id))] : acao("Entrar", `Entrar: ${p.nome}`, () => manda("entrar", p.id)));
@@ -573,6 +582,7 @@ function linhaCanal(c, detalhe, titulo) {
 async function carregaSeguidos(limpa) {
   const p = A.plataforma, alvo = $("seguidos");
   if (limpa) { alvo.replaceChildren(); seg = null; }
+  if (p === "music") return;
   let lista = [], erro = "";
   segQuando = Date.now();
   try { lista = await pede("seguidos", p); } catch (x) { erro = x.message; }
@@ -708,7 +718,9 @@ function insere(m) {                                 // entra onde está o curso
 
 // ---- teclado ----
 function atalho(t) {
-  if (t === "esc") { if (donoMenu) fechaMenu(); else if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else volta(); return; }
+  if (TECLAS_MUSICA[t]) return TECLAS_MUSICA[t]();
+  if (t === "esc") { if (!$("veu").hidden) return fechaDialogo(); if (donoMenu) fechaMenu(); else if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else if (M.aberto) abreTocando(false); else volta(); return; }
+  if (A.vista !== "player" && M.st && M.st.faixa && teclaDaMusica(t)) return;
   if (!A.sel) return;
   if (t === "topo") return trocaTopo();
   if (t === "s") return pulaAnuncio();
@@ -717,9 +729,9 @@ function atalho(t) {
   else if (t === "c") { A.painel = !A.painel; pinta(); }
   else if (A.st.telas[t - 1]) manda("selecionar", A.st.telas[t - 1].tela);
 }
-const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r", p: "p", n: "n", s: "s" };
+const TECLAS = { " ": "espaco", ArrowLeft: "esquerda", ArrowRight: "direita", ArrowUp: "cima", ArrowDown: "baixo", Escape: "esc", 1: "1", 2: "2", 3: "3", 4: "4", m: "m", f: "f", c: "c", r: "r", p: "p", n: "n", s: "s", MediaPlayPause: "mTocar", MediaPlay: "mTocar", MediaPause: "mTocar", MediaTrackNext: "mProxima", MediaTrackPrevious: "mAnterior" };
 // com o vídeo no canto, setas e espaço são da página; som, tela cheia e Esc valem sempre
-const valeAqui = t => A.vista === "player" || ["esc", "m", "f", "p"].includes(t);
+const valeAqui = t => A.vista === "player" || ["esc", "m", "f", "p"].includes(t) || !!TECLAS_MUSICA[t] || !!(M.st && M.st.faixa && ["espaco", "esquerda", "direita"].includes(t));
 // clique de mouse não deixa o foco no botão: senão o espaço repetiria o último botão (ex.: Fechar)
 addEventListener("click", ev => { const b = ev.target.closest && ev.target.closest("button"); if (b && ev.detail > 0 && document.activeElement === b) b.blur(); });
 addEventListener("keydown", ev => {
@@ -745,7 +757,8 @@ function liga() {
     conta: menuContas, versaoBt: () => manda("atualizar_app"), versaoX: () => manda("dispensar_versao") };
   for (const [id, fn] of Object.entries(clique)) $(id).onclick = fn;
   document.querySelectorAll(".abas button").forEach(b => b.onclick = () => { A.aba = b.dataset.aba; pinta(); });
-  $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); if (!t) return;
+  $("formBusca").onsubmit = ev => { ev.preventDefault(); const t = $("busca").value.trim(); fechaSugestoes(); if (!t) return; abreTocando(false);
+    if (/^(https?:\/\/)?music\.youtube\.com\//i.test(t) && A.plataforma !== "music") { guarda(); trocaPlataforma("music"); $("busca").value = t; }
     const p = { tipo: "busca", plataforma: A.plataforma, termo: t }, igual = chavePagina(A.pagina) === chavePagina(p); visitadas.delete(chavePagina(p));      // buscar de novo traz resultados novos
     if (igual) { mostra("inicio"); carrega(); } else entra(p); };
   $("escreve").onsubmit = ev => { ev.preventDefault(); const t = $("msg").value; if (t.trim()) { $("msg").value = ""; mudouTexto(); $("emotes").hidden = true; grudado = true; pintaNovas(); tenta(pede("enviar", t)); } };
@@ -773,6 +786,7 @@ function liga() {
   addEventListener("scroll", ev => { if (donoMenu && ev.target !== $("mensagens")) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
   $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
+  ligaMusica();
   new ResizeObserver(() => { if (grudado) gruda(); }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (!logado() || document.hidden) return; if (A.pagina.tipo === "inscricoes") { if (A.vista === "inicio") renova(); } else carregaSeguidos(); }, 60000);
 }

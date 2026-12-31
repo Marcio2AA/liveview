@@ -1,0 +1,55 @@
+/* aba YouTube Music */
+.comMusica #inicio { padding-bottom: 110px } .comMusica #inicio.comMini { padding-bottom: 370px } .comMusica #mini { bottom: 100px } .comMusica #aviso { bottom: 100px; z-index: 11 }
+.mLink { display: inline; color: inherit; max-width: 100% } .mLink:hover { color: #ff9a4d; text-decoration: underline }
+.mE { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px; border-radius: 3px; background: #a39b94; color: var(--f); font-size: 10px; font-weight: 800; vertical-align: 1px }
+.mPagina { padding-top: 14px } #cabeca .assuntos { margin-top: 12px } .mPagina .cabH2 h2 { font-size: 20px } .mPagina .cabH2 .bt { height: 36px; padding: 0 14px; font-size: 13px }
+.mTexto { white-space: pre-line; line-height: 1.7; user-select: text; max-width: 760px; color: #d6cfc9 }
+
+/* cartões */
+.mFileira { gap: 18px; padding-bottom: 12px } .mFileira .mCartao { flex: 0 0 172px } .mFileira .mCartao.larga { flex-basis: 288px }
+.mGrade { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 24px 18px }
+.mCartao { position: relative; font-size: 14px } .mCapaC { display: block; width: 100%; aspect-ratio: 1; border-radius: 12px; background: var(--p2) center/cover; margin-bottom: 9px } .mCapaC.larga { aspect-ratio: 16/9 } .mCapaC.redonda { border-radius: 50% }
+.mCartao:hover .mCapaC { box-shadow: inset 0 0 0 2px var(--o) } .mCartao b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3 } .mCartao small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--s); margin-top: 2px }
+.mCartao .mMais { position: absolute; right: 7px; top: 7px; width: 34px; height: 34px; background: #0d0b0bd9; opacity: 0 } .mCartao .mPlay { position: absolute; right: 9px; top: 117px; width: 46px; height: 46px; border-radius: 50%; opacity: 0; box-shadow: 0 6px 18px #000a } .mGrade .mPlay { top: auto; bottom: calc(100% - 1px); display: none }
+.mCartao:hover .mMais, .mCartao:hover .mPlay, .mCartao .mMais:focus-visible, .mCartao .mPlay:focus-visible { opacity: 1 }
+.mCartao.tocando b, .mLinha.tocando .mNome { color: #ff9a4d }
+.mMelhor { display: flex; gap: 18px; align-items: center; padding: 18px; border-radius: 18px; background: var(--p) } .mMelhor .mCapaC { width: 132px; flex: none; margin: 0 } .mMelhor b { display: block; font-size: 22px } .mMelhor small { color: var(--s) } .mMelhor .mMais { background: var(--p2) }
+.mDestaque { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 1.3fr); gap: 20px; align-items: start }
+.mBotoes { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px } .mBotoes button { height: 48px; padding: 0 16px; border-radius: 10px; border-left: 6px solid var(--o); background: var(--p2); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .mBotoes button:hover { background: #3a322d }
+
+/* linhas de música */
+.mLinhas { display: grid; gap: 2px } .mColunas { display: grid; grid-auto-flow: column; grid-template-rows: repeat(4, auto); grid-auto-columns: minmax(310px, 31%); gap: 2px 18px; overflow-x: auto; padding-bottom: 10px }
+.mLinha { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 5px 6px; border-radius: 12px; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 60px } .mLinha:hover { background: rgba(255,255,255,.08) } .mLinha.tocando { background: rgba(255,122,26,.12) } .mLinha.fora { opacity: .45 }
+.mLinha .txt { flex: 1 } .mLinha small { color: var(--s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .mLinha .txt small { display: block } .mNome { display: block; max-width: 100%; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mCapaP { flex: none; width: 48px; height: 48px; border-radius: 8px; background: var(--p2) center/cover; display: grid; place-items: center } .mCapaP.redonda { border-radius: 50% } .mCapaP i { opacity: 0; width: 100%; height: 100%; border-radius: inherit; display: grid; place-items: center; background: #0009 } .mLinha:hover .mCapaP i, .mCapaP:focus-visible i, .mCapaP.sem i { opacity: 1 } .mCapaP.sem i { background: none }
+.mN { flex: none; width: 34px; text-align: center; color: var(--s); font-variant-numeric: tabular-nums } .mN i { display: block; font-size: 9px }
+.mAlbum { flex: 0 1 28% } .mDur { flex: none; font-variant-numeric: tabular-nums } .mColunas .mAlbum, .mColunas .mCurte, #tFila .mAlbum, #tFila .mCurte, #tRelacionados .mAlbum { display: none }
+.mLinha .ic { width: 36px; height: 36px } .mLinha .mMais, .mLinha .mCurte { opacity: 0 } .mLinha:hover .mMais, .mLinha:hover .mCurte, .mLinha .ic:focus-visible, .mLinha .mCurte.on { opacity: 1 } .mCurte.on, #musica .ic.on { color: var(--o) }
+.mVisto { display: block; height: 3px; border-radius: 9px; margin-top: 5px; max-width: 220px; background: linear-gradient(90deg, var(--o) var(--v), #453c36 var(--v)) }
+
+/* cabeçalho de álbum e playlist */
+.mCab { display: flex; gap: 24px; align-items: center; padding-top: 18px } .mCab .voltar { align-self: flex-start } .mCapaG { width: 208px; aspect-ratio: 1; flex: none; border-radius: 16px; background: var(--p2) center/cover } .mCab .txt { flex: 1 } .mCab h1 { font-size: 32px; line-height: 1.15; margin: 2px 0 6px } .mCab p { color: var(--s) } .mCab .acoes { flex-wrap: wrap; display: flex; gap: 10px; margin-top: 16px }
+.mSobre { cursor: pointer; margin-top: 6px !important; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 760px; font-size: 14px !important; white-space: pre-line } .mSobre.toda { -webkit-line-clamp: unset; max-height: 160px; overflow-y: auto }
+
+/* barra */
+#musica { position: fixed; z-index: 7; inset: auto 0 0 0; height: 82px; padding: 8px 20px 0; background: #1f1b19; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); align-items: center; gap: 14px }
+#mTempo { position: absolute; left: 0; right: 0; top: -10px; width: 100%; height: 20px; margin: 0 } #mTempo::-webkit-slider-thumb { opacity: 0 } #mTempo:hover::-webkit-slider-thumb, #mTempo:focus-visible::-webkit-slider-thumb { opacity: 1 }
+#musica > div { display: flex; align-items: center; gap: 4px } #mRelogio { margin-left: 8px; color: var(--s); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums } #mTocar { width: 48px; height: 48px; border-radius: 50% } #mTocar.abrindo { animation: mPulsa 1s infinite alternate } @keyframes mPulsa { to { opacity: .45 } }
+#mFaixa { justify-content: center } #mCapa { flex: none; width: 52px; height: 52px; border-radius: 9px; background: var(--p2) center/cover; margin-right: 8px } #mFaixa .txt { flex: 0 1 340px } #mTitulo { display: block; max-width: 100%; font-weight: 700 } #mTitulo, #mArtista { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } #mArtista { display: block; color: var(--s) }
+#mLado { justify-content: flex-end } #mVolume { flex: 0 1 90px }
+
+/* tocando agora */
+#tocando { position: fixed; z-index: 4; inset: 74px 0 82px; background: var(--f); display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 480px); gap: 32px; padding: 6px 32px 16px }
+#tArte { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 0 } #tCapa { width: min(100%, 52vh); aspect-ratio: 1; border-radius: 20px; background: var(--p2) center/cover; box-shadow: 0 20px 60px #000a; margin-bottom: 20px } #tTitulo { font-size: 26px; line-height: 1.2; max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } #tArtista { color: var(--s); font-size: 16px; margin-top: 4px }
+#tLado { display: flex; flex-direction: column; min-height: 0; background: var(--p); border-radius: 18px } .tAba { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 14px; position: relative } #tFila > .acoes { display: flex; align-items: center; justify-content: space-between; margin: 4px 6px 8px } #tFila > .acoes .bt { height: 34px; font-size: 13px } #tFila .mContinuar { padding: 6px }
+#tFila .mTira { opacity: 0 } #tFila .mLinha:hover .mTira, #tFila .mTira:focus-visible { opacity: 1 } .mLinha.alvo { box-shadow: inset 0 2px 0 var(--o) } #tRelacionados .mColunas { grid-auto-columns: 92% }
+.verso { display: block; width: 100%; padding: 8px 10px; font-size: 21px; line-height: 1.35; font-weight: 700; color: #8d847d; transition: color .2s } .verso:hover { color: #d6cfc9 } .verso.on { color: var(--t) } #tLetra .mTexto { font-size: 17px; padding: 0 10px } #tLetra .fraco { padding: 18px 10px 0; font-size: 12px }
+
+/* sugestões e diálogo */
+#formBusca { position: relative } #sugestoes { position: absolute; z-index: 8; top: 48px; left: 0; right: 0; min-width: 330px; padding: 6px; border-radius: 16px; background: #3a322d; color: var(--t); box-shadow: 0 14px 40px #000b } #sugestoes button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 4px 10px; border-radius: 10px } #sugestoes button:hover, #sugestoes .on { background: #4a3d35 } #sugestoes span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #sugestoes small { display: block; color: var(--s) } #sugestoes .mCapaP { width: 40px; height: 40px } #sugestoes svg { width: 16px }
+#veu { position: fixed; z-index: 10; inset: 0; background: #000a; display: grid; place-items: center } #dialogo { width: min(460px, calc(100vw - 40px)); max-height: calc(100vh - 60px); overflow-y: auto; padding: 22px; border-radius: 20px; background: #2a2522; display: grid; gap: 12px } #dialogo h2 { margin: 0; overflow-wrap: anywhere } #dialogo .campo { width: 100%; background: #1a1716 } #dialogo textarea { height: auto; padding: 12px 16px; border: 0; font: inherit; color: inherit; resize: vertical } #dialogo .acoes { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px }
+.mEscolhe { display: grid; gap: 2px; max-height: 320px; overflow-y: auto } .mEscolhe button { padding: 9px 12px; border-radius: 10px } .mEscolhe button:hover { background: #3a322d } .mEscolhe b, .mEscolhe small { display: block } .mEscolhe small { color: var(--s) }
+
+@media (max-width: 1180px) { #musica { grid-template-columns: auto minmax(0, 1fr) auto; padding: 8px 12px 0 } #mVolume { flex-basis: 64px } .mAlbum { display: none } .mDestaque { grid-template-columns: minmax(0, 1fr) } #tocando { padding: 6px 16px 12px; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(340px, 1.2fr) } }
+@media (max-width: 1000px) { #mRelogio, #mNaoGostei { display: none } }
+.heroi > * { flex-shrink: 0 } .heroi:has(.mSobre) { min-height: 290px }

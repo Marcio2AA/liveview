@@ -6,8 +6,10 @@
 <meta name="referrer" content="no-referrer">
 <title>LiveView</title>
 <link rel="stylesheet" href="estilo.css">
+<link rel="stylesheet" href="musica.css">
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 <script src="app.js" defer></script>
+<script src="musica.js" defer></script>
 </head>
 <body>
 <div id="fundo" aria-hidden="true"></div>
@@ -17,7 +19,7 @@
   <nav class="pilula" id="plataformas" aria-label="Plataformas"></nav>
   <button class="bt" id="irPlayer" hidden><i data-i="grade"></i><span>Player</span></button>
   <div id="versao" hidden><button class="bt forte" id="versaoBt"><i data-i="baixar"></i><span></span></button><button class="ic" id="versaoX" aria-label="Dispensar aviso" title="Dispensar aviso"><i data-i="fechar"></i></button></div>
-  <form id="formBusca" role="search"><i data-i="buscar"></i><input id="busca" autocomplete="off" spellcheck="false" aria-label="Buscar" placeholder=" "><button type="button" class="ic" id="limpaBusca" aria-label="Limpar a busca" title="Limpar a busca"><i data-i="fechar"></i></button></form>
+  <form id="formBusca" role="search"><i data-i="buscar"></i><input id="busca" autocomplete="off" spellcheck="false" aria-label="Buscar" placeholder=" "><button type="button" class="ic" id="limpaBusca" aria-label="Limpar a busca" title="Limpar a busca"><i data-i="fechar"></i></button><div id="sugestoes" role="listbox" aria-label="Sugestões" hidden></div></form>
   <button class="ic" id="atualizar" aria-label="Atualizar" title="Atualizar"><i data-i="atualizar"></i></button>
   <button class="bt" id="conta" aria-haspopup="menu"></button>
 </header>
@@ -75,7 +77,20 @@
   <div class="miniBarra"><button id="miniNome"><span id="miniFoto"></span><span></span></button>
     <button class="ic" id="miniPausa" aria-label="Pausar"><i></i></button><button class="ic" id="miniAbre" aria-label="Voltar ao player"><i data-i="cheia"></i></button><button class="ic" id="miniFecha" aria-label="Fechar tela"><i data-i="fechar"></i></button></div>
 </div>
+<section id="tocando" aria-label="Tocando agora" hidden>
+  <div id="tArte"><span id="tCapa"></span><h1 id="tTitulo"></h1><p id="tArtista"></p></div>
+  <div id="tLado"><div class="abas" role="tablist"><button role="tab" data-taba="fila">A seguir</button><button role="tab" data-taba="letra">Letra</button><button role="tab" data-taba="relacionados">Relacionados</button></div>
+    <div id="tFila" class="tAba"></div><div id="tLetra" class="tAba" hidden></div><div id="tRelacionados" class="tAba" hidden></div></div>
+</section>
+<footer id="musica" aria-label="Player de música" hidden>
+  <input type="range" id="mTempo" min="0" value="0" step="0.1" aria-label="Posição da música">
+  <div id="mBotoes"><button class="ic" id="mAnterior" aria-label="Anterior" title="Anterior"><i data-i="anterior"></i></button><button class="ic forte" id="mTocar" aria-label="Tocar ou pausar"><i></i></button><button class="ic" id="mProxima" aria-label="Próxima" title="Próxima"><i data-i="proxima"></i></button><span id="mRelogio"></span></div>
+  <div id="mFaixa"><button id="mCapa" aria-label="Abrir a fila e a letra"></button><div class="txt"><button id="mTitulo"></button><small id="mArtista"></small></div>
+    <button class="ic" id="mNaoGostei" aria-label="Não gostei" title="Não gostei"><i data-i="naogostei"></i></button><button class="ic" id="mGostei" aria-label="Gostei" title="Gostei"><i data-i="gostei"></i></button><button class="ic" id="mMenu" aria-label="Mais opções" title="Mais opções" aria-haspopup="menu"><i data-i="pontos"></i></button></div>
+  <div id="mLado"><button class="ic" id="mMudo" aria-label="Som"><i></i></button><input type="range" id="mVolume" min="0" max="100" aria-label="Volume da música"><button class="ic" id="mRepetir"><i></i></button><button class="ic" id="mAleatorio" aria-label="Aleatório" title="Aleatório"><i data-i="aleatorio"></i></button><button class="ic" id="mVideo" aria-label="Ver o vídeo" title="Ver o vídeo"><i data-i="clipe"></i></button><button class="ic" id="mAbre" aria-label="Fila e letra" title="Fila e letra"><i data-i="acima"></i></button><button class="ic" id="mFecha" aria-label="Fechar o player de música" title="Fechar"><i data-i="fechar"></i></button></div>
+</footer>
 <div id="menu" role="menu" hidden></div>
+<div id="veu" hidden><form id="dialogo" role="dialog" aria-modal="true"></form></div>
 <div id="aviso" role="status" hidden></div>
 </body>
 </html>
