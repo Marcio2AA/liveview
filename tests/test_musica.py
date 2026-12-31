@@ -87,7 +87,7 @@ def resposta(*ns, atual=0, mais="", radio=None, lista="PL1", abas=None) -> dict:
 class PonteFalsa(QObject):
     def __init__(self):
         super().__init__()
-        self.musica_mudou, self.agenda_estado, self._toca_na_atual = mock.Mock(), mock.Mock(), mock.Mock()
+        self.musica_mudou, self.junto_mudou, self.agenda_estado, self._toca_na_atual = (mock.Mock() for _ in range(4))
 
 
 class Base(unittest.TestCase):
@@ -359,6 +359,17 @@ class TocadorTests(Base):
         self.m.encerrar()
         self.assertEqual(self.config["music_volume"], 37)
 
+    def test_tocar_junto_e_guardado(self):
+        self.assertFalse(self.t.junto)
+        self.m.m_mus_junto(0, True)
+        self.m.m_mus_junto(0, True)
+        self.ponte.junto_mudou.assert_called_once()
+        self.m._envia()
+        self.assertTrue([d for n, d in self.saidas if n == "mus"][-1]["junto"])
+        self.m.encerrar()
+        self.assertTrue(self.config["music_with_live"])
+        self.assertTrue(modulo.Musica(self.ponte).t.junto)
+
     def test_temporizador(self):
         self.t.continuar = False
         self.lista(1, 2)
@@ -425,15 +436,17 @@ class ContaTests(Base):
 
 
 class UmSomTests(unittest.TestCase):
-    """As regras da Ponte: vídeo e música nunca tocam juntos."""
+    """As regras da Ponte: música e vídeo só tocam juntos numa live, com a opção ligada."""
 
-    def monta(self, ao_vivo, mudo=False):
+    def monta(self, ao_vivo, mudo=False, junto=False):
         slot = mock.Mock(occupied=True, _started=True, status="playing", plan=mock.Mock(is_live=ao_vivo), player=mock.Mock(paused=False))
         mv = mock.Mock(_muted=mudo, _volume=80)
         mv.selected_slot.return_value = slot
         mv._toggle_mute.side_effect = lambda: setattr(mv, "_muted", not mv._muted)
         p = mock.Mock(mv=mv, _mudo_pela_musica=False, _tinha_som=False)
-        p._devolve_som = lambda: Ponte._devolve_som(p)
+        p.musica.t.junto = junto
+        for nome in ("_devolve_som", "_live_junto", "musica_mudou"):
+            setattr(p, nome, getattr(Ponte, nome).__get__(p))
         return p, mv, slot
 
     def test_live_fica_muda_e_volta(self):
@@ -465,6 +478,66 @@ class UmSomTests(unittest.TestCase):
         slot.player.paused = False
         Ponte._um_som_so(p, slot)
         p.musica.pausa.assert_called_once()
+
+    def test_junto_a_live_segue_com_som(self):
+        p, mv, slot = self.monta(True, junto=True)
+        p.musica.tocando = True
+        p.musica_mudou(True)
+        self.assertFalse(mv._muted)
+        for mudo in (False, True, False):            # tirar e devolver o som da live não para a música
+            mv._muted = mudo
+            Ponte._um_som_so(p, slot)
+        p.musica.pausa.assert_not_called()
+
+    def test_junto_vale_so_para_live(self):
+        p, _mv, slot = self.monta(False, junto=True)
+        p.musica.tocando = True
+        p.musica_mudou(True)
+        slot.player.set_pause.assert_called_once_with(True)
+        slot.player.paused = True
+        Ponte._um_som_so(p, slot)
+        slot.player.paused = False
+        Ponte._um_som_so(p, slot)
+        p.musica.pausa.assert_called_once()
+
+    def test_abrir_outra_transmissao(self):
+        for junto, tipo, para in ((True, "live", False), (True, "video", True), (False, "live", True)):
+            with self.subTest(junto=junto, tipo=tipo):
+                p, mv, _s = self.monta(True, junto=junto)
+                mv.selected = 0
+                Ponte._carregando(p, 0, mock.Mock(kind=tipo))
+                self.assertEqual(p.musica.pausa.called, para)
+
+    def test_junto_trocar_da_live_para_um_video_pausa_a_musica(self):
+        p, _mv, live = self.monta(True, junto=True)
+        _p, _m, video = self.monta(False)
+        p.musica.tocando = True
+        Ponte._um_som_so(p, live)
+        Ponte._um_som_so(p, video)
+        p.musica.pausa.assert_called_once()
+
+    def test_mudar_a_opcao_com_a_musica_tocando(self):
+        p, mv, slot = self.monta(True)
+        p.musica.tocando = True
+        p.musica_mudou(True)
+        p.musica.t.junto = True
+        Ponte.junto_mudou(p)
+        self.assertFalse(mv._muted)
+        p.musica.t.junto = False
+        Ponte.junto_mudou(p)
+        self.assertTrue(mv._muted)
+        Ponte._um_som_so(p, slot)
+        p.musica.pausa.assert_not_called()
+        p.musica_mudou(False)
+        self.assertFalse(mv._muted)
+
+    def test_ligar_a_opcao_respeita_a_live_que_a_pessoa_calou(self):
+        p, mv, _s = self.monta(True, mudo=True)
+        p.musica.tocando = True
+        p.musica_mudou(True)
+        p.musica.t.junto = True
+        Ponte.junto_mudou(p)
+        self.assertTrue(mv._muted)
 
 
 if __name__ == "__main__":

@@ -235,9 +235,11 @@ eventos["mus-fila"] = l => { M.fila = l; if (M.aberto && M.aba === "fila") pinta
 eventos["mus-tempo"] = d => { M.dur = d.dur; if (!M.arrasta) M.pos = d.pos; pintaTempoMusica(); };
 function pintaTempoMusica() { faixa($("mTempo"), Math.min(M.pos, M.dur || M.pos), M.dur); $("mRelogio").textContent = `${relogio(M.pos)} / ${relogio(M.dur)}`; pintaVerso(); }
 function pintaMusica() {
-  const s = M.st, f = s && s.faixa, visivel = !!f && A.vista === "inicio";
+  const s = M.st, f = s && s.faixa, noInicio = A.vista === "inicio";
+  const visivel = !!f && (noInicio || (s.junto && !!A.sel && A.sel.aovivo && !A.st.cheia));      // tocando junto, a barra acompanha a live
   $("musica").hidden = !visivel; document.body.classList.toggle("comMusica", visivel);
-  $("tocando").hidden = !(visivel && M.aberto);
+  $("tocando").hidden = !(visivel && noInicio && M.aberto);
+  $("mMenu").hidden = $("mVideo").hidden = !noInicio;      // o menu ficaria atrás do vídeo, que é nativo
   if (!f) return;
   const k = JSON.stringify([f.capa, f.titulo, f.artistas, f.artista, f.album]);
   if ($("mFaixa").dataset.k !== k) {                    // refazer a cada estado faria a capa piscar
@@ -263,19 +265,22 @@ function marcaMusica() {
 }
 function menuDaMusica(ev) {
   const s = M.st, f = s.faixa;
-  abreMenu(ev.currentTarget, [...menuItem(f, null), { icone: "depois", nome: s.timer ? `Temporizador: ${s.timer === "fim" ? "fim da faixa" : s.timer + " min"}` : "Temporizador", faz: () => abreAjustes() }, { icone: "ajustes", nome: "Velocidade e qualidade", faz: () => abreAjustes() }]);
+  abreMenu(ev.currentTarget, [...menuItem(f, null), { icone: "depois", nome: s.timer ? `Temporizador: ${s.timer === "fim" ? "fim da faixa" : s.timer + " min"}` : "Temporizador", faz: () => abreAjustes() }, { icone: "ajustes", nome: "Velocidade e qualidade", faz: () => abreAjustes() },
+    { icone: "som", nome: s.junto ? "Deixar a live sem som" : "Tocar junto com a live", faz: () => manda("mus_junto", !s.junto) }]);
 }
 function abreAjustes() {
   const s = M.st, grupo = (nome, l, atual, faz) => [e("h2", {}, nome), e("div.opcoes", {}, l.map(([v, n]) => e("button.bt" + (v === atual ? ".forte" : ""), { type: "button", onclick: () => { faz(v); fechaDialogo(); } }, n)))];
   abreDialogo([...grupo("Temporizador", [[0, "Desligado"], [15, "15 min"], [30, "30 min"], [45, "45 min"], [60, "1 h"], ["fim", "Fim da faixa"]], s.timer === "fim" ? "fim" : s.timer ? -1 : 0, v => manda("mus_timer", v)),
     ...grupo("Velocidade", [.5, .75, 1, 1.25, 1.5, 2].map(v => [v, String(v).replace(".", ",") + "×"]), s.velocidade, v => manda("mus_velocidade", v)),
     ...grupo("Qualidade do som", [["alta", "Alta"], ["baixa", "Baixa (gasta menos dados)"]], s.qualidade, v => manda("mus_qualidade", v)),
+    ...grupo("Com uma live aberta", [[false, "Deixar a live sem som"], [true, "Tocar junto com a live"]], s.junto, v => manda("mus_junto", v)),
     e("div.acoes", {}, e("button.bt", { type: "button", onclick: fechaDialogo }, "Fechar"))]);
 }
 
 // ---- tocando agora: fila, letra e relacionados ----
 function abreTocando(sim) {
   sim = !!sim && !!(M.st && M.st.faixa);
+  if (sim && A.vista === "player") mostra("inicio");
   if (sim === M.aberto) return;
   M.aberto = sim; M.uidVisto = 0; if (sim) pintaFila(); pinta();
 }

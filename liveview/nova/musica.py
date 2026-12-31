@@ -46,6 +46,7 @@ class Tocador(QObject):
         except (TypeError, ValueError, OverflowError):
             self.volume = 80
         self.continuar = bool(s.get("music_autoplay", True))
+        self.junto = bool(s.get("music_with_live", False))   # toca com o som da live, em vez de deixá-la muda
         self.qualidade = "baixa" if s.get("music_quality") == "baixa" else "alta"
         self.mudo = False
         self.velocidade = 1.0
@@ -534,7 +535,7 @@ class Musica(QObject):
         t = self.t
         self.ponte.emite("mus", {
             "faixa": t.atual, "indice": t.i, "tocando": t.tocando, "carregando": t.carregando, "erro": t.erro, "volume": t.volume, "mudo": t.mudo,
-            "aleatorio": t.aleatorio, "repetir": t.repetir, "continuar": t.continuar, "qualidade": t.qualidade, "velocidade": t.velocidade,
+            "aleatorio": t.aleatorio, "repetir": t.repetir, "continuar": t.continuar, "junto": t.junto, "qualidade": t.qualidade, "velocidade": t.velocidade,
             "origem": t.origem, "infinita": bool(t.mais or t.continuar), "timer": "fim" if self._no_fim else max(1, round((self._ate - time.monotonic()) / 60)) if self._ate else 0})
         self._tempo_ant = ""
         self._envia_tempo()
@@ -604,7 +605,7 @@ class Musica(QObject):
         self._junta.stop()
         self._relogio.stop()
         t = self.t
-        config.save_settings({**config.load_settings(), "music_volume": t.volume, "music_autoplay": t.continuar, "music_quality": t.qualidade})
+        config.save_settings({**config.load_settings(), "music_volume": t.volume, "music_autoplay": t.continuar, "music_with_live": t.junto, "music_quality": t.qualidade})
         t.encerra()
 
     # ---- páginas -----------------------------------------------------------------------
@@ -762,6 +763,12 @@ class Musica(QObject):
     def m_mus_continuar(self, _id) -> None:
         self.t.continuar = not self.t.continuar
         self.mudou()
+
+    def m_mus_junto(self, _id, sim: bool) -> None:
+        if bool(sim) != self.t.junto:
+            self.t.junto = bool(sim)
+            self.ponte.junto_mudou()
+            self.mudou()
 
     def m_mus_qualidade(self, _id, q: str) -> None:
         self.t.muda_qualidade(q)
