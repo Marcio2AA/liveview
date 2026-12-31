@@ -33,7 +33,7 @@ optdepends=(
 )
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('786c2ce45f425eb8222398638cce5f419f661a5f66493a723aaa447b085f98bd')
+sha256sums=('a317ce3916da5ebaa92242285553625bd1a50af21a90e8889e298ac11344b8f6')
 
 build() {
   cd "$pkgname-$pkgver"
