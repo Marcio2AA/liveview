@@ -436,7 +436,7 @@ class ContaTests(Base):
 
 
 class UmSomTests(unittest.TestCase):
-    """As regras da Ponte: música e vídeo só tocam juntos numa live, com a opção ligada."""
+    """As regras da Ponte: música e vídeo só tocam juntos com a opção ligada."""
 
     def monta(self, ao_vivo, mudo=False, junto=False):
         slot = mock.Mock(occupied=True, _started=True, status="playing", plan=mock.Mock(is_live=ao_vivo), player=mock.Mock(paused=False))
@@ -445,7 +445,7 @@ class UmSomTests(unittest.TestCase):
         mv._toggle_mute.side_effect = lambda: setattr(mv, "_muted", not mv._muted)
         p = mock.Mock(mv=mv, _mudo_pela_musica=False, _tinha_som=False)
         p.musica.t.junto = junto
-        for nome in ("_devolve_som", "_live_junto", "musica_mudou"):
+        for nome in ("_devolve_som", "musica_mudou"):
             setattr(p, nome, getattr(Ponte, nome).__get__(p))
         return p, mv, slot
 
@@ -489,32 +489,33 @@ class UmSomTests(unittest.TestCase):
             Ponte._um_som_so(p, slot)
         p.musica.pausa.assert_not_called()
 
-    def test_junto_vale_so_para_live(self):
-        p, _mv, slot = self.monta(False, junto=True)
+    def test_junto_o_video_gravado_segue_com_som(self):
+        p, mv, slot = self.monta(False, junto=True)
         p.musica.tocando = True
         p.musica_mudou(True)
-        slot.player.set_pause.assert_called_once_with(True)
-        slot.player.paused = True
-        Ponte._um_som_so(p, slot)
-        slot.player.paused = False
-        Ponte._um_som_so(p, slot)
-        p.musica.pausa.assert_called_once()
+        slot.player.set_pause.assert_not_called()
+        for pausado in (True, False):                # pausar e voltar o vídeo não para a música
+            slot.player.paused = pausado
+            Ponte._um_som_so(p, slot)
+        p.musica.pausa.assert_not_called()
+        self.assertFalse(mv._muted)
+
+    def test_desligar_a_opcao_com_um_video_gravado(self):
+        for mudo in (False, True):                   # o vídeo com som pausa; o que já estava mudo segue
+            with self.subTest(mudo=mudo):
+                p, _mv, slot = self.monta(False, mudo=mudo)
+                p.musica.tocando = True
+                Ponte.junto_mudou(p)
+                self.assertEqual(slot.player.set_pause.called, not mudo)
+                p.musica.pausa.assert_not_called()
 
     def test_abrir_outra_transmissao(self):
-        for junto, tipo, para in ((True, "live", False), (True, "video", True), (False, "live", True)):
+        for junto, tipo, para in ((True, "live", False), (True, "video", False), (False, "live", True), (False, "video", True)):
             with self.subTest(junto=junto, tipo=tipo):
                 p, mv, _s = self.monta(True, junto=junto)
                 mv.selected = 0
                 Ponte._carregando(p, 0, mock.Mock(kind=tipo))
                 self.assertEqual(p.musica.pausa.called, para)
-
-    def test_junto_trocar_da_live_para_um_video_pausa_a_musica(self):
-        p, _mv, live = self.monta(True, junto=True)
-        _p, _m, video = self.monta(False)
-        p.musica.tocando = True
-        Ponte._um_som_so(p, live)
-        Ponte._um_som_so(p, video)
-        p.musica.pausa.assert_called_once()
 
     def test_mudar_a_opcao_com_a_musica_tocando(self):
         p, mv, slot = self.monta(True)

@@ -46,7 +46,7 @@ class Tocador(QObject):
         except (TypeError, ValueError, OverflowError):
             self.volume = 80
         self.continuar = bool(s.get("music_autoplay", True))
-        self.junto = bool(s.get("music_with_live", False))   # toca com o som da live, em vez de deixá-la muda
+        self.junto = bool(s.get("music_with_live", False))   # toca com o som da live ou do vídeo, em vez de um som por vez
         self.qualidade = "baixa" if s.get("music_quality") == "baixa" else "alta"
         self.mudo = False
         self.velocidade = 1.0
