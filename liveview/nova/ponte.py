@@ -253,21 +253,24 @@ class Ponte(QObject):
         elif not telas:
             self._relogio.stop()
 
-    # ---- um som de cada vez: vídeo e música nunca tocam juntos ------------------------
+    # ---- um som de cada vez: música e vídeo só tocam juntos numa live, se a pessoa escolher ----
+    def _live_junto(self, s) -> bool:
+        return bool(self.musica.t.junto and s.plan is not None and s.plan.is_live)
+
     def _um_som_so(self, s) -> None:
-        som = bool(s.occupied and s._started and s.status == "playing" and not s.player.paused and not self.mv._muted and self.mv._volume)
+        som = bool(s.occupied and s._started and s.status == "playing" and not s.player.paused and not self.mv._muted and self.mv._volume and not self._live_junto(s))
         if som and not self._tinha_som and self.musica.tocando:
             self.musica.pausa()
         self._tinha_som = som
 
     def musica_mudou(self, tocando: bool) -> None:
-        """A música começou ou parou: a live fica muda enquanto ela toca, e o vídeo gravado espera na pausa."""
+        """A música começou ou parou: a live fica muda enquanto ela toca (ou segue com som, na opção de tocar junto), e o vídeo gravado espera na pausa."""
         s = self.mv.selected_slot()
         if tocando and s.occupied and s._started and s.plan is not None:
             if not s.plan.is_live:
                 if not s.player.paused and s.status == "playing":
                     s.player.set_pause(True)
-            elif not self.mv._muted:
+            elif not self.mv._muted and not self._live_junto(s):
                 self.mv._toggle_mute()
                 self._mudo_pela_musica = True
         elif not tocando:
@@ -275,6 +278,14 @@ class Ponte(QObject):
         if tocando:
             self._tinha_som = True              # o player leva um instante para calar: isso não é um vídeo que começou
         self.agenda_estado()
+
+    def junto_mudou(self) -> None:
+        """A opção mudou com a música tocando: a live ganha ou perde o som na hora."""
+        s = self.mv.selected_slot()
+        if self.musica.t.junto:
+            self._devolve_som()
+        elif self.musica.tocando and s.occupied and s.plan is not None and s.plan.is_live:
+            self.musica_mudou(True)
 
     def _devolve_som(self) -> None:
         if self._mudo_pela_musica:
@@ -849,9 +860,10 @@ class Ponte(QObject):
         self.emite("conta", {"plataforma": plataforma})
 
     # ---- chat --------------------------------------------------------------------
-    def _carregando(self, tela: int, _req) -> None:
+    def _carregando(self, tela: int, req) -> None:
         if tela == self.mv.selected:
-            self.musica.pausa()
+            if not (self.musica.t.junto and req.kind == "live"):
+                self.musica.pausa()
             self._devolve_som()
         self._fecha_conversa(tela)
         self._mostra_conversa()

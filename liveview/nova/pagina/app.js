@@ -796,7 +796,8 @@ function liga() {
   new ResizeObserver(() => { if (grudado) gruda(); }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (!logado() || document.hidden) return; if (A.pagina.tipo === "inscricoes") { if (A.vista === "inicio") renova(); } else carregaSeguidos(); }, 60000);
 }
-new QWebChannel(qt.webChannelTransport, async canal => {
+// só depois do musica.js: o canal pode responder entre um arquivo e outro, e a página abriria vazia
+addEventListener("DOMContentLoaded", () => new QWebChannel(qt.webChannelTransport, async canal => {
   ponte = canal.objects.ponte;
   ponte.evento.connect((nome, json) => eventos[nome] && eventos[nome](JSON.parse(json)));
   liga();
@@ -808,4 +809,4 @@ new QWebChannel(qt.webChannelTransport, async canal => {
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
   else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? ({ twitch: "https://www.twitch.tv/videos/", kick: "https://kick.com/" }[a.plataforma] || "https://youtu.be/") + a.alvo : a.alvo });
-});
+}));

@@ -27,5 +27,13 @@ class PaginaTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout[-1500:] + p.stderr[-1500:])
 
 
+class OrdemTests(unittest.TestCase):
+    def test_a_ponte_so_liga_com_todos_os_arquivos_carregados(self):
+        """O canal pode responder antes de o musica.js chegar; a página abriria vazia."""
+        app = (RAIZ / "liveview" / "nova" / "pagina" / "app.js").read_text(encoding="utf-8")
+        self.assertEqual(app.count("new QWebChannel("), 1)
+        self.assertIn('addEventListener("DOMContentLoaded", () => new QWebChannel(', app)
+
+
 if __name__ == "__main__":
     unittest.main()

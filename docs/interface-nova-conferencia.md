@@ -174,7 +174,8 @@ Com uma conta real foram conferidos Gostei, criar playlist e adicionar músicas,
 | Ver o clipe no player de vídeo | `nova/musica.py` | sim |
 | Gostei, Não gostei, salvar na biblioteca e inscrição no artista | `nova/musica.py` | sim |
 | Criar, editar e apagar playlist; adicionar, tirar e mover músicas | `nova/musica.py` | sim |
-| Música e vídeo nunca tocam juntos | `nova/ponte.py` | sim |
+| Um som de cada vez: a live fica muda e o vídeo gravado pausa | `nova/ponte.py` | sim |
+| Opção de tocar a música junto com a live | `nova/ponte.py`, `nova/musica.py` | sim |
 | Teclado e teclas de mídia | `nova/janela.py`, `nova/pagina/musica.js` | sim |
 
 ## Player

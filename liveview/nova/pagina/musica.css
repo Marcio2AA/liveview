@@ -1,6 +1,6 @@
 /* YouTube Music, dentro da aba YouTube */
 #secoesMusic { display: flex; gap: 22px; margin: 14px 0 2px; padding: 0 16px; border-bottom: 1px solid #ffffff1f } #secoesMusic[hidden] { display: none } #secoesMusic button { height: 38px; font-weight: 700; color: #a39b94; border-bottom: 3px solid transparent } #secoesMusic button:hover { color: var(--t) } #secoesMusic .on { color: var(--t); border-color: var(--o) }
-.comMusica #inicio { padding-bottom: 110px } .comMusica #inicio.comMini { padding-bottom: 370px } .comMusica #mini { bottom: 100px } .comMusica #aviso { bottom: 100px; z-index: 11 }
+.comMusica #inicio { padding-bottom: 110px } .comMusica #inicio.comMini { padding-bottom: 370px } .comMusica #mini { bottom: 100px } .comMusica #aviso { bottom: 100px; z-index: 11 } .comMusica #player { bottom: 82px } .barraSome #musica { display: none } .barraSome.comMusica #player { bottom: 0 }
 .mLink { display: inline; color: inherit; max-width: 100% } .mLink:hover { color: #ff9a4d; text-decoration: underline }
 .mE { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px; border-radius: 3px; background: #a39b94; color: var(--f); font-size: 10px; font-weight: 800; vertical-align: 1px }
 .mPagina { padding-top: 14px } #cabeca .assuntos { margin-top: 12px } .mPagina .cabH2 h2 { font-size: 20px } .mPagina .cabH2 .bt { height: 36px; padding: 0 14px; font-size: 13px }
