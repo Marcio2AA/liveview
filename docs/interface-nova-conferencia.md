@@ -152,11 +152,11 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 
 ## YouTube Music
 
-As ações de conta foram testadas com respostas simuladas; falta conferir com uma conta real.
+Com uma conta real foram conferidos Gostei, criar playlist e adicionar músicas, além da leitura da Biblioteca e do Histórico; as outras ações de conta só foram testadas com respostas simuladas.
 
 | Função | Onde está hoje | Na interface nova |
 |---|---|---|
-| Aba na barra do topo; a última aba usada volta ao abrir o app | `nova/ponte.py`, `nova/pagina/musica.js` | sim |
+| Seção "YouTube Music" na aba YouTube; a última usada volta ao abrir o app | `nova/ponte.py`, `nova/pagina/musica.js` | sim |
 | Início com assuntos, carregando mais ao rolar | `platforms/ytmusic.py` | sim |
 | Explorar: lançamentos, momentos e gêneros, podcasts | `platforms/ytmusic.py` | sim |
 | Paradas com escolha do país | `platforms/ytmusic.py` | sim |

@@ -1,6 +1,8 @@
 # YouTube Music: como a aba funciona
 
-Verificado em 31/12/2026, sem conta, contra o serviço real. As ações de conta seguem o que o site envia e só foram testadas com respostas simuladas.
+Fica na aba YouTube, ao lado de "Assistir mais tarde". Verificado em 31/12/2026 contra o serviço real, sem conta e, só para leitura, com uma conta (canal de marca). Gostei, criar playlist e adicionar músicas foram conferidos no app; as outras ações de conta só foram testadas com respostas simuladas.
+
+Com conta, a Biblioteca vem com duas abas, "Biblioteca" e "Envios": só a que traz `selected` tem conteúdo. Nas playlists da própria conta, o botão de tocar vem sem a lista, que sai do endereço (`VL…`).
 
 ## Protocolo
 

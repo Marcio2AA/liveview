@@ -1,5 +1,5 @@
 "use strict";
-// Aba YouTube Music. Usa as peças do app.js (e, ic, fundo, pede, manda, abreMenu, avisa…) e guarda o próprio estado em M.
+// YouTube Music, seção da aba YouTube. Usa as peças do app.js (e, ic, fundo, pede, manda, abreMenu, avisa…) e guarda o próprio estado em M.
 const M = { st: null, fila: [], pos: 0, dur: 0, arrasta: false, arrastaVol: false, aberto: false, aba: "fila", letra: null, relacionados: null };
 const SECOES_MUSIC = [["vitrine", "Início"], ["explorar", "Explorar"], ["biblioteca", "Biblioteca"], ["ouvidas", "Histórico"]];
 const ABAS_BIBLIOTECA = [["playlists", "Playlists"], ["musicas", "Músicas"], ["albuns", "Álbuns"], ["artistas", "Artistas"], ["inscricoes", "Inscrições"], ["podcasts", "Podcasts"]];
@@ -39,7 +39,7 @@ async function carregaMusica(p, meu) {
     p.tipo === "biblioteca" && naConta() && e("button.bt.forte", { onclick: () => dialogoPlaylist() }, ic("mais"), "Nova playlist"))];
   if (p.tipo === "biblioteca" && naConta()) cab.push(e("div.secoes.assuntos", {}, ABAS_BIBLIOTECA.map(([k, n]) => e("button" + (k === p.aba ? ".on" : ""), { onclick: () => { p.aba = k; carrega(); } }, n))));
   $("cabeca").replaceChildren(...cab);
-  if ((p.tipo === "biblioteca" || p.tipo === "ouvidas") && !naConta()) { pronto(); return $("corpo").replaceChildren(convite("youtube", p.tipo === "ouvidas" ? "Entre para ver o que você ouviu." : "Entre para ver suas playlists, músicas, álbuns e artistas. É a mesma conta da aba YouTube.")); }
+  if ((p.tipo === "biblioteca" || p.tipo === "ouvidas") && !naConta()) { pronto(); return $("corpo").replaceChildren(convite("youtube", p.tipo === "ouvidas" ? "Entre para ver o que você ouviu." : "Entre para ver suas playlists, músicas, álbuns e artistas.")); }
   $("corpo").replaceChildren(e("div.vazio", {}, "Carregando…")); $("atualizar").disabled = true;
   try {
     const d = p.tipo === "busca" ? await pede("mus_busca", p.termo, p.filtro || "") : await pede("mus_pagina", p.tipo, p.tipo === "biblioteca" ? p.aba : p.ref || "", p.params || "");

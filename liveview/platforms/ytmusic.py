@@ -33,6 +33,7 @@ FILTROS = (("musicas", "Músicas", "EgWKAQIIAWoSEAUQCRADEAoQBBAQEBUQDhAR"), ("vi
            ("comunidade", "Playlists da comunidade", "EgeKAQQoAEABahIQBRAJEAMQChAEEBAQFRAOEBE%3D"),
            ("podcasts", "Podcasts", "EgWKAQJQAWoSEAUQCRADEAoQBBAQEBUQDhAR"), ("episodios", "Episódios", "EgWKAQJIAWoSEAUQCRADEAoQBBAQEBUQDhAR"),
            ("perfis", "Perfis", "EgWKAQJYAWoSEAUQCRADEAoQBBAQEBUQDhAR"))
+MIX_SEM_PAGINA = re.compile(r"VLRD(EM|AM)")          # rádios salvos na biblioteca: o endereço deles responde vazio
 PRIVACIDADES = ("PRIVATE", "UNLISTED", "PUBLIC")
 
 
@@ -232,6 +233,8 @@ def itens_de(conteudo) -> list[dict]:
         for chave, le in _LEITORES.items():
             if isinstance(c.get(chave), dict):
                 item = le(c[chave])
+                if item and not item.get("id") and MIX_SEM_PAGINA.match(str(item.get("ref") or "")):
+                    item.update(tipo="mix", toca=item.get("toca") or item["ref"][2:], ref="", params="")      # clicar toca
                 if item:
                     saida.append(item)
         if isinstance(c.get("musicNavigationButtonRenderer"), dict):
@@ -244,8 +247,8 @@ def itens_de(conteudo) -> list[dict]:
 def _continua(no: dict, conteudo=None) -> str:
     """Ficha da próxima página; o site usa dois formatos."""
     for c in no.get("continuations") or []:
-        for v in c.values():
-            if isinstance(v, dict) and v.get("continuation"):
+        for k, v in c.items():
+            if k != "reloadContinuationData" and isinstance(v, dict) and v.get("continuation"):      # essa recarrega a mesma lista
                 return str(v["continuation"])
     for c in reversed(conteudo if conteudo is not None else no.get("contents") or no.get("items") or []):
         if isinstance(c, dict) and "continuationItemRenderer" in c:
@@ -391,7 +394,10 @@ def pagina(data: dict) -> dict:
     if duas:
         lista = _d(duas, "secondaryContents", "sectionListRenderer")
     else:
-        lista = _d(_find_first(contents, "tabRenderer") or {}, "content", "sectionListRenderer") or _d(contents, "sectionListRenderer")
+        # com conta, a Biblioteca traz duas abas ("Biblioteca" e "Envios"): só a escolhida tem conteúdo
+        abas = [_d(a, "tabRenderer") for v in contents.values() if isinstance(v, dict) for a in v.get("tabs") or []]
+        aba = next((a for a in abas if a.get("selected")), abas[0] if abas else {})
+        lista = _d(aba, "content", "sectionListRenderer") or _d(contents, "sectionListRenderer")
     blocos = lista.get("contents") or []
     pag = {"cab": cabecalho(data), "secoes": secoes(blocos), "mais": _continua(lista, blocos), "assuntos": [], "paises": _paises(data), "aviso": ""}
     nuvem = _find_first(lista.get("header") or {}, "chipCloudRenderer")
@@ -560,8 +566,8 @@ class MusicClient(YouTubeClient):
     # -- leitura -------------------------------------------------------------------
     def navega(self, ref: str, params: str = "") -> dict:
         pag = pagina(self._pede("browse", {"browseId": ref, **({"params": params} if params else {})}))
-        if ref.startswith("MPSP") and not pag["cab"].get("lista"):
-            pag["cab"]["lista"] = ref[4:]               # o podcast é uma playlist com outro prefixo
+        if pag["cab"].get("tipo") == "lista" and not pag["cab"]["lista"]:      # nas playlists da própria conta, o botão de tocar vem sem ela
+            pag["cab"]["lista"] = ref[4:] if ref.startswith("MPSP") else ref[2:] if ref.startswith("VL") else ""
         return pag
 
     def paradas(self, pais: str = "") -> dict:

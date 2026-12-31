@@ -132,7 +132,8 @@ function pinta() {
   $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1) || M.aberto || !$("veu").hidden; $("inicio").classList.toggle("comMini", st.telas.length > 0);
   $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
   pintaConta(); pintaVersao(st.atualizacao);
-  $("plataformas").replaceChildren(...A.plataformas.map(p => e("button" + (p.id === A.plataforma ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === A.plataforma ? "true" : null }, p.nome)));
+  const plat = A.plataforma === "music" ? "youtube" : A.plataforma;      // o YouTube Music é uma seção da aba YouTube
+  $("plataformas").replaceChildren(...A.plataformas.filter(p => p.id !== "music").map(p => e("button" + (p.id === plat ? ".on" : ""), { onclick: () => vaiPara(p.id), "aria-current": p.id === plat ? "true" : null }, p.nome)));
   if (sel) {
     const video = !sel.aovivo, parado = sel.estado === "paused" || sel.estado === "ended", espera = sel.estado === "waiting", abrindo = espera || sel.estado === "resolving" || sel.estado === "loading";
     for (const id of ["pausar", "miniPausa"]) { icone($(id).firstElementChild, parado ? "play" : "pausa"); $(id).disabled = !sel.pronta; }
@@ -249,12 +250,17 @@ function abrePagina(p) {
   $("inicio").scrollTop = g.rolagem; if (p.tipo === "seguindo") pintaSeguindo(); marcaTocando(); if (LISTAS[p.tipo]) renova();
 }
 function entra(p) {
-  guarda(); A.trilha.push(A.pagina); abrePagina(p);
+  guarda(); trocaPlataforma(p.plataforma || A.plataforma); A.trilha.push(A.pagina); abrePagina(p);
 }
 function pintaSecoes() {
   const atual = { categoria: "categorias" }[A.pagina.tipo] || A.pagina.tipo;
-  $("secoes").replaceChildren(...(A.plataforma === "music" ? SECOES_MUSIC : A.plataforma === "youtube" ? [["vitrine", "Início"], ["inscricoes", "Inscrições"], ["historico", "Histórico"], ["depois", "Assistir mais tarde"]] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) =>
-    e("button" + (tipo === atual ? ".on" : ""), { "aria-current": tipo === atual ? "page" : null, onclick: () => tipo === "vitrine" ? vaiPara(A.plataforma) : A.pagina.tipo !== tipo && entra({ tipo, plataforma: A.plataforma }) }, nome)));
+  const music = A.plataforma === "music", yt = music || A.plataforma === "youtube", p = yt ? "youtube" : A.plataforma;
+  $("secoesMusic").hidden = !music;
+  if (music) $("secoesMusic").replaceChildren(...SECOES_MUSIC.map(([tipo, nome]) => e("button" + (tipo === atual ? ".on" : ""), { "aria-current": tipo === atual ? "page" : null, onclick: () => tipo === "vitrine" ? vaiPara("music") : A.pagina.tipo !== tipo && entra({ tipo, plataforma: "music" }) }, nome)));
+  $("secoes").replaceChildren(...(yt ? [["vitrine", "Início"], ["inscricoes", "Inscrições"], ["historico", "Histórico"], ["depois", "Assistir mais tarde"], ["music", "YouTube Music"]] : [["vitrine", "Em alta"], ["categorias", "Categorias"], ["seguindo", "Seguindo"]]).map(([tipo, nome]) => {
+    const on = music ? tipo === "music" : tipo === atual;
+    return e("button" + (on ? ".on" : ""), { "aria-current": on ? "page" : null, onclick: () => tipo === "music" ? vaiPara("music") : tipo === "vitrine" ? vaiPara(p) : (music || A.pagina.tipo !== tipo) && entra({ tipo, plataforma: p }) }, nome);
+  }));
 }
 function volta() { const p = A.trilha.pop(); if (p) { guarda(); trocaPlataforma(p.plataforma); abrePagina(p); } }
 function abreCanal(plataforma, ref) {

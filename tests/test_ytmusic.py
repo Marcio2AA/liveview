@@ -74,6 +74,24 @@ class LeituraTests(unittest.TestCase):
         self.assertFalse(p["secoes"])
         self.assertIn("login", p["aviso"])
 
+    def test_biblioteca_com_conta_tem_duas_abas(self):
+        def aba(sel, lista): return {"tabRenderer": {"selected": sel, "content": {"sectionListRenderer": lista}}}
+        cartao = {"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Minha", "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPLx"}}}]},
+                                              "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPLx"}}}}
+        nova = {"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Nova playlist"}]}, "navigationEndpoint": {"createPlaylistEndpoint": {}}}}
+        cheia = aba(True, {"contents": [{"gridRenderer": {"items": [nova, cartao]}}]})
+        vazia = aba(False, {"continuations": [{"reloadContinuationData": {"continuation": "R"}}]})
+        for abas in ([cheia, vazia], [vazia, cheia]):
+            p = ym.pagina({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": abas}}})
+            self.assertEqual([i["ref"] for s in p["secoes"] for i in s["itens"]], ["VLPLx"])
+            self.assertEqual(p["mais"], "")
+        self.assertEqual(ym.pagina({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [vazia]}}})["mais"], "")      # recarregar não é continuar
+
+    def test_mix_salvo_toca_em_vez_de_abrir(self):
+        ponto = {"browseEndpoint": {"browseId": "VLRDEMabc"}}
+        i = ym.itens_de([{"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "Mix", "navigationEndpoint": ponto}]}, "navigationEndpoint": ponto}}])[0]
+        self.assertEqual((i["tipo"], i["ref"], i["toca"]), ("mix", "", "RDEMabc"))
+
     def test_fila(self):
         f = ym.fila(le("next"))
         self.assertTrue(f["mais"] and f["abas"]["letra"] and f["abas"]["relacionados"])
@@ -166,6 +184,12 @@ class PedidosTests(unittest.TestCase):
             self.assertRaises(ValueError, errado)
         c.innertube.return_value = {"status": "STATUS_FAILED"}
         self.assertRaises(YouTubeAPIError, lambda: c.adiciona("PLn", "v"))
+
+    def test_playlist_da_conta_ganha_a_lista_do_endereco(self):
+        d = le("playlist")
+        ym._find_first(d, "musicResponsiveHeaderRenderer")["buttons"] = []
+        _yt, c = self.cliente(True, d)
+        self.assertEqual(c.navega("VLPLminha")["cab"]["lista"], "PLminha")
 
     def test_podcast_ganha_a_lista_do_endereco(self):
         _yt, c = self.cliente(False, le("podcast"))

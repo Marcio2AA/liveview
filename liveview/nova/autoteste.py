@@ -2,7 +2,7 @@
 
 Abre a janela com uma plataforma de mentira (sem rede e sem as contas do usuário), espera a página
 desenhar os cartões e, com um vídeo local, clica em um deles e confere se a imagem aparece no lugar
-que a página pediu. Depois abre a aba YouTube Music, toca o mesmo arquivo só com áudio e confere a barra
+que a página pediu. Depois abre o YouTube Music, toca o mesmo arquivo só com áudio e confere a barra
 e a fila. Roda no CI e nos pacotes de Linux, Windows e macOS.
 """
 
@@ -122,8 +122,9 @@ def _testa(midia: str, r: dict) -> None:
             espera("imagem do vídeo", imagem)
             js("document.getElementById('fecharTela').click()")
             espera("fechar a tela", lambda: mv.is_empty() and not mv.isVisible())
-        r["etapa"] = "aba YouTube Music"
-        js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")
+        r["etapa"] = "YouTube Music"
+        js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")       # YouTube
+        js("[...document.querySelectorAll('#secoes button')].at(-1).click()")            # YouTube Music
         espera("músicas na página", lambda: js("document.querySelectorAll('.mLinha').length") == 3)
         if midia:
             t = janela.ponte.musica.t
