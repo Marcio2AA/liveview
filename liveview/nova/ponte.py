@@ -30,6 +30,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from . import itens, youtube
 from .conversa import Conversa
 from .historico import HistoricoYouTube
+from .musica import Musica
 from .seguir import SeguirNoNavegador
 from .sobre_video import SobreVideo
 
@@ -112,6 +113,8 @@ class Ponte(QObject):
             # a gravação de uma live ainda no ar abriria no fim: o mpv só respeita um início explícito
             if initial and a[2].kind == "vod":
                 start_pos = 0.6
+            if initial:
+                start_pos = self._comecar_em.pop(a[2].key(), start_pos)
             resolve(*a, initial=initial, start_pos=start_pos, **k)
 
         mv._run_resolve = resolve_do_inicio
@@ -157,6 +160,9 @@ class Ponte(QObject):
 
         self.toastRequested.connect(self.aviso)
         self.loginRequested.connect(lambda p: self.m_entrar(0, p))
+        self.musica = Musica(self)
+        self._mudo_pela_musica = self._tinha_som = False
+        self._comecar_em: dict[str, float] = {}            # vídeo aberto pela música -> segundo em que ela estava
         self.sobre = SobreVideo(self)
         self.sobre.gostei.rated.connect(lambda v, g, n: self.emite("avaliou", {"id": v, "gostei": g, "curtidas": n}))
 
@@ -203,7 +209,8 @@ class Ponte(QObject):
                 "detalhe": detalhe}
 
     def _contas(self) -> dict:
-        return {k: self._conta(ad) for k, ad in self.adaptadores.items()}
+        contas = {k: self._conta(ad) for k, ad in self.adaptadores.items()}
+        return {**contas, "music": contas.get("youtube")}          # o YouTube Music é a mesma conta
 
     def _envia_estado(self) -> None:
         mv, telas = self.mv, []
@@ -235,7 +242,8 @@ class Ponte(QObject):
             "marcaAnuncio": self._marca_anuncio, "anuncios": self._trechos_de_anuncio(s),
         }
         r = s.request if s.occupied else None
-        self.janela.titulo((r.channel or r.channel_slug or r.title) if r else "")
+        self.janela.titulo((r.channel or r.channel_slug or r.title) if r else self.musica.titulo())
+        self._um_som_so(s)
         texto = json.dumps(dados, ensure_ascii=False)
         if texto != self._estado_ant:
             self._estado_ant = texto
@@ -244,6 +252,37 @@ class Ponte(QObject):
             self._relogio.start()
         elif not telas:
             self._relogio.stop()
+
+    # ---- um som de cada vez: vídeo e música nunca tocam juntos ------------------------
+    def _um_som_so(self, s) -> None:
+        som = bool(s.occupied and s._started and s.status == "playing" and not s.player.paused and not self.mv._muted and self.mv._volume)
+        if som and not self._tinha_som and self.musica.tocando:
+            self.musica.pausa()
+        self._tinha_som = som
+
+    def musica_mudou(self, tocando: bool) -> None:
+        """A música começou ou parou: a live fica muda enquanto ela toca, e o vídeo gravado espera na pausa."""
+        s = self.mv.selected_slot()
+        if tocando and s.occupied and s._started and s.plan is not None:
+            if not s.plan.is_live:
+                if not s.player.paused and s.status == "playing":
+                    s.player.set_pause(True)
+            elif not self.mv._muted:
+                self.mv._toggle_mute()
+                self._mudo_pela_musica = True
+        elif not tocando:
+            self._devolve_som()
+        if tocando:
+            self._tinha_som = True              # o player leva um instante para calar: isso não é um vídeo que começou
+        self.agenda_estado()
+
+    def _devolve_som(self) -> None:
+        if self._mudo_pela_musica:
+            self._mudo_pela_musica = False
+            if self.mv._muted:
+                self.mv._muted = False
+                self.mv._apply_audio_routing()
+                self.agenda_estado()
 
     def _envia_tempo(self) -> None:
         s = self.mv.selected_slot()
@@ -258,7 +297,7 @@ class Ponte(QObject):
 
     # ---- entrada ---------------------------------------------------------------
     def chamar(self, metodo: str, argumentos: str, ident: int) -> None:
-        fn = getattr(self, "m_" + metodo, None)
+        fn = getattr(self, "m_" + metodo, None) or getattr(self.musica, "m_" + metodo, None)
         try:
             args = json.loads(argumentos) if argumentos else []
             if fn is None:
@@ -302,8 +341,9 @@ class Ponte(QObject):
         abrir, self._abrir = self._abrir, None
         self._responde(ident, {
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
-            "plataforma": s.get("last_platform") if s.get("last_platform") in self.adaptadores else "kick",
-            "plataformas": [{"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()],
+            "plataforma": s.get("last_platform") if s.get("last_platform") in (*self.adaptadores, "music") else "kick",
+            "plataformas": [*({"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()),
+                            {"id": "music", "nome": "YouTube Music", "cor": self.adaptadores["youtube"].color}],
             "largura": s.get("nova_chat_largura"), "semTopo": bool(s.get("nova_sem_topo")),
             "contas": self._contas(), "ordens": itens.ORDENS,
             "idiomas": [[v, n] for n, v in LANGUAGES], "idiomasDestaque": [[v, n] for n, v in LANG_OPTIONS],
@@ -314,6 +354,7 @@ class Ponte(QObject):
         self._estado_ant = ""
         self.agenda_estado()
         QTimer.singleShot(1200, self._le_salvos)
+        self.musica.reenvia()
         self._mostra_conversa()          # a página pode ter sido recarregada com uma live aberta
         for i, p in enumerate(self.adaptadores):
             QTimer.singleShot(600 + 700 * i, lambda p=p: self._valida_sessao(p))
@@ -479,6 +520,7 @@ class Ponte(QObject):
         self.agenda_estado()
 
     def m_mudo(self, _id) -> None:
+        self._mudo_pela_musica = False             # a escolha agora é da pessoa
         self.mv._toggle_mute()
         self.agenda_estado()
 
@@ -708,6 +750,7 @@ class Ponte(QObject):
 
     # contas
     def m_entrar(self, _id, plataforma: str) -> None:
+        plataforma = "youtube" if plataforma == "music" else plataforma
         QTimer.singleShot(0, lambda: self._login(plataforma))   # exec() fora da chamada da interface
 
     def _login(self, plataforma: str) -> None:
@@ -736,6 +779,7 @@ class Ponte(QObject):
         self.aviso(f"Conectado ao {ad.name} como {ad.display_name()}" + (f" · {detalhe}" if detalhe else ""))
 
     def m_sair(self, _id, plataforma: str) -> None:
+        plataforma = "youtube" if plataforma == "music" else plataforma
         self.adaptadores[plataforma].logout()
         self._conta_mudou(plataforma)
         self.aviso(f"Você saiu da conta {self.adaptadores[plataforma].name}.")
@@ -801,10 +845,14 @@ class Ponte(QObject):
             self.historico.limpa()
             self._le_salvos()
             self.sobre.gostei.invalidate()
+            self.musica.conta_mudou()
         self.emite("conta", {"plataforma": plataforma})
 
     # ---- chat --------------------------------------------------------------------
     def _carregando(self, tela: int, _req) -> None:
+        if tela == self.mv.selected:
+            self.musica.pausa()
+            self._devolve_som()
         self._fecha_conversa(tela)
         self._mostra_conversa()
         self._envia_tempo()
@@ -985,6 +1033,7 @@ class Ponte(QObject):
             t.stop()
         self._navegador.para()
         self.sobre.encerrar()
+        self.musica.encerrar()
         if self._stats is not None:
             self._stats.hide()
         config.save_settings({**config.load_settings(), "volume": self.mv._volume})

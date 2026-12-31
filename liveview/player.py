@@ -107,13 +107,15 @@ class MpvController(QObject):
         return bool(self._connected and self._proc is not None and self._proc.poll() is None)
 
     def start(self, wid: int, *, user_agent: str = "Mozilla/5.0", referrer: str = "",
-              headers: dict[str, str] | None = None) -> None:
+              headers: dict[str, str] | None = None, so_audio: bool = False) -> None:
         """Inicia o mpv embutido na janela X11 `wid`. Lança RuntimeError se falhar.
 
         O mpv é iniciado sem nenhuma interação própria: sem menu de contexto no
         botão direito, sem atalhos de teclado/mouse e sem OSC. Todo o controle
         (play/pause, volume, qualidade, velocidade) é feito pela UI do LiveView.
+        Com `so_audio` (YouTube Music) não há janela nem imagem, e o `wid` é ignorado.
         """
+        wid = 0 if so_audio else wid
         cfg = (user_agent or "Mozilla/5.0", referrer or "", tuple(sorted((headers or {}).items())))
         if self.is_running() and self._wid == int(wid) and self._cfg == cfg:
             self._ensure_observing()
@@ -122,7 +124,7 @@ class MpvController(QObject):
         self._stopping = False
         self._wid = int(wid)
         self._cfg = cfg
-        if not self._wid:
+        if not self._wid and not so_audio:
             raise RuntimeError("Janela de vídeo ainda não está pronta.")
 
         mpv_bin = self.find_mpv()
@@ -137,7 +139,7 @@ class MpvController(QObject):
 
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET")}
         env["XDG_SESSION_TYPE"] = "x11"
-        if not env.get("DISPLAY"):
+        if not env.get("DISPLAY") and not so_audio:
             raise RuntimeError("DISPLAY não definido: o player embutido precisa de uma sessão X11/XWayland.")
 
         ua, referrer, hdr_items = cfg
@@ -147,11 +149,8 @@ class MpvController(QObject):
             "--no-terminal",
             "--idle=yes",
             "--keep-open=yes",
-            "--force-window=yes",
-            "--vo=gpu",
-            "--gpu-context=x11egl",
-            "--hwdec=auto-safe",
-            f"--wid={self._wid}",
+            *(("--force-window=no", "--vid=no", "--audio-display=no") if so_audio else (
+                "--force-window=yes", "--vo=gpu", "--gpu-context=x11egl", "--hwdec=auto-safe", f"--wid={self._wid}")),
             f"--input-ipc-server={self._sock_path}",
             f"--log-file={self._log_path}",
             "--msg-level=all=warn",

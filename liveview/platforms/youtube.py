@@ -519,6 +519,12 @@ def _parse_channel_header(data: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 class YouTubeClient:
+    # o YouTube Music (`ytmusic.py`) fala o mesmo protocolo, com outro endereço e outro nome de cliente
+    ORIGEM = ORIGIN
+    CLIENTE, CLIENTE_ID = "WEB", "1"
+    CV_RESERVA = FALLBACK_CV
+    ARQUIVO_BOOT = "youtube_boot.json"
+
     def __init__(self) -> None:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"})
@@ -536,7 +542,7 @@ class YouTubeClient:
 
     # -- bootstrap (chave, versão do client, visitor, STS) -------------------------
     def _boot_file(self) -> Path:
-        return config.cache_dir() / "youtube_boot.json"
+        return config.cache_dir() / self.ARQUIVO_BOOT
 
     def _load_boot_cache(self) -> dict | None:
         try:
@@ -561,7 +567,7 @@ class YouTubeClient:
             return cached
         boot: dict = {}
         try:
-            html = self.session.get(ORIGIN + "/?hl=pt-BR&gl=BR", timeout=25).text
+            html = self.session.get(self.ORIGEM + "/?hl=pt-BR&gl=BR", timeout=25).text
             m = re.search(r"ytcfg\.set\((\{.*?\})\);", html)
             if m:
                 cfg = json.loads(m.group(1))
@@ -576,16 +582,16 @@ class YouTubeClient:
                         "key": key, "cv": cv, "visitor": visitor,
                         "sts": int(cfg.get("STS") or FALLBACK_STS),
                         "ctx": {"client": {"hl": hl, "gl": gl, "visitorData": visitor,
-                                           "clientName": "WEB", "clientVersion": cv}},
+                                           "clientName": self.CLIENTE, "clientVersion": cv}},
                         "ts": time.time(),
                     }
         except Exception:  # noqa: BLE001
             boot = {}
         if not boot:
             boot = {
-                "key": FALLBACK_KEY, "cv": FALLBACK_CV, "visitor": "", "sts": FALLBACK_STS,
-                "ctx": {"client": {"hl": "pt", "gl": "BR", "visitorData": "", "clientName": "WEB",
-                                   "clientVersion": FALLBACK_CV}},
+                "key": FALLBACK_KEY, "cv": self.CV_RESERVA, "visitor": "", "sts": FALLBACK_STS,
+                "ctx": {"client": {"hl": "pt", "gl": "BR", "visitorData": "", "clientName": self.CLIENTE,
+                                   "clientVersion": self.CV_RESERVA}},
                 "ts": time.time(), "emergencia": True,
             }
         self._boot = boot
@@ -644,10 +650,10 @@ class YouTubeClient:
             if not val and name == "SAPISID":
                 val = cookies.get("__Secure-3PAPISID") or cookies.get("__Secure-1PAPISID")
             if val:
-                h = hashlib.sha1(f"{ts} {val} {ORIGIN}".encode("utf-8")).hexdigest()
+                h = hashlib.sha1(f"{ts} {val} {self.ORIGEM}".encode("utf-8")).hexdigest()
                 parts.append(f"{prefix} {ts}_{h}")
         headers = {
-            "Authorization": " ".join(parts), "X-Origin": ORIGIN, "Origin": ORIGIN,
+            "Authorization": " ".join(parts), "X-Origin": self.ORIGEM, "Origin": self.ORIGEM,
             "X-Goog-AuthUser": user,
             "Cookie": self._cookie_header(cookies), "X-Youtube-Bootstrap-Logged-In": "true",
         }
@@ -760,16 +766,16 @@ class YouTubeClient:
                  closed_poll_ok: bool = False) -> dict:
         boot = self.boot()
         pid = self.page_id if page_id is None else page_id
-        url = f"{ORIGIN}/youtubei/v1/{endpoint}?key={boot['key']}&prettyPrint=false"
+        url = f"{self.ORIGEM}/youtubei/v1/{endpoint}?key={boot['key']}&prettyPrint=false"
         refreshed = False
         while True:
             with self._auth_lock:
                 has_cookies = bool(self.cookies)
             headers = {
                 "Content-Type": "application/json", "Accept": "application/json",
-                "X-YouTube-Client-Name": "1", "X-YouTube-Client-Version": boot["cv"],
-                "X-Goog-Visitor-Id": boot.get("visitor") or "", "Origin": ORIGIN,
-                "Referer": referer or (ORIGIN + "/"), "X-Goog-Api-Format-Version": "1",
+                "X-YouTube-Client-Name": self.CLIENTE_ID, "X-YouTube-Client-Version": boot["cv"],
+                "X-Goog-Visitor-Id": boot.get("visitor") or "", "Origin": self.ORIGEM,
+                "Referer": referer or (self.ORIGEM + "/"), "X-Goog-Api-Format-Version": "1",
             }
             if auth and has_cookies:
                 headers.update(self._auth_headers(authuser, page_id))
@@ -919,7 +925,7 @@ class YouTubeClient:
         q = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
         boot = self.boot()
         q.setdefault("ver", "2")
-        q.setdefault("c", "WEB")
+        q.setdefault("c", self.CLIENTE)
         q.setdefault("cver", boot["cv"])
         if cpn:
             q["cpn"] = cpn
@@ -932,13 +938,13 @@ class YouTubeClient:
         if not url:
             return False
         headers = {
-            "User-Agent": UA, "Origin": ORIGIN, "Referer": ORIGIN + "/",
+            "User-Agent": UA, "Origin": self.ORIGEM, "Referer": self.ORIGEM + "/",
             "Content-Type": "application/x-www-form-urlencoded",
         }
         data = dict(params)
         boot = self.boot()
         data.setdefault("ver", "2")
-        data.setdefault("c", "WEB")
+        data.setdefault("c", self.CLIENTE)
         data.setdefault("cver", boot["cv"])
         if self.cookies:
             # beacon autenticado: cookies + SAPISIDHASH (é o que liga o vídeo à conta/histórico)
@@ -4216,6 +4222,23 @@ class YouTubeAdapter(PlatformAdapter):
             extra={"channel": ch_name, "channel_id": ch_id, "duration_text": dur_text,
                    "language": chosen_lang, "format_id": str((vf or {}).get("format_id") or info.get("format_id") or "")},
         )
+
+    def resolve_audio(self, video_id: str, qualidade: str = "alta") -> PlaybackPlan:
+        """Só o som de um vídeo ou música (aba YouTube Music). ``qualidade``: "alta" ou "baixa" (gasta menos dados)."""
+        plano = self.resolve(StreamRequest(platform="youtube", kind="video", id=video_id))
+        if plano.is_live or not plano.audio_url:
+            return plano                            # live ou formato único: o mpv ignora a imagem
+        url = plano.audio_url
+        if qualidade == "baixa":
+            iguais = [f for f in ((self._get_cached_playback(video_id) or {}).get("formats") or [])
+                      if f.get("protocol") == "https" and f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")
+                      and f.get("url") and "DRC" not in str(f.get("format_note") or "")
+                      and (str(f.get("language") or "").strip() or "und") == plano.selected_audio]
+            if iguais:
+                # opus antes do m4a de 48 kbps: esse vem de outro cliente do YouTube e às vezes responde 403
+                url = min(iguais, key=lambda f: (f.get("acodec") != "opus", float(f.get("abr") or 999)))["url"]
+        return PlaybackPlan(url=url, is_live=False, title=plano.title, user_agent=plano.user_agent, referrer=plano.referrer,
+                            duration=plano.duration, extra=plano.extra)
 
     # ---- chat / estado --------------------------------------------------------------
     def create_chat(self, request: StreamRequest) -> ChatAdapter | None:

@@ -12,6 +12,7 @@ from .. import workspace_twitch as wt
 from ..category_page import fold_text
 from ..util import format_clock, format_count, format_datetime_pt, format_duration
 from ..workspace_youtube import _yt_item
+from ..platforms.ytmusic import ler_link as link_do_music
 from . import youtube as yt
 from .seguir import segue
 
@@ -319,6 +320,8 @@ def ler_abertura(valor: str) -> tuple[str, str, str] | None:
     valor = (valor or "").strip().lstrip("@/")
     if not valor:
         return None
+    if link_do_music(valor):
+        return "busca", "music", valor
     plataforma, _, resto = valor.partition(":")
     plataforma = plataforma.lower()
     if plataforma in ("kick", "twitch", "youtube") and _:

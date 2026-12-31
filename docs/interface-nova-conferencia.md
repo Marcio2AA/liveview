@@ -2,7 +2,7 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (a única desde a 0.8.29).
 
-**188 funções: 188 sim, 0 parcial, 0 não.**
+**208 funções: 208 sim, 0 parcial, 0 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
@@ -11,6 +11,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Navegação Kick | 28 | 0 | 0 | 28 |
 | Twitch | 16 | 0 | 0 | 16 |
 | YouTube | 22 | 0 | 0 | 22 |
+| YouTube Music | 20 | 0 | 0 | 20 |
 | Player | 24 | 0 | 0 | 24 |
 | Várias telas | 11 | 0 | 0 | 11 |
 | PiP | 6 | 0 | 0 | 6 |
@@ -18,7 +19,7 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Emotes | 10 | 0 | 0 | 10 |
 | Enquetes | 7 | 0 | 0 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **188** | **0** | **0** | **188** |
+| **Total** | **208** | **0** | **0** | **208** |
 
 ## Como usar
 
@@ -148,6 +149,33 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | Comentários do vídeo no lugar do chat, com envio | `platforms/youtube.py:3146` | sim |
 | Data e curtidas de cada comentário | `chat_utils.py:389`, `platforms/youtube.py:3236` | sim |
 | Texto "comentários desativados", "nenhum comentário" ou motivo da falha | `chat.py:745`, `platforms/youtube.py:3258` | sim |
+
+## YouTube Music
+
+Com uma conta real foram conferidos Gostei, criar playlist e adicionar músicas, além da leitura da Biblioteca e do Histórico; as outras ações de conta só foram testadas com respostas simuladas.
+
+| Função | Onde está hoje | Na interface nova |
+|---|---|---|
+| Seção "YouTube Music" na aba YouTube; a última usada volta ao abrir o app | `nova/ponte.py`, `nova/pagina/musica.js` | sim |
+| Início com assuntos, carregando mais ao rolar | `platforms/ytmusic.py` | sim |
+| Explorar: lançamentos, momentos e gêneros, podcasts | `platforms/ytmusic.py` | sim |
+| Paradas com escolha do país | `platforms/ytmusic.py` | sim |
+| Busca com sugestões, 9 filtros e links colados | `nova/pagina/musica.js` | sim |
+| Páginas de artista, álbum, playlist e podcast | `nova/pagina/musica.js` | sim |
+| Biblioteca: playlists, músicas, álbuns, artistas, inscrições e podcasts | `platforms/ytmusic.py` | sim |
+| Histórico, com registro do que toca e remoção de itens | `nova/musica.py` | sim |
+| Tocar, pausar, próxima, anterior, posição, volume e sem som | `nova/musica.py` | sim |
+| Fila: tocar a seguir, adicionar, mover, tirar e salvar como playlist | `nova/musica.py` | sim |
+| Aleatório e repetir (fila ou música) | `nova/musica.py` | sim |
+| Rádio e músicas parecidas no fim da fila | `nova/musica.py` | sim |
+| Letra acompanhando a música | `platforms/ytmusic.py` | sim |
+| Relacionados | `nova/pagina/musica.js` | sim |
+| Velocidade, qualidade do som e temporizador | `nova/musica.py` | sim |
+| Ver o clipe no player de vídeo | `nova/musica.py` | sim |
+| Gostei, Não gostei, salvar na biblioteca e inscrição no artista | `nova/musica.py` | sim |
+| Criar, editar e apagar playlist; adicionar, tirar e mover músicas | `nova/musica.py` | sim |
+| Música e vídeo nunca tocam juntos | `nova/ponte.py` | sim |
+| Teclado e teclas de mídia | `nova/janela.py`, `nova/pagina/musica.js` | sim |
 
 ## Player
 
