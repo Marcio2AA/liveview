@@ -417,6 +417,8 @@ class LibMpvController(QObject):
             opt("vo", "null" if so_audio else "libmpv", required=True)
             if so_audio:
                 opt("vid", "no", required=True)
+            if os.environ.get("LIVEVIEW_SEM_SOM"):       # autoteste: o CI não tem placa de som
+                opt("ao", "null", required=True)
             opt("hwdec", "auto-safe")
             opt("idle", "yes")
             opt("keep-open", "yes")

@@ -299,6 +299,16 @@ class TocadorTests(Base):
         self.assertEqual(self.t.i, 1)
         self.assertIn("não tocou", self.avisos[-1])
 
+    def test_sem_saida_de_som_para_na_hora(self):
+        self.t.continuar = False
+        self.lista(1, 2, 3)
+        self.p.errorOccurred.emit("Falha ao reproduzir o vídeo (audio output initialization failed).")
+        self.assertEqual((self.t.i, self.t.tocando, len(self.tarefas), len(self.p.cargas)), (0, False, 0, 1))
+        self.assertIn("nenhuma saída de som", self.avisos[-1])
+        self.m.m_mus_alterna(0)                                # com o som de volta, tocar tenta de novo
+        self.tarefas.todas()
+        self.assertEqual((self.t.tocando, len(self.p.cargas)), (True, 2))
+
     def test_para_depois_de_tres_falhas(self):
         self.t.continuar = False
         self.ad.resolve_audio.side_effect = RuntimeError("indisponível")

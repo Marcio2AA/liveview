@@ -23,6 +23,7 @@ def roda(midia: str, saida: str = "") -> int:
         if os.environ["QT_QPA_PLATFORM"] == "offscreen":
             os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")   # não há tela para a GPU
         os.environ.setdefault("LIVEVIEW_VIDEO_BACKEND", "libmpv")   # no Linux o mpv externo exige X11
+        os.environ["LIVEVIEW_SEM_SOM"] = "1"
         try:
             _testa(midia, r)
         except Exception as exc:  # noqa: BLE001

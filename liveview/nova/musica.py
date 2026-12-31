@@ -285,6 +285,9 @@ class Tocador(QObject):
     def _deu_erro(self, motivo: str) -> None:
         if self.atual is None:
             return
+        if "audio output" in motivo:                 # outro link ou outra música daria no mesmo
+            self._falhas = FALHAS_SEGUIDAS
+            return self._falhou(self.gen, "nenhuma saída de som está disponível neste computador.")
         if self._tentou != self.gen:                 # o link pode ter vencido: um novo resolve
             self._links.pop((self.atual["id"], self.qualidade), None)
             pos = self.posicao()[0]
