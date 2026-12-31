@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 import urllib.parse
 import uuid
 from collections import OrderedDict
@@ -1869,8 +1870,6 @@ class YouTubeClient:
         refused = self._live_chat_refusal(data)
         if refused:
             return {"refused": refused, "message_id": ""}
-        if self._live_chat_em_verificacao(data):
-            return {"refused": "", "message_id": "", "verificando": True}
         mid = ""
         for act in data.get("actions") or []:
             if not isinstance(act, dict):
@@ -1886,6 +1885,8 @@ class YouTubeClient:
                             break
                 if mid:
                     break
+        if self._live_chat_em_verificacao(data):
+            return {"refused": "", "message_id": mid, "verificando": True}
         return {"refused": "", "message_id": mid}
 
     # -- enquetes do chat ao vivo -------------------------------------------------------------
@@ -2358,8 +2359,30 @@ def _yt_text_of_runs(runs) -> str:
                 out.append(r["text"])
             elif isinstance(r.get("emoji"), dict):
                 sc = r["emoji"].get("shortcuts") or []
-                out.append(str(sc[0]) if sc else "")
+                simbolo = str(r["emoji"].get("emojiId") or "")       # nos emojis do YouTube e do canal é só um código
+                out.append(simbolo if simbolo and not simbolo.isascii() else str(sc[0]) if sc else "")
     return "".join(out)
+
+
+def _so_o_texto(texto) -> str:
+    """Tira o que o YouTube muda ao devolver a mensagem: espaços e o seletor invisível dos emojis."""
+    return re.sub(r"[\s\u200b\ufe0e\ufe0f]+", "", unicodedata.normalize("NFC", str(texto or "")))
+
+
+def _mesmo_texto(enviado: str, runs, texto: str) -> bool:
+    """A mensagem do chat é a que foi enviada? 😂 volta como emoji com os atalhos ``:joy:``…,
+    e ``<3`` ou ``:P`` digitados também voltam como emoji: vale qualquer uma das formas."""
+    partes = []
+    for r in runs or [{"text": texto}]:
+        if not isinstance(r, dict):
+            continue
+        if isinstance(r.get("emoji"), dict):
+            formas = {_so_o_texto(f) for f in [r["emoji"].get("emojiId"), *(r["emoji"].get("shortcuts") or [])]} - {""}
+            partes.append("(?:" + "|".join(re.escape(f) for f in sorted(formas)) + ")")
+        else:
+            partes.append(re.escape(_so_o_texto(r.get("text"))))
+    enviado, padrao = _so_o_texto(enviado), "".join(partes)
+    return bool(enviado and padrao and re.fullmatch(padrao, enviado))
 
 
 def _tipo_do_aviso(r: dict) -> str:
@@ -2436,9 +2459,8 @@ class YouTubeChatAdapter(ChatAdapter):
         self._live_ended = False
         self._replay = False
         self._sem_chat = False                   # chat desativado pelo canal
-        # eco da mensagem enviada: clientMessageId -> {"content", "ref", "done"}
+        # mensagens à espera do eco: clientMessageId -> {"ref", "content", "at", "mid"}
         self._sent_pending: dict[str, dict] = {}
-        self._recent_sent: dict[str, tuple[str, float]] = {}  # texto -> (id, timestamp)
         self._echoed_refs: dict[str, bool] = {}               # refs já confirmados pelo eco
         # enquetes
         self._polls: dict[str, dict] = {}
@@ -2900,45 +2922,28 @@ class YouTubeChatAdapter(ChatAdapter):
         except Exception:  # noqa: BLE001
             pass
 
-    def _take_sent_by_echo(self, r: dict, text: str) -> str:
-        """Casa o eco de uma mensagem enviada por nós (pelo clientMessageId ou pelo texto recente).
+    def _take_sent_by_echo(self, r: dict, text: str, client_id: str) -> str:
+        """Casa o eco de uma mensagem enviada por nós: pelo ``clientId``, pelo id que veio na resposta
+        do envio ou, em último caso, pelo texto (a mais antiga entre as recentes).
 
         Devolve o ``message_ref`` correspondente (ou "") se o eco não for de um envio nosso.
         """
+        mid = str(r.get("id") or "")
+        runs = (r.get("message") or {}).get("runs") if isinstance(r.get("message"), dict) else None
         with self._state_lock:
-            return self._take_sent_by_echo_locked(r, text)
-
-    def _take_sent_by_echo_locked(self, r: dict, text: str) -> str:
-        ref = ""
-        cid = str(r.get("clientMessageId") or "")
-        if cid:
-            entry = self._sent_pending.pop(cid, None)
-            if entry is not None:
-                ref = str(entry.get("ref") or "")
-            else:
-                # o YouTube pode mandar outro clientMessageId no eco: usa o mais antigo do mesmo texto
-                tkey0 = (text or "").strip()
-                if tkey0:
-                    cands = sorted(
-                        ((k, v) for k, v in self._sent_pending.items() if v.get("echo_text") == tkey0),
-                        key=lambda kv: kv[1].get("at", 0),
-                    )
-                    if cands:
-                        k0, e0 = cands[0]
-                        self._sent_pending.pop(k0, None)
-                        ref = str(e0.get("ref") or "")
-        tkey = (text or "").strip()
-        if not ref and tkey:
-            info = self._recent_sent.get(tkey)
-            if info and time.time() - info[1] <= 90.0:
-                self._recent_sent.pop(tkey, None)
-                ref = str(info[0] or "")
-        if ref:
+            espera = self._sent_pending
+            chave = client_id if client_id in espera else next((k for k, v in espera.items() if mid and v.get("mid") == mid), "")
+            if not chave:
+                recentes = (k for k, v in espera.items() if time.time() - v["at"] <= 90.0)
+                chave = next((k for k in recentes if _mesmo_texto(espera[k]["content"], runs, text)), "")
+            if not chave:
+                return ""
+            ref = str(espera.pop(chave)["ref"])
             self._echoed_refs[ref] = True
             if len(self._echoed_refs) > 200:
                 for old in list(self._echoed_refs.keys())[:100]:
                     self._echoed_refs.pop(old, None)
-        return ref
+            return ref
 
     def _process_actions(self, gen: int, actions: list, ui_ops: list) -> bool:
         """Interpreta as ações do poll nesta thread e agenda os sinais na UI. Devolve ``force_cont``."""
@@ -2997,9 +3002,10 @@ class YouTubeChatAdapter(ChatAdapter):
                             ui_ops.append(lambda m=dict(pub): self._emit_poll(m, "close"))
                     continue
                 if "addChatItemAction" in act:
-                    item = ((act.get("addChatItemAction") or {}).get("item")) or {}
+                    add = act.get("addChatItemAction") or {}
+                    item = add.get("item") or {}
                     if isinstance(item, dict):
-                        self._msg_from_item(item, gen, ui_ops)
+                        self._msg_from_item(item, gen, ui_ops, str(add.get("clientId") or ""))
                     continue
                 if "replaceChatItemAction" in act:
                     rep = act.get("replaceChatItemAction") or {}
@@ -3103,11 +3109,11 @@ class YouTubeChatAdapter(ChatAdapter):
         self.statusChanged.emit("offline", "encerrado")
         self.chatEnded.emit(reason)
 
-    def _process_renderer(self, gen: int, r: dict, ui_ops: list) -> None:
+    def _process_renderer(self, gen: int, r: dict, ui_ops: list, client_id: str = "") -> None:
         """Converte um renderer de mensagem (texto/Super Chat) em modelo normalizado (nesta thread).
 
-        Casa o eco de mensagens enviadas por nós aqui mesmo (``_sent_pending``/``_recent_sent`` só
-        são acessados pela thread do poll e pela UI nos eventos de envio), para que o ``send()``
+        Casa o eco de mensagens enviadas por nós aqui mesmo (``_sent_pending`` só
+        é acessado pela thread do poll e pela UI nos eventos de envio), para que o ``send()``
         confirme na hora em que o eco chega, sem esperar o ``send_message`` inteiro.
         """
         if not isinstance(r, dict):
@@ -3120,7 +3126,7 @@ class YouTubeChatAdapter(ChatAdapter):
             self._authors[mid] = autor
             while len(self._authors) > 1000:
                 self._authors.pop(next(iter(self._authors)))
-        ref = self._take_sent_by_echo(r, plain)
+        ref = self._take_sent_by_echo(r, plain, client_id)
         if ref:
             if gen == self._gen:
                 # o eco da própria mensagem é a confirmação: confirma o pendente e entrega a
@@ -3177,13 +3183,13 @@ class YouTubeChatAdapter(ChatAdapter):
             msg["highlight"] = {"label": f"Super Chat {amount}", "color": "#f59e0b"}
         return msg
 
-    def _msg_from_item(self, item: dict, gen: int, ui_ops: list) -> None:
+    def _msg_from_item(self, item: dict, gen: int, ui_ops: list, client_id: str = "") -> None:
         """Traduz um item do chat (texto/Super Chat/membros/avisos) agendando os sinais na UI."""
         if not isinstance(item, dict):
             return
         for key in ("liveChatTextMessageRenderer", "liveChatPaidMessageRenderer"):
             if key in item and isinstance(item[key], dict):
-                self._process_renderer(gen, item[key], ui_ops)
+                self._process_renderer(gen, item[key], ui_ops, client_id)
                 return
         if isinstance(item.get("liveChatMembershipItemRenderer"), dict):
             self._process_membership(gen, item["liveChatMembershipItemRenderer"], ui_ops)
@@ -3278,15 +3284,11 @@ class YouTubeChatAdapter(ChatAdapter):
         client_id = str(uuid.uuid4())
         gen = self._gen
         # o eco desta mensagem confirma o envio (send_message pode ser lento: attestation/anti-bot);
-        # o texto fica registrado para casar o eco caso o YouTube não replique o clientMessageId
-        tkey = (content or "").strip()
+        # o texto fica registrado para casar o eco caso o YouTube não replique o clientId
         panel_echoed = self._echoed_refs
         panel_echoed.pop(message_ref, None)
         with self._state_lock:
-            self._sent_pending[client_id] = {"ref": message_ref, "content": content, "echo_text": tkey,
-                                             "at": time.time()}
-            if tkey:
-                self._recent_sent[tkey] = (message_ref, time.time())
+            self._sent_pending[client_id] = {"ref": message_ref, "content": content, "at": time.time()}
         # acorda o poll: o eco da mensagem chega no próximo get_live_chat (não esperar o timeoutMs)
         self._wake.set()
 
@@ -3300,20 +3302,18 @@ class YouTubeChatAdapter(ChatAdapter):
             """Remove os registros de eco desta mensagem; devolve True se o eco já chegou."""
             with self._state_lock:
                 echoed = bool(panel_echoed.pop(message_ref, False))
-                # se o eco já chegou (e a mensagem já está confirmada), não mexe nos registros
-                # (o texto pode já ter sido casado com a PRÓXIMA mensagem idêntica)
-                if not echoed:
-                    entry = self._sent_pending.get(client_id)
-                    if entry is not None and entry.get("ref") == message_ref:
-                        self._sent_pending.pop(client_id, None)
-                    if tkey and self._recent_sent.get(tkey, ("", 0))[0] == message_ref:
-                        self._recent_sent.pop(tkey, None)
+                self._sent_pending.pop(client_id, None)
             return echoed
 
         def done(res) -> None:
             if gen != self._gen:
                 return
-            if isinstance(res, dict) and res.get("verificando") and not self._echoed_refs.get(message_ref):
+            mid = str(res.get("message_id") or "") if isinstance(res, dict) else ""
+            with self._state_lock:
+                if mid and client_id in self._sent_pending:
+                    self._sent_pending[client_id]["mid"] = mid
+            # `_authors`: a mensagem com esse id já passou pelo chat antes de a resposta chegar
+            if isinstance(res, dict) and res.get("verificando") and not self._echoed_refs.get(message_ref) and mid not in self._authors:
                 # em silêncio, à espera da mensagem no chat; só avisa se ela não aparecer
                 QTimer.singleShot(VERIFICACAO_MS, lambda: fail(
                     f"A mensagem não apareceu no chat. {self.restricao}" if self.restricao
@@ -3326,7 +3326,7 @@ class YouTubeChatAdapter(ChatAdapter):
                     return  # o eco já confirmou (ex.: recusa atrasada demais): não gera falso erro
                 self.sendFailed.emit(message_ref, refused)
                 return
-            self.sendSucceeded.emit(message_ref, str(res.get("message_id") or "") if isinstance(res, dict) else "")
+            self.sendSucceeded.emit(message_ref, mid)
 
         def fail(message: str, _tb: str) -> None:
             if gen != self._gen:
