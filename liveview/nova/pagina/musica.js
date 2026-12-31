@@ -136,16 +136,24 @@ function cartaoDestaque(x, ctx) {
   return e("div.mMelhor", { "data-mid": x.id || null }, fundo(e("button.mCapaC" + (redonda(x) ? ".redonda" : ""), { "aria-label": x.titulo, onclick: () => abreItem(x) }), x.capa), e("div.txt", {}, e("b", {}, x.titulo), e("small", {}, x.sub),
     e("div.acoes", {}, e("button.bt.forte", { onclick: () => x.id ? tocaFaixa(x) : x.ref && redonda(x) ? abreItem(x) : tocaLista(x) }, ic(redonda(x) ? "conta" : "play"), redonda(x) ? "Abrir" : "Tocar"), botaoMenu(x, ctx))));
 }
+const linhaDe = new WeakMap();
+// a linha sai na hora: logo depois de remover, o YouTube ainda pode devolver a lista antiga
+function tiraLinha(x, ctx) {
+  const l = linhaDe.get(x), n = ctx.itens.indexOf(x);
+  if (l) l.remove();
+  if (n >= 0) ctx.itens.splice(n, 1);
+}
 function linhaMusica(x, ctx) {
   const c = ctx && ctx.cab, toca = () => abreItem(x.id ? completaFaixa(x, c) : x, x.id && ctx && ctx.lista ? { lista: ctx.lista } : null);
   const album = x.album && e("button.mLink", { onclick: ev => { ev.stopPropagation(); abreNoMusic(x.album.ref); } }, x.album.nome);
   // a legenda da busca já traz artista, álbum e tempo; nas outras listas eles têm lugar próprio
   const legenda = x.id && x.artistas.length ? [...creditos(x.artistas), x.extra && ` · ${x.extra}`] : [x.sub, x.id && x.extra && x.tipo !== "episodio" && `${x.sub ? " · " : ""}${x.extra}`];
-  return e("div.mLinha" + (x.fora ? ".fora" : ""), { "data-mid": x.id || null, title: x.titulo, onclick: ev => { if (!ev.target.closest("button")) toca(); } },
+  const linha = e("div.mLinha" + (x.fora ? ".fora" : ""), { "data-mid": x.id || null, title: x.titulo, onclick: ev => { if (!ev.target.closest("button")) toca(); } },
     x.n && e("span.mN", {}, x.n, x.tendencia && e("i", { title: x.tendencia === "sobe" ? "Subiu" : "Desceu" }, x.tendencia === "sobe" ? "▲" : "▼")),
     fundo(e("button.mCapaP" + (redonda(x) ? ".redonda" : "") + (x.capa ? "" : ".sem"), { "aria-label": `${x.id ? "Tocar" : "Abrir"} ${x.titulo}`, onclick: toca }, x.id && ic("play")), x.capa),
     e("div.txt", {}, e("button.mNome", { onclick: toca }, x.titulo), e("small", {}, x.explicito && E18(), legenda), x.visto > 0 && e("span.mVisto", { style: `--v:${Math.min(100, x.visto)}%` })),
     x.id && album && e("small.mAlbum", {}, album), x.dur && e("small.mDur", {}, x.dur), x.id && x.tipo !== "episodio" && botaoGostei(x), botaoMenu(x, ctx));
+  linhaDe.set(x, linha); return linha;
 }
 function botaoGostei(x) {
   const b = e("button.ic.mCurte", { onclick: ev => { ev.stopPropagation(); gosta(x, x.gostei === "LIKE" ? "none" : "like").then(() => pinta()); } }, ic("gostei"));
@@ -154,7 +162,7 @@ function botaoGostei(x) {
 }
 async function gosta(x, acao) {
   if (!naConta()) return manda("entrar", "music");
-  try { await pede("mus_gostei", x.id, acao); x.gostei = { like: "LIKE", dislike: "DISLIKE", none: "INDIFFERENT" }[acao]; avisa({ like: "Salva em “Músicas que gostei”.", dislike: "Você verá menos músicas como esta.", none: "Avaliação removida." }[acao]); }
+  try { await pede("mus_gostei", x.id, acao, x.curte || ""); x.gostei = { like: "LIKE", dislike: "DISLIKE", none: "INDIFFERENT" }[acao]; avisa({ like: "Salva em “Músicas que gostei”.", dislike: "Você verá menos músicas como esta.", none: "Avaliação removida." }[acao]); }
   catch (er) { avisa(`Não foi possível avaliar: ${er.message}`, "erro", er.relatar); }
 }
 
@@ -185,7 +193,11 @@ function menuItem(x, ctx) {
     if (n > 0) op.push({ icone: "acima", nome: "Mover para cima", faz: move(ctx.itens[n - 1].svid) });
     if (n >= 0 && n < ctx.itens.length - 1) op.push({ icone: "abaixo", nome: "Mover para baixo", faz: move(ctx.itens[n + 2] ? ctx.itens[n + 2].svid : "") });
   }
-  if (minha) op.push({ icone: "fechar", nome: "Remover da playlist", faz: () => tenta(pede("mus_remover", ctx.pagina.ref, x.id, x.svid).then(() => { avisa(`“${x.titulo}” saiu da playlist.`); if (A.pagina === ctx.pagina) carrega(); })) });
+  const tirar = c && c.tipo === "lista" && (x.tirar || (minha && { lista: ctx.pagina.ref, video: x.id, svid: x.svid }));
+  if (tirar) op.push({ icone: "fechar", nome: "Remover da playlist", faz: () => comConta(() => tenta(pede(...(tirar.curte ? ["mus_gostei", x.id, "none", tirar.curte] : ["mus_remover", tirar.lista, tirar.video, tirar.svid])).then(() => {
+    if (tirar.curte) x.gostei = "INDIFFERENT";
+    avisa(`“${x.titulo}” saiu da playlist.`); tiraLinha(x, ctx);
+  }))) });
   if (x.ficha_historico) op.push({ icone: "lixo", nome: "Remover do histórico", faz: () => tenta(pede("mus_ficha", x.ficha_historico).then(() => { avisa("Removida do histórico."); if (A.pagina === ctx.pagina) carrega(); })) });
   return op;
 }

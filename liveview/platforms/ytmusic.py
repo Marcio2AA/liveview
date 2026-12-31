@@ -109,13 +109,17 @@ def _nome_do_artista(artistas: list[dict], legenda: str) -> str:
     return next((p for p in pedacos if p and p.lower() not in _ROTULOS and not TEMPO.fullmatch(p)), "")
 
 
+def _avaliacao(no) -> dict:
+    """A avaliação e em qual vídeo ela vale: música e clipe são vídeos diferentes, e o Gostei pode estar no outro."""
+    botao = _d(_find_first(no, "likeButtonRenderer") or {})
+    return {"gostei": str(botao.get("likeStatus") or _find_first(no, "likeStatus") or ""), "curte": str(_d(botao, "target").get("videoId") or "")}
+
+
 def _menu(menu) -> dict:
     """O que o menu do item diz sobre a conta: avaliação, se está na biblioteca e as fichas de ação."""
     saida: dict = {}
     menu = _d(menu, "menuRenderer")
-    gostei = _find_first(menu.get("topLevelButtons") or [], "likeStatus")
-    if gostei:
-        saida["gostei"] = str(gostei)
+    saida.update({k: v for k, v in _avaliacao(menu.get("topLevelButtons") or []).items() if v})
     for i in menu.get("items") or []:
         alterna, simples = _d(i, "toggleMenuServiceItemRenderer"), _d(i, "menuServiceItemRenderer")
         if alterna:
@@ -128,6 +132,14 @@ def _menu(menu) -> dict:
                 saida["salvo"] = guardado
                 if ficha:
                     saida["fichas"] = {"salvar": str((volta if guardado else ficha) or ""), "tirar": str((ficha if guardado else volta) or "")}
+        elif simples and _d(simples, "icon").get("iconType") == "REMOVE_FROM_PLAYLIST":
+            ponto = _d(simples, "serviceEndpoint")
+            edita = _d(ponto, "playlistEditEndpoint")
+            acao = next((a for a in edita.get("actions") or [] if isinstance(a, dict) and a.get("action") == "ACTION_REMOVE_VIDEO"), None)
+            if _d(ponto, "likeEndpoint", "target").get("videoId"):       # em "Músicas que gostei", sair da lista é perder o Gostei
+                saida["tirar"] = {"curte": str(ponto["likeEndpoint"]["target"]["videoId"])}
+            elif acao and edita.get("playlistId"):
+                saida["tirar"] = {"lista": str(edita["playlistId"]), "video": str(acao.get("removedVideoId") or ""), "svid": str(acao.get("setVideoId") or "")}
         elif simples and "HISTORY" in str(_d(simples, "icon").get("iconType") or ""):
             ficha = _d(simples, "serviceEndpoint", "feedbackEndpoint").get("feedbackToken")
             if ficha:
@@ -464,7 +476,7 @@ def fila(data: dict) -> dict:
         elif ref.startswith("MPTR"):
             abas["relacionados"] = ref
     return {"faixas": faixas, "atual": atual, "lista": str(painel.get("playlistId") or ""), "mais": _continua(painel, []), "radio": radio, "abas": abas,
-            "gostei": str(_find_first(data.get("playerOverlays") or {}, "likeStatus") or "")}
+            **_avaliacao(data.get("playerOverlays") or {})}
 
 
 def letra_com_tempo(data: dict) -> dict | None:

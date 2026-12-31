@@ -127,6 +127,31 @@ class LeituraTests(unittest.TestCase):
         self.assertEqual(ler_abertura("https://music.youtube.com/watch?v=lYBUbBu4W08"), ("busca", "music", "https://music.youtube.com/watch?v=lYBUbBu4W08"))
 
 
+class RemoverTests(unittest.TestCase):
+    """O comando de remover e o alvo do Gostei, no formato que o YouTube Music manda numa conta conectada."""
+
+    def linha(self, ponto, alvo="clipe000000"):
+        return {"musicResponsiveListItemRenderer": {
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Música"}]}}}],
+            "playlistItemData": {"videoId": "audio000000", "playlistSetVideoId": "S1"},
+            "menu": {"menuRenderer": {
+                "items": [{"menuServiceItemRenderer": {"icon": {"iconType": "REMOVE_FROM_PLAYLIST"}, "serviceEndpoint": ponto}}],
+                "topLevelButtons": [{"likeButtonRenderer": {"target": {"videoId": alvo}, "likeStatus": "LIKE"}}]}}}}
+
+    def test_musicas_que_gostei_remove_o_gostei_do_video_certo(self):
+        i = ym.itens_de([self.linha({"likeEndpoint": {"status": "INDIFFERENT", "target": {"videoId": "clipe000000"}}})])[0]
+        self.assertEqual((i["id"], i["gostei"], i["curte"], i["tirar"]), ("audio000000", "LIKE", "clipe000000", {"curte": "clipe000000"}))
+
+    def test_playlist_da_conta_remove_pela_edicao(self):
+        acao = {"action": "ACTION_REMOVE_VIDEO", "setVideoId": "S1", "removedVideoId": "audio000000"}
+        i = ym.itens_de([self.linha({"playlistEditEndpoint": {"playlistId": "PLx", "actions": [acao]}})])[0]
+        self.assertEqual(i["tirar"], {"lista": "PLx", "video": "audio000000", "svid": "S1"})
+
+    def test_o_player_diz_onde_fica_o_gostei(self):
+        r = ym.fila({"playerOverlays": {"x": {"actions": [{"likeButtonRenderer": {"target": {"videoId": "clipe000000"}, "likeStatus": "LIKE"}}]}}})
+        self.assertEqual((r["gostei"], r["curte"]), ("LIKE", "clipe000000"))
+
+
 class PedidosTests(unittest.TestCase):
     def cliente(self, logado=True, resposta=None):
         yt = YouTubeClient.__new__(YouTubeClient)

@@ -415,6 +415,16 @@ class ContaTests(Base):
         self.tarefas.todas()
         self.assertEqual(self.t.atual["gostei"], "LIKE")
 
+    def test_gostei_vai_para_o_video_que_guarda_a_avaliacao(self):
+        self.c.fila.return_value = {**resposta(1), "gostei": "LIKE", "curte": vid(9)}
+        self.m.m_mus_tocar(1, faixa(1))
+        self.tarefas.todas()
+        self.assertEqual(self.m.t.atual["curte"], vid(9))
+        self.m.m_mus_gostei(5, vid(1), "none", vid(9))
+        self.tarefas.todas()
+        self.c.avalia.assert_called_once_with("none", video=vid(9))
+        self.assertEqual(self.m.t.atual["gostei"], "INDIFFERENT")
+
     def test_letra_usa_o_endereco_que_veio_com_a_fila(self):
         self.c.fila.return_value = resposta(1, abas={"letra": "MPLY"})
         self.m.m_mus_tocar(1, faixa(1))

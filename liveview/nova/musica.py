@@ -22,7 +22,7 @@ LINK_VALE_S = 3 * 3600         # os links de áudio valem cerca de 6 h
 ADIANTA_S = 10                 # segundos de música ouvida antes de preparar a próxima: o YouTube só libera um link novo uns 5 s depois de gerá-lo
 DEBOUNCE_S = 0.25              # quem pula várias faixas em seguida só busca o link da última
 FALHAS_SEGUIDAS = 3            # faixas com erro em sequência antes de parar
-CAMPOS = ("tipo", "id", "titulo", "sub", "capa", "artista", "artistas", "album", "dur", "explicito", "gostei", "video", "par", "ref", "salvo", "fichas")
+CAMPOS = ("tipo", "id", "titulo", "sub", "capa", "artista", "artistas", "album", "dur", "explicito", "gostei", "curte", "video", "par", "ref", "salvo", "fichas")
 
 
 def segundos(texto: str) -> int:
@@ -682,7 +682,7 @@ class Musica(QObject):
             if faixa:
                 t.completa(r)
                 if r["gostei"] and t.atual and t.atual["id"] == faixa["id"]:
-                    t.atual["gostei"] = r["gostei"]
+                    t.atual.update(gostei=r["gostei"], curte=r.get("curte") or "")
                     self.mudou()
             elif r["faixas"]:
                 t.toca(None, r["faixas"], origem=r["lista"] or lista, mais=r["mais"], radio=r["radio"], indice=min(r["atual"], len(r["faixas"]) - 1))
@@ -809,8 +809,9 @@ class Musica(QObject):
                 f.update(campos)
         self.mudou()
 
-    def m_mus_gostei(self, ident, vid: str, acao: str) -> None:
-        self._busca(ident, lambda c: c.avalia(acao, video=vid),
+    def m_mus_gostei(self, ident, vid: str, acao: str, alvo: str = "") -> None:
+        """`alvo`: o vídeo em que o YouTube guarda a avaliação, quando não é o que toca (`curte`)."""
+        self._busca(ident, lambda c: c.avalia(acao, video=alvo or vid),
                     lambda _r: self._marca(vid, gostei={"like": "LIKE", "dislike": "DISLIKE", "none": "INDIFFERENT"}[acao]))
 
     def m_mus_salvar_lista(self, ident, lista: str, sim: bool) -> None:
