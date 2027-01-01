@@ -520,6 +520,9 @@ class KickAdapter(PlatformAdapter):
     def get_featured(self, language: str = "pt") -> list[dict]:
         return self.api.get_featured(language)
 
+    def get_top_streams(self, language: str = "pt", cursor: str = "") -> dict:
+        return self.api.get_top_streams(language, cursor=cursor)
+
     def get_categories(self, cursor: str = "") -> dict:
         return self.api.get_categories(cursor)
 

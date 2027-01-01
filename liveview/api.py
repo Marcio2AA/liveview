@@ -740,9 +740,15 @@ class KickAPI:
         """Uma página das lives de uma categoria: {"items", "cursor"} (cursor vazio = acabou)."""
         if not category_id:
             raise KickAPIError("Categoria inválida.")
-        params: dict[str, Any] = {
-            "category_id": int(category_id), "limit": int(limit), "sort": sort or "viewer_count_desc",
-        }
+        return self._livestreams({"category_id": int(category_id), "sort": sort or "viewer_count_desc"},
+                                 cursor, limit, language)
+
+    def get_top_streams(self, language: str = "pt", *, cursor: str = "", limit: int = 50) -> dict:
+        """Uma página das lives em destaque: começa igual a `get_featured`, que só traz as primeiras, e continua."""
+        return self._livestreams({"sort": "featured"}, cursor, limit, language)
+
+    def _livestreams(self, params: dict[str, Any], cursor: str, limit: int, language: str) -> dict:
+        params["limit"] = int(limit)
         if language:
             params["language"] = language
         if cursor:

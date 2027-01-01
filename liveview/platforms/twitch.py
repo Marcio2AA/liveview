@@ -82,9 +82,11 @@ def _adblock_enabled() -> bool:
 # ---------------------------------------------------------------------------
 
 Q_TOP_STREAMS = """
-query TopStreams($first: Int) {
-  streams(first: $first) {
+query TopStreams($first: Int, $after: Cursor) {
+  streams(first: $first, after: $after) {
+    pageInfo { hasNextPage }
     edges {
+      cursor
       node {
         id
         title
@@ -351,32 +353,12 @@ class TwitchClient:
         return data
 
     # -- leituras públicas -----------------------------------------------------
-    def top_streams(self, first: int = 24) -> list[dict]:
-        data = self.gql(Q_TOP_STREAMS, {"first": int(first)})
-        edges = (((data.get("data") or {}).get("streams") or {}).get("edges") or [])
-        out: list[dict] = []
-        for e in edges:
-            node = e.get("node") if isinstance(e, dict) else None
-            if not isinstance(node, dict):
-                continue
-            bc = node.get("broadcaster") if isinstance(node.get("broadcaster"), dict) else {}
-            login = bc.get("login") or ""
-            if not login:
-                continue
-            game = node.get("game") if isinstance(node.get("game"), dict) else {}
-            out.append({
-                "id": str(node.get("id") or ""),
-                "login": login,
-                "display_name": bc.get("displayName") or login,
-                "channel_id": str(bc.get("id") or ""),
-                "title": str(node.get("title") or ""),
-                "viewers": node.get("viewersCount") or 0,
-                "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
-                "avatar": str(bc.get("profileImageURL") or ""),
-                "category": str(game.get("displayName") or game.get("name") or ""),
-                "created_at": node.get("createdAt") or "",
-            })
-        return out
+    def top_streams(self, *, cursor: str = "", first: int = 30) -> dict:
+        """Uma página das lives mais vistas: {"items", "cursor"} (cursor vazio = acabou). A Twitch aceita até 30."""
+        data = self.gql(Q_TOP_STREAMS, {"first": int(first), "after": cursor or None})
+        streams = (data.get("data") or {}).get("streams") or {}
+        return {"items": self._streams_from_edges(streams.get("edges") or []),
+                "cursor": self._next_cursor(streams, cursor)}
 
     @staticmethod
     def _next_cursor(connection: dict, previous: str) -> str:
@@ -387,6 +369,34 @@ class TwitchClient:
         cursor = next((str(e["cursor"]) for e in reversed(edges)
                        if isinstance(e, dict) and e.get("cursor")), "")
         return cursor if cursor != previous else ""
+
+    @staticmethod
+    def _streams_from_edges(edges: list, category: str = "") -> list[dict]:
+        out: list[dict] = []
+        for e in edges:
+            node = e.get("node") if isinstance(e, dict) else None
+            if not isinstance(node, dict):
+                continue
+            bc = node.get("broadcaster") if isinstance(node.get("broadcaster"), dict) else {}
+            login = bc.get("login") or ""
+            if not login:
+                continue
+            g = node.get("game") if isinstance(node.get("game"), dict) else {}
+            out.append({
+                "id": str(node.get("id") or ""),
+                "login": login,
+                "display_name": bc.get("displayName") or login,
+                "channel_id": str(bc.get("id") or ""),
+                "title": str(node.get("title") or ""),
+                "viewers": node.get("viewersCount") or 0,
+                "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
+                "avatar": str(bc.get("profileImageURL") or ""),
+                "category": str(g.get("displayName") or g.get("name") or category),
+                "tags": [str(t["name"]) for t in node.get("freeformTags") or []
+                         if isinstance(t, dict) and t.get("name")],
+                "created_at": node.get("createdAt") or "",
+            })
+        return out
 
     @staticmethod
     def _categories_from_edges(edges: list) -> list[dict]:
@@ -435,32 +445,8 @@ class TwitchClient:
             "slug": slug, "first": int(limit), "after": cursor or None, "options": options})
         game = (data.get("data") or {}).get("game") or {}
         streams = game.get("streams") or {}
-        edges = streams.get("edges") or []
-        out: list[dict] = []
-        for e in edges:
-            node = e.get("node") if isinstance(e, dict) else None
-            if not isinstance(node, dict):
-                continue
-            bc = node.get("broadcaster") if isinstance(node.get("broadcaster"), dict) else {}
-            login = bc.get("login") or ""
-            if not login:
-                continue
-            g = node.get("game") if isinstance(node.get("game"), dict) else {}
-            out.append({
-                "id": str(node.get("id") or ""),
-                "login": login,
-                "display_name": bc.get("displayName") or login,
-                "channel_id": str(bc.get("id") or ""),
-                "title": str(node.get("title") or ""),
-                "viewers": node.get("viewersCount") or 0,
-                "thumbnail": str(node.get("previewImageURL") or "").replace("{width}", "640").replace("{height}", "360"),
-                "avatar": str(bc.get("profileImageURL") or ""),
-                "category": str(g.get("displayName") or g.get("name") or game.get("displayName") or ""),
-                "tags": [str(t["name"]) for t in node.get("freeformTags") or []
-                         if isinstance(t, dict) and t.get("name")],
-                "created_at": node.get("createdAt") or "",
-            })
-        return {"items": out, "cursor": self._next_cursor(streams, cursor)}
+        return {"items": self._streams_from_edges(streams.get("edges") or [], str(game.get("displayName") or "")),
+                "cursor": self._next_cursor(streams, cursor)}
 
     def search_channels(self, query: str) -> list[dict]:
         data = self.gql(Q_SEARCH, {"q": query})
@@ -1582,8 +1568,8 @@ class TwitchAdapter(PlatformAdapter):
         return f"Twitch · @{login_name}" if login_name else "Twitch conectado"
 
     # ---- descoberta / canais ------------------------------------------------
-    def top_streams(self) -> list[dict]:
-        return self.client.top_streams(24)
+    def top_streams(self, cursor: str = "") -> dict:
+        return self.client.top_streams(cursor=cursor)
 
     def top_categories(self, cursor: str = "") -> dict:
         return self.client.top_categories(cursor=cursor)

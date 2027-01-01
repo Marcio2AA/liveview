@@ -20,9 +20,9 @@ from liveview import updater, video
 from liveview.nova import historico, youtube
 from liveview.nova import ponte as modulo_ponte
 from liveview.nova.conversa import Conversa, cor_legivel, partes_de, regras_do_chat
-from liveview.nova.itens import Registro, buscar, canal, categorias, ler_abertura, ler_link, lives_da_categoria, seguidos
+from liveview.nova.itens import Registro, buscar, canal, categorias, ler_abertura, ler_link, lives_da_categoria, seguidos, vitrine
 from liveview.nova.seguir import segue
-from liveview.platforms.youtube import YouTubeAdapter, parse_channel_renderer
+from liveview.platforms.youtube import YouTubeAdapter, _proxima, parse_channel_renderer
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -653,6 +653,35 @@ class YouTubeTests(unittest.TestCase):
         d = youtube.inicio(self.ad, self.reg)
         self.assertEqual(([i["titulo"] for i in d["itens"]], [i["titulo"] for i in d["shorts"]]), (["Vídeo"], ["Curto"]))
         self.assertEqual(d["assuntos"], [{"nome": "Tudo", "token": ""}, {"nome": "Música", "token": "m"}])
+
+    def test_inicio_e_assuntos_continuam_pelo_cursor(self):
+        self.ad.id = "youtube"
+        self.ad.home_bundle.return_value = {"items": [self.v], "chips": [], "cursor": "c1"}
+        self.ad.home_more.return_value = {"items": [self.v, self.s], "cursor": "c2"}
+        self.assertEqual(vitrine(self.ad, self.reg)["cursor"], "c1")
+        d = vitrine(self.ad, self.reg, "pt", "c1")
+        self.assertEqual((d["cursor"], len(d["itens"]), len(d["shorts"])), ("c2", 1, 1))
+        self.ad.home_more.assert_called_once_with("c1")
+
+    def test_inicio_sem_conta_continua_a_busca(self):
+        self.ad.id, self.ad.account = "youtube", None
+        self.ad.search_live.return_value = {"videos": [self.v], "cursor": "c1"}
+        self.ad.search_more.return_value = {"videos": [self.v], "cursor": ""}
+        self.assertEqual([vitrine(self.ad, self.reg, "pt", c)["cursor"] for c in ("", "c1")], ["c1", ""])
+
+    def test_ficha_da_proxima_pagina(self):
+        ficha = {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "t"}}}}
+        for dados in ({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {}}, ficha]}}},
+                      {"contents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {}}, ficha]}}},
+                      {"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [ficha]}}]}):
+            self.assertEqual(_proxima(dados), "t")
+        self.assertEqual(_proxima({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {}}]}}}), "")
+
+    def test_kick_sem_lives_no_idioma_usa_as_em_destaque(self):
+        self.ad.id = "kick"
+        self.ad.get_top_streams.return_value = {"items": [], "cursor": ""}
+        self.ad.get_featured.return_value = [{"slug": "a"}]
+        self.assertEqual([i["ref"] for i in vitrine(self.ad, self.reg, "es")["itens"]], ["a"])
 
     def test_listas_da_conta(self):
         hist = mock.Mock()

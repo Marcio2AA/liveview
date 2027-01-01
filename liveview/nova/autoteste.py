@@ -76,8 +76,15 @@ def _testa(midia: str, r: dict) -> None:
     ponte.youtube.detalhes = lambda _ad, _reg, vid: {
         "id": vid, "titulo": "Vídeo de teste", "dados": "10 visualizações", "aovivo": False, "canal": "teste", "ref": "UCx", "avatar": "", "inscritos": "1 mil inscritos",
         "inscrito": False, "gostei": "INDIFFERENT", "curtidas": "10", "sobre": "Descrição", "proximos": []}
-    itens.vitrine = lambda ad, reg, *_a: {"titulo": "Teste", "itens": [
-        reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in range(3)]}
+
+    def vitrine(ad, reg, _idioma="pt", cursor=""):
+        """Três cartões; na Twitch, três páginas de doze, com o último de uma repetido na seguinte."""
+        n = int(cursor or 0)
+        faixa = range(max(0, n * 12 - 1), n * 12 + 12) if ad.id == "twitch" else range(3)
+        return {"titulo": "Teste", "cursor": str(n + 1) if ad.id == "twitch" and n < 2 else "", "itens": [
+            reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in faixa]}
+
+    itens.vitrine = vitrine
 
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
@@ -144,6 +151,17 @@ def _testa(midia: str, r: dict) -> None:
             r["tour_video"] = percorre_tour("document.getElementById('painel').getBoundingClientRect()")
             js("document.getElementById('fecharTela').click()")
             espera("fechar o vídeo do YouTube", lambda: mv.is_empty() and not mv.isVisible())
+        js("vaiPara('twitch')")
+        espera("primeira página do Em alta", lambda: js("A.plataforma === 'twitch' && document.querySelectorAll('.cartao').length") >= 12)
+
+        def rola() -> bool:
+            js("document.getElementById('inicio').scrollTop = 1e6")
+            return js("document.querySelector('#corpo .situacao span').textContent.endsWith('fim da lista')")
+
+        espera("mais lives ao rolar", rola)
+        r["rolagem"] = int(js("document.querySelectorAll('.cartao').length"))
+        if r["rolagem"] != 36:
+            raise AssertionError(f"a rolagem trouxe {r['rolagem']} cartões em vez de 36")
         r["etapa"] = "YouTube Music"
         js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")       # YouTube
         js("[...document.querySelectorAll('#secoes button')].at(-1).click()")            # YouTube Music

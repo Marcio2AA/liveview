@@ -137,6 +137,17 @@ def _find_first(obj, key: str):
     return None
 
 
+def _proxima(data: dict) -> str:
+    """Ficha da próxima página da lista principal: o último item dela (vazio = acabou)."""
+    for caminho in ("continuationItems", "richGridRenderer", "sectionListRenderer"):
+        for no in _find_key(data, caminho):
+            lista = no.get("contents") if isinstance(no, dict) else no
+            for item in reversed(lista if isinstance(lista, list) else []):
+                if isinstance(item, dict) and isinstance(item.get("continuationItemRenderer"), dict):
+                    return str(_find_first(item, "token") or "")
+    return ""
+
+
 def _badge_overlays(lv: dict) -> list[dict]:
     tv = (((lv.get("contentImage") or {}).get("thumbnailViewModel")) or {})
     out: list[dict] = []
@@ -847,7 +858,12 @@ class YouTubeClient:
                 seen.add(ch["channel_id"])
                 channels.append(ch)
         videos = self._fill_missing_avatars(videos, fetch=True)
-        return {"videos": videos, "channels": channels}
+        return {"videos": videos, "channels": channels, "cursor": _proxima(data)}
+
+    def search_more(self, token: str) -> dict:
+        """Página seguinte de uma busca: {"videos", "cursor"} (cursor vazio = acabou)."""
+        data = self.innertube("search", {"continuation": token})
+        return {"videos": self._fill_missing_avatars(walk_items(data), fetch=False), "cursor": _proxima(data)}
 
     def player_info(self, video_id: str, *, auth: bool = False) -> dict:
         """Metadados do `player` (sem URLs de mídia; usado para estado da live e estatísticas).
@@ -1509,13 +1525,17 @@ class YouTubeClient:
         self._assert_logged_in(data)
         chips = self._parse_home_chips(data)
         items = self._fill_missing_avatars(walk_items(data), fetch=False)
-        return {"chips": chips, "items": items}
+        return {"chips": chips, "items": items, "cursor": _proxima(data)}
 
-    def home_chip(self, token: str) -> list[dict]:
-        """Feed filtrado por um chip de assunto do Início (continuação do browse)."""
+    def home_more(self, token: str) -> dict:
+        """Continuação do Início: um assunto ou a página seguinte. {"items", "cursor"} (cursor vazio = acabou)."""
         data = self.innertube("browse", {"continuation": token}, auth=True)
         self._assert_logged_in(data)
-        return self._fill_missing_avatars(walk_items(data), fetch=False)
+        return {"items": self._fill_missing_avatars(walk_items(data), fetch=False), "cursor": _proxima(data)}
+
+    def home_chip(self, token: str) -> list[dict]:
+        """Feed filtrado por um chip de assunto do Início."""
+        return self.home_more(token)["items"]
 
     def home(self) -> list[dict]:
         data = self.innertube("browse", {"browseId": "FEwhat_to_watch"}, auth=True)
@@ -3882,6 +3902,9 @@ class YouTubeAdapter(PlatformAdapter):
     def home_chip(self, token: str) -> list[dict]:
         return self.client.home_chip(token)
 
+    def home_more(self, token: str) -> dict:
+        return self.client.home_more(token)
+
     def subscriptions_feed(self) -> list[dict]:
         return self.client.subscriptions()
 
@@ -3912,6 +3935,9 @@ class YouTubeAdapter(PlatformAdapter):
 
     def search_live(self, query: str) -> dict:
         return self.client.search(query, live_only=True)
+
+    def search_more(self, token: str) -> dict:
+        return self.client.search_more(token)
 
     def video_details(self, video_id: str) -> dict:
         info = self.client.next_info(video_id, auth=self.client.logged_in)
