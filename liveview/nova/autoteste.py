@@ -82,7 +82,8 @@ def _testa(midia: str, r: dict) -> None:
         n = int(cursor or 0)
         faixa = range(max(0, n * 12 - 1), n * 12 + 12) if ad.id == "twitch" else range(3)
         return {"titulo": "Teste", "cursor": str(n + 1) if ad.id == "twitch" and n < 2 else "", "itens": [
-            reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in faixa]}
+            reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in faixa],
+            **({"assuntos": [{"nome": "Tudo", "token": ""}], "shorts": [reg.cartao({"platform": ad.id, "kind": "video", "id": "curto", "title": "Curto", "channel": "teste", "short": True})]} if ad.id == "youtube" else {})}
 
     itens.vitrine = vitrine
 
@@ -149,8 +150,15 @@ def _testa(midia: str, r: dict) -> None:
             js("document.querySelector('.cartao .capa').click()")
             espera("tour do vídeo do YouTube", lambda: js("tourAberto() && T.passos === PASSOS_VIDEO"))
             r["tour_video"] = percorre_tour("document.getElementById('painel').getBoundingClientRect()")
-            js("document.getElementById('fecharTela').click()")
-            espera("fechar o vídeo do YouTube", lambda: mv.is_empty() and not mv.isVisible())
+            js("mostra('inicio')")
+            espera("Short com o botão de nova tela", lambda: js("document.querySelectorAll('.short .mais').length") == 1)
+            js("document.querySelector('.short .mais').click()")
+            espera("Short em nova tela", lambda: js("A.st.telas.length") == 2 and [x.status for x in mv.slots[:2]] == ["playing"] * 2)
+            r["short_em_nova_tela"] = True
+            for resta in (1, 0):
+                js("document.getElementById('fecharTela').click()")
+                espera("fechar o vídeo do YouTube", lambda: js("A.st.telas.length") == resta)
+            espera("esconder o vídeo", lambda: mv.is_empty() and not mv.isVisible())
         js("vaiPara('twitch')")
         espera("primeira página do Em alta", lambda: js("A.plataforma === 'twitch' && document.querySelectorAll('.cartao').length") >= 12)
 

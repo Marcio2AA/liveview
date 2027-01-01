@@ -325,6 +325,7 @@ liveview/
 - **Fechamento automático do chat**: evento `StopStreamBroadcast` da Kick, verificação periódica de
   `is_live` da Twitch e `chatEnded` genérico encerram a tela e o chat.
 
+- **Shorts em nova tela (0.8.47):** os Shorts do Início do YouTube e do Histórico ganharam o botão **Nova tela**, que aparece ao passar o mouse, como nos outros vídeos. O clique no Short continua abrindo na tela ativa.
 - **Início e Em alta sem limite (0.8.46):** o Em alta da Kick e da Twitch e o Início do YouTube, com os assuntos, carregam mais itens ao rolar, como nas Categorias. O total e o aviso de fim da lista ficam embaixo dos cartões.
 - **Vídeo sem título por cima (0.8.45):** com várias telas abertas, o título não aparece mais sobre a imagem ao passar o mouse; ele continua na barra de controle, para a tela selecionada.
 - **Ajustes no player e no tour (0.8.44):** o tour abre a cada início do app até a pessoa desligar a chave "Mostrar sempre que o LiveView abrir", inclusive para quem já usava o app. Ao abrir o primeiro vídeo do YouTube, ele continua no painel ao lado, mostrando as abas Vídeo e Ajustes; com um vídeo aberto, também fica em menu de contas → **Ver o tour do vídeo**. Gostei e Não gostei saíram de cima do vídeo e ficam só na aba Vídeo. As Estatísticas nerds não cortam mais as últimas linhas. O escudo do anti-anúncio da Twitch agora faz parte da tela de vídeo, sem abrir outra janela no sistema. O botão Entrar (ou o nome da conta) ganhou uma seta, que gira com o menu aberto. Conferido com vídeos de teste; o escudo, com um anúncio simulado.
