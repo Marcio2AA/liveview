@@ -67,7 +67,6 @@ const eventos = {
   aviso(d) { avisa(d.texto, d.tom, d.relatar); },
   raid(d) { avisa(`A live terminou com uma raid para ${d.nome}.`, "raid"); $("aviso").append(botaoRaid(d.tela, d.chave, d.nome)); },
   "chat-novo"() { if (!A.painel) { A.painel = true; pinta(); } },
-  avaliou(d) { const v = A.video; if (v.id === d.id && v.dados) { v.dados.gostei = d.gostei; if (d.curtidas) v.dados.curtidas = d.curtidas; pintaVideo(); } },
   clique() { mostra("player"); },
   tecla(t) { if (valeAqui(t)) atalho(t); },
   conta(d) {
@@ -113,7 +112,7 @@ function recebeEstado(d) {
   const lives = d.telas.filter(t => t.plataforma === "youtube" && t.aovivo && t.pronta).map(t => t.id).sort().join();
   if (lives !== livesAnt) { livesAnt = lives; if (A.pagina && A.pagina.tipo === "inscricoes") renova(); }
   if (!d.telas.length) A.vista = "inicio"; else if (!antes || d.cheia) A.vista = "player";
-  pinta(); marcaTocando();
+  pinta(); marcaTocando(); talvezTourVideo();
 }
 function mostra(v) {
   fechaMenu();
@@ -338,7 +337,7 @@ async function carregaVideo() {
   A.video = { id, conta: A.st.contas.youtube?.nome }; pintaVideo();
   const v = A.video;
   try { v.dados = await pede("detalhes", id); } catch (x) { v.erro = x.message; }
-  if (A.video === v) { pintaVideo(); pinta(); }
+  if (A.video === v) { pintaVideo(); pinta(); talvezTourVideo(); }
 }
 const ytAssistindo = t => { const d = t.plataforma === "youtube" && A.video.id === t.id && A.video.dados; return d ? (/[\d.,]+( \S+)? assistindo/.exec(d.dados) || [""])[0] : ""; };
 function pintaVideo() {
@@ -507,7 +506,7 @@ function pintaConta() {
   const c = logado(), chave = JSON.stringify([A.plataforma, c]);
   if (chave === contaAnt) return;                    // refazer a cada estado faria a foto piscar
   contaAnt = chave;
-  $("conta").replaceChildren(c ? avatar(c.avatar, c.nome, ".m") : ic("conta"), e("span", {}, c ? c.nome : "Entrar"));
+  $("conta").replaceChildren(c ? avatar(c.avatar, c.nome, ".m") : ic("conta"), e("span", {}, c ? c.nome : "Entrar"), icone(e("i.seta"), "abaixo"));
   $("conta").title = c ? `${nomePlat()}: ${c.nome}` : "Contas da Kick, Twitch e YouTube"; $("conta").classList.toggle("com", !!c);
 }
 function pintaVersao(v) {
@@ -523,7 +522,7 @@ function menuContas() {
       const c = A.st.contas[p.id];
       return e("div.conta", {}, avatar(c && c.avatar, c ? c.nome : p.nome, ".m"), e("div.txt", {}, e("b", {}, c ? c.nome : p.nome), e("small", { title: c && c.detalhe }, c ? [p.nome, c.detalhe].filter(Boolean).join(" · ") : "Sem conta conectada")),
         c ? [acao("Trocar", p.id === "youtube" ? "Trocar de conta ou canal" : `Trocar de conta: ${p.nome}`, () => manda("entrar", p.id)), acao("Sair", `Sair da conta: ${p.nome}`, () => manda("sair", p.id))] : acao("Entrar", `Entrar: ${p.nome}`, () => manda("entrar", p.id)));
-    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }, { icone: "play", nome: "Ver o tour", faz: abreTour }, { icone: "problema", nome: "Relatar problema", faz: () => manda("relatar") }], true);
+    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }, { icone: "play", nome: "Ver o tour", faz: () => abreTour() }, videoNoPlayer() && { icone: "ajustes", nome: "Ver o tour do vídeo", faz: () => abreTour(PASSOS_VIDEO) }, { icone: "problema", nome: "Relatar problema", faz: () => manda("relatar") }].filter(Boolean), true);
 }
 
 // com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
@@ -544,7 +543,7 @@ function abreMenu(botao, opcoes, contas) {
   donoMenu = botao;
   m.classList.toggle("contas", !!contas); document.body.classList.toggle("menuContas", !!contas);
   m.replaceChildren(...opcoes.map(o => o instanceof Node ? o : e("button", { role: "menuitem", disabled: o.fora, onclick: () => { fechaMenu(); o.faz(); } }, ic(o.icone), e("span", {}, o.nome))));
-  m.hidden = false;
+  m.hidden = false; $("conta").setAttribute("aria-expanded", botao === $("conta"));
   const b = botao.getBoundingClientRect(), r = m.getBoundingClientRect(), v = $("mini").getBoundingClientRect();
   let x = Math.max(12, Math.min(b.x + b.width / 2 - r.width / 2, innerWidth - r.width - 12));
   let y = b.bottom + 4 + r.height > innerHeight - 8 ? Math.max(8, b.y - r.height - 4) : b.bottom + 4;
@@ -554,7 +553,7 @@ function abreMenu(botao, opcoes, contas) {
   m.style.left = x + "px"; m.style.top = y + "px";
   m.querySelector("button:enabled").focus({ focusVisible: false });
 }
-function fechaMenu() { donoMenu = null; $("menu").hidden = true; document.body.classList.remove("menuContas"); }
+function fechaMenu() { donoMenu = null; $("conta").setAttribute("aria-expanded", "false"); $("menu").hidden = true; document.body.classList.remove("menuContas"); }
 
 const convite = (p, texto = "Entre para ver os canais que você segue e conversar no chat.") => e("div.faixa", {}, e("span", {}, `Sem conta conectada: ${nomePlat(p)}. ${texto}`), e("button.bt.forte", { onclick: () => manda("entrar", p) }, "Conectar"));
 const ninguem = "Você ainda não segue ninguém aqui.";
@@ -810,5 +809,5 @@ addEventListener("DOMContentLoaded", () => new QWebChannel(qt.webChannelTranspor
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
   else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? ({ twitch: "https://www.twitch.tv/videos/", kick: "https://kick.com/" }[a.plataforma] || "https://youtu.be/") + a.alvo : a.alvo });
-  T.sempre = d.tourLigado; if (d.tour) abreTour();
+  T.sempre = d.tourLigado; T.video = d.tourVideo; if (d.tour) abreTour();
 }));

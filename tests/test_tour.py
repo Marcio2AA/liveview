@@ -1,4 +1,4 @@
-"""Tour de boas-vindas: abre sozinho para quem é novo e respeita a escolha da pessoa."""
+"""Tour de boas-vindas: abre a cada início do app até a pessoa desligar."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ class TourTests(unittest.TestCase):
         self.assertTrue(self.ligado())
         self.assertEqual(config.load_settings()["last_platform"], "kick")
 
-    def test_quem_ja_usava_nao_e_interrompido(self):
-        config.save_settings({"last_platform": "twitch"})
-        self.assertFalse(self.ligado())
+    def test_quem_ja_usava_tambem_ve(self):
+        config.save_settings({"last_platform": "twitch", "tour_on_start": False})      # gravado sozinho pela 0.8.43
+        self.assertTrue(self.ligado())
 
 
 if __name__ == "__main__":

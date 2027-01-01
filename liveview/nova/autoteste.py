@@ -73,6 +73,9 @@ def _testa(midia: str, r: dict) -> None:
     musica.MusicClient = ClienteMusica
     ponte.KickAdapter, ponte.TwitchAdapter, ponte.YouTubeAdapter = map(plataforma, ("kick", "twitch", "youtube"))
     itens.seguidos = lambda _ad, _reg: []
+    ponte.youtube.detalhes = lambda _ad, _reg, vid: {
+        "id": vid, "titulo": "Vídeo de teste", "dados": "10 visualizações", "aovivo": False, "canal": "teste", "ref": "UCx", "avatar": "", "inscritos": "1 mil inscritos",
+        "inscrito": False, "gostei": "INDIFFERENT", "curtidas": "10", "sobre": "Descrição", "proximos": []}
     itens.vitrine = lambda ad, reg, *_a: {"titulo": "Teste", "itens": [
         reg.cartao({"platform": ad.id, "kind": "vod", "id": f"v{i}", "title": f"Vídeo {i}", "channel": "teste"}) for i in range(3)]}
 
@@ -105,13 +108,17 @@ def _testa(midia: str, r: dict) -> None:
         espera("página", lambda: js("document.querySelectorAll('.cartao').length") == 3)
         r["cartoes"] = 3
         espera("tour na primeira abertura", lambda: js("tourAberto()"))
-        passos = int(js("PASSOS_TOUR.length"))
-        for i in range(passos):
-            if js("T.i") != i or not js("(c => c.x >= 0 && c.y >= 0 && c.right <= innerWidth && c.bottom <= innerHeight)(document.getElementById('tourCaixa').getBoundingClientRect())"):
-                raise AssertionError(f"o passo {i + 1} do tour não aparece inteiro")
-            js("document.querySelector('#tourCaixa .bt.forte').click()")
-        espera("fechar o tour", lambda: not js("tourAberto()"))
-        r["tour"] = passos
+
+        def percorre_tour(area: str) -> int:             # `area`: o retângulo de onde o diálogo não pode sair
+            passos = int(js("T.passos.length"))
+            for i in range(passos):
+                if js("T.i") != i or not js(f"((c, a) => c.x >= a.x && c.y >= a.y && c.right <= a.right && c.bottom <= a.bottom)(document.getElementById('tourCaixa').getBoundingClientRect(), {area})"):
+                    raise AssertionError(f"o passo {i + 1} do tour não aparece inteiro")
+                js("document.querySelector('#tourCaixa .bt.forte').click()")
+            espera("fechar o tour", lambda: not js("tourAberto()"))
+            return passos
+
+        r["tour"] = percorre_tour("{x: 0, y: 0, right: innerWidth, bottom: innerHeight}")
         if midia:
             mv = janela.ponte.mv
             js("document.querySelector('.cartao .capa').click()")
@@ -130,6 +137,13 @@ def _testa(midia: str, r: dict) -> None:
             espera("imagem do vídeo", imagem)
             js("document.getElementById('fecharTela').click()")
             espera("fechar a tela", lambda: mv.is_empty() and not mv.isVisible())
+            js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")
+            espera("vídeos do YouTube", lambda: js("A.plataforma === 'youtube' && document.querySelectorAll('.cartao').length === 3"))
+            js("document.querySelector('.cartao .capa').click()")
+            espera("tour do vídeo do YouTube", lambda: js("tourAberto() && T.passos === PASSOS_VIDEO"))
+            r["tour_video"] = percorre_tour("document.getElementById('painel').getBoundingClientRect()")
+            js("document.getElementById('fecharTela').click()")
+            espera("fechar o vídeo do YouTube", lambda: mv.is_empty() and not mv.isVisible())
         r["etapa"] = "YouTube Music"
         js("[...document.querySelectorAll('#plataformas button')].at(-1).click()")       # YouTube
         js("[...document.querySelectorAll('#secoes button')].at(-1).click()")            # YouTube Music

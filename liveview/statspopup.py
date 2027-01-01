@@ -209,7 +209,10 @@ class StatsPopup(QDialog):
         self.body.setWordWrap(True)
         self.body.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.body.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        # a altura depende da largura: com "Maximum" o rótulo parava antes do fim e cortava as últimas linhas
+        tamanho = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        tamanho.setHeightForWidth(True)
+        self.body.setSizePolicy(tamanho)
         self.body.setStyleSheet("color: #efeff1; font-size: 12px; background: transparent;")
         hl.addWidget(self.body)
         hl.addStretch(1)
