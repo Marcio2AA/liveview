@@ -304,7 +304,8 @@ const LISTAS = {
 };
 const quantos = (n, nome) => n ? `${n} ${nome}${n > 1 ? "s" : ""}` : "";
 const contagem = d => [quantos(d.itens.length, "vídeo"), quantos((d.shorts || []).length, "Short")].filter(Boolean).join(" · ");
-const short = c => e("button.short", { title: dica(c), onclick: () => toca(c.chave) }, fundo(e("span.vert"), c.miniatura), e("b", {}, c.titulo), e("small", {}, c.publico || c.canal));
+const novaTela = c => e("button.bt.mais", { title: "Abrir em nova tela", onclick: () => toca(c.chave, true) }, ic("mais"), "Nova tela");
+const short = c => e("article.short", { title: dica(c) }, e("button.abre", { onclick: () => toca(c.chave) }, fundo(e("span.vert"), c.miniatura), e("b", {}, c.titulo), e("small", {}, c.publico || c.canal)), novaTela(c));
 const prateleira = l => l && l.length ? [e("h2", {}, "Shorts"), e("div.fila", {}, l.map(short))] : [];
 function pintaLista(d) {
   const l = LISTAS[A.pagina.tipo];
@@ -383,7 +384,7 @@ function cartao(c) {
   const capa = fundo(e("button.capa", { onclick: () => toca(c.chave), "aria-label": `${c.titulo} ${c.canal}` }), c.miniatura);
   const selo = c.aovivo ? c.numero || c.publico || "ao vivo" : c.duracao;
   if (selo) capa.append(e("span.selo" + (c.aovivo ? ".vivo" : ""), {}, selo));
-  return e("article.cartao", { "data-id": c.id || null, title: dica(c) }, capa, c.id && botaoDepois(c.id, ".guarda"), e("button.bt.mais", { title: "Abrir em nova tela", onclick: () => toca(c.chave, true) }, ic("mais"), "Nova tela"), e("b", {}, c.titulo || c.canal),
+  return e("article.cartao", { "data-id": c.id || null, title: dica(c) }, capa, c.id && botaoDepois(c.id, ".guarda"), novaTela(c), e("b", {}, c.titulo || c.canal),
     e("button.quem", { disabled: !c.ref, onclick: () => abreCanal(c.plataforma, c.ref) }, c.verificado && e("span.verif", { title: "Canal verificado", role: "img", "aria-label": "Canal verificado" }, ic("certo")), [c.canal === "Shorts" ? "" : c.canal, c.categoria, c.aovivo ? "" : c.publico, c.publicado].filter(Boolean).join(" · ")));
 }
 const grade = l => e("div.grade", {}, l.map(cartao));
