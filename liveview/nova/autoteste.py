@@ -153,7 +153,8 @@ def _testa(midia: str, r: dict) -> None:
             js("mostra('inicio')")
             espera("Short com o botão de nova tela", lambda: js("document.querySelectorAll('.short .mais').length") == 1)
             js("document.querySelector('.short .mais').click()")
-            espera("Short em nova tela", lambda: js("A.st.telas.length") == 2 and [x.status for x in mv.slots[:2]] == ["playing"] * 2)
+            espera("Short em nova tela", lambda: js("A.st.telas.length") == 2 and all(x.status in ("playing", "ended") for x in mv.slots[:2])
+                   and [x.request.id for x in mv.slots[:2]] == ["v0", "curto"])   # o vídeo de 2 s pode já ter acabado
             r["short_em_nova_tela"] = True
             for resta in (1, 0):
                 js("document.getElementById('fecharTela').click()")

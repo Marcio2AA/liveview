@@ -26,6 +26,6 @@ pkgbase = liveview
 	optdepends = libva-mesa-driver: decodificação de vídeo por hardware (VA-API)
 	optdepends = xdg-utils: abrir o navegador do sistema para o login por cookies
 	source = liveview-0.8.47.tar.gz
-	sha256sums = 9dfc38e145bbfe442f9f8981143f4de46a1abd5fd39734d50070d500f87084b5
+	sha256sums = f736ab752917099b140971193a657aee57c35d2d71f8f507a2a1acd0e955848b
 
 pkgname = liveview
