@@ -110,12 +110,10 @@ class PlayerController(QObject):
 
         from .overlays import (
             AdBlockBadgeManager,
-            MultiviewTitleOverlayManager,
             YouTubeLikeOverlayManager,
         )
         self.adblock_badges = AdBlockBadgeManager(self)
         self.youtube_like_overlay = YouTubeLikeOverlayManager(self)
-        self.multiview_titles = MultiviewTitleOverlayManager(self)
 
     # -- operações ------------------------------------------------------------
     def play(self, request: StreamRequest, *, multiview: bool = False, slot: int | None = None) -> int | None:
@@ -340,10 +338,6 @@ class PlayerController(QObject):
             pass
         try:
             self.youtube_like_overlay.shutdown()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            self.multiview_titles.shutdown()
         except Exception:  # noqa: BLE001
             pass
         try:

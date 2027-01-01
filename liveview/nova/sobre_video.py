@@ -1,16 +1,13 @@
-"""Escudo do anti-anúncio e título sobre o vídeo, com as peças da interface atual.
+"""Escudo do anti-anúncio sobre o vídeo, com as peças da interface atual.
 
-A página não consegue desenhar por cima do vídeo nativo. No vídeo do canto (navegando) só o escudo aparece.
+A página não consegue desenhar por cima do vídeo nativo.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QTimer
 
-from ..overlays import AdBlockBadgeManager, MultiviewTitleOverlayManager
-
-MENOR = 400          # o vídeo do canto tem 336 px
+from ..overlays import AdBlockBadgeManager
 
 
 class _PorRelogio:
@@ -27,28 +24,17 @@ class _PorRelogio:
             self._timer.start() if sim else self._timer.stop()
             self.sync()
 
-    def _no_player(self) -> bool:
-        return (self.controller.mv.width() >= MENOR
-                and QGuiApplication.applicationState() == Qt.ApplicationActive)
-
 
 class Escudo(_PorRelogio, AdBlockBadgeManager):
     pass
 
 
-class Titulo(_PorRelogio, MultiviewTitleOverlayManager):
-    def _hovered_tile(self):
-        return super()._hovered_tile() if self._no_player() else None
-
-
 class SobreVideo:
     def __init__(self, ponte) -> None:
-        self.titulo, self.escudo = self.todos = (Titulo(ponte), Escudo(ponte))
+        self.escudo = Escudo(ponte)
 
     def acompanha(self, sim: bool) -> None:
-        for g in self.todos:
-            g.acompanha(sim)
+        self.escudo.acompanha(sim)
 
     def encerrar(self) -> None:
-        for g in self.todos:
-            g.shutdown()
+        self.escudo.shutdown()
