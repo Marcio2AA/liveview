@@ -65,6 +65,11 @@ class KickPaginationTests(unittest.TestCase):
         self.assertEqual(self.calls[0], {
             "category_id": 15, "limit": 50, "sort": "featured", "language": "pt", "after": "c1"})
 
+    def test_em_alta_continua_pelo_cursor(self) -> None:
+        self._reply({"data": {"livestreams": [{"channel": {"id": 1, "slug": "a"}}], "pagination": {"next_cursor": "c2"}}})
+        self.assertEqual(self.api.get_top_streams("pt", cursor="c1")["cursor"], "c2")
+        self.assertEqual(self.calls[0], {"limit": 50, "sort": "featured", "language": "pt", "after": "c1"})
+
     def test_lives_ultima_pagina(self) -> None:
         self._reply({"data": {"livestreams": [], "pagination": {}}})
         self.assertEqual(self.api.get_category_streams(15), {"items": [], "cursor": ""})
@@ -104,6 +109,14 @@ class TwitchPaginationTests(unittest.TestCase):
         self.assertEqual(page["items"][0]["tags"], ["Português"])
         self.assertEqual(sent["after"], "c1")
         self.assertEqual(sent["options"], {"sort": "RECENT", "broadcasterLanguages": ["PT"]})
+
+    def test_em_alta_continua_pelo_cursor(self) -> None:
+        sent: dict = {}
+        streams = self._page(True)["data"]["game"]["streams"]
+        self.client.gql = lambda _q, variables: (sent.update(variables), {"data": {"streams": streams}})[1]
+        page = self.client.top_streams(cursor="c1")
+        self.assertEqual((page["cursor"], page["items"][0]["login"]), ("c2", "fulano"))
+        self.assertEqual(sent, {"first": 30, "after": "c1"})            # a Twitch recusa mais de 30
 
     def test_sem_proxima_pagina(self) -> None:
         self.client.gql = lambda _q, _v: self._page(False)

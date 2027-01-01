@@ -381,8 +381,8 @@ class Ponte(QObject):
         config.save_settings({**config.load_settings(), "last_platform": plataforma})
         self._responde(ident)
 
-    def m_vitrine(self, ident, plataforma: str, idioma: str = "pt") -> None:
-        self._busca(ident, plataforma, lambda ad: itens.vitrine(ad, self.registro, idioma))
+    def m_vitrine(self, ident, plataforma: str, idioma: str = "pt", cursor: str = "") -> None:
+        self._busca(ident, plataforma, lambda ad: itens.vitrine(ad, self.registro, idioma, cursor))
 
     def m_categorias(self, ident, plataforma: str, cursor: str = "", termo: str = "") -> None:
         self._busca(ident, plataforma, lambda ad: itens.categorias(ad, cursor, termo))

@@ -108,18 +108,23 @@ def lives_da_categoria(ad, reg: Registro, cat: dict, cursor: str, limite: int, i
     return {"itens": saida, "cursor": pagina["cursor"]}
 
 
-def vitrine(ad, reg: Registro, idioma: str = "pt") -> dict:
+def vitrine(ad, reg: Registro, idioma: str = "pt", cursor: str = "") -> dict:
+    """Uma página do Em alta ou do Início (`cursor` vazio = a primeira)."""
     if ad.id == "kick":
-        itens = [wk.live_item_from_featured(i) for i in ad.get_featured(idioma) if i.get("slug")]
-        return {"titulo": "Ao vivo na Kick", "itens": [reg.cartao(i) for i in itens]}
+        pagina = ad.get_top_streams(idioma, cursor)
+        if not pagina["items"] and not cursor:
+            pagina = {"items": ad.get_featured(idioma), "cursor": ""}        # sem lives no idioma, traz as de outro
+        itens = [wk.live_item_from_featured(i) for i in pagina["items"] if i.get("slug")]
+        return {"titulo": "Ao vivo na Kick", "itens": [reg.cartao(i) for i in itens], "cursor": pagina["cursor"]}
     if ad.id == "twitch":
-        itens = [wt.live_item_from_stream(i) for i in ad.top_streams()]
-        return {"titulo": "Ao vivo na Twitch", "itens": [reg.cartao(i) for i in itens]}
+        pagina = ad.top_streams(cursor)
+        return {"titulo": "Ao vivo na Twitch", "itens": [reg.cartao(wt.live_item_from_stream(i)) for i in pagina["items"]],
+                "cursor": pagina["cursor"]}
     if ad.account:
-        return yt.inicio(ad, reg)
-    itens = yt.itens_de(ad.search_live("ao vivo").get("videos"))
-    return {"titulo": "Ao vivo no YouTube", "itens": [reg.cartao(i) for i in itens],
-            "aviso": "Entre na sua conta do YouTube para ver as suas recomendações."}
+        return yt.assunto(ad, reg, cursor) if cursor else yt.inicio(ad, reg)
+    pagina = ad.search_more(cursor) if cursor else ad.search_live("ao vivo")
+    return {"titulo": "Ao vivo no YouTube", "itens": [reg.cartao(i) for i in yt.itens_de(pagina.get("videos"))],
+            "cursor": str(pagina.get("cursor") or ""), "aviso": "Entre na sua conta do YouTube para ver as suas recomendações."}
 
 
 def buscar(ad, reg: Registro, termo: str, so_vivo: bool = False) -> dict:

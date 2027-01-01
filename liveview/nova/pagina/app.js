@@ -304,7 +304,8 @@ const LISTAS = {
 };
 const quantos = (n, nome) => n ? `${n} ${nome}${n > 1 ? "s" : ""}` : "";
 const contagem = d => [quantos(d.itens.length, "vídeo"), quantos((d.shorts || []).length, "Short")].filter(Boolean).join(" · ");
-const prateleira = l => l && l.length ? [e("h2", {}, "Shorts"), e("div.fila", {}, l.map(c => e("button.short", { title: dica(c), onclick: () => toca(c.chave) }, fundo(e("span.vert"), c.miniatura), e("b", {}, c.titulo), e("small", {}, c.publico || c.canal))))] : [];
+const short = c => e("button.short", { title: dica(c), onclick: () => toca(c.chave) }, fundo(e("span.vert"), c.miniatura), e("b", {}, c.titulo), e("small", {}, c.publico || c.canal));
+const prateleira = l => l && l.length ? [e("h2", {}, "Shorts"), e("div.fila", {}, l.map(short))] : [];
 function pintaLista(d) {
   const l = LISTAS[A.pagina.tipo];
   if (A.pagina.tipo === "depois") A.depois = new Set(d.itens.map(c => c.id));
@@ -398,13 +399,21 @@ const semAcento = t => t.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 const perto = () => { const i = $("inicio"); return !i.hidden && i.scrollHeight - i.scrollTop - i.clientHeight < 900; };
 function paginada(p, o) {
   const g = e(o.grade), st = e("span"), bt = e("button.bt", { hidden: true, onclick: () => { orcamento = PAGINAS_BUSCA; const refaz = erro && !cursor; erro = ""; refaz ? recarrega() : puxa(true); } });
-  let geracao = 0, cursor = "", carregando = false, erro = "", orcamento = PAGINAS_BUSCA, todos = [], vistos = new Set();
+  let geracao = 0, cursor = "", carregando = false, erro = "", orcamento = PAGINAS_BUSCA, todos = [], vistos = new Set(), secas = 0;
   function situacao() {
     const n = todos.length, m = g.childElementCount, f = o.filtro(), fim = cursor ? "" : " · fim da lista";
     bt.hidden = !(erro || (f && cursor && !carregando && orcamento <= 0)); bt.textContent = erro ? "Tentar de novo" : "Procurar em mais lives";
     st.className = erro ? "erro" : "";
     st.textContent = erro ? `Não deu para carregar. ${erro}` : f ? `${m} resultado(s) para “${f}” em ${n} lives` + (carregando ? " · procurando…" : cursor ? "" : " · categoria inteira verificada")
       : carregando ? (n ? `${n} ${o.nome} · carregando mais…` : "Carregando…") : n ? `${n} ${o.nome}` + (cursor ? " · role para ver mais" : fim) : o.vazio;
+  }
+  function junta(d) {
+    const nova = i => !vistos.has(i.chave) && vistos.add(i.chave);       // a lista muda de ordem entre uma página e outra
+    const novos = d.itens.filter(nova), shorts = (d.shorts || []).filter(nova);
+    todos.push(...novos); g.append(...novos.filter(o.passa).map(o.desenha));
+    if (shorts.length && o.shorts) o.shorts(shorts);
+    secas = novos.length + shorts.length ? 0 : secas + 1;
+    if (secas >= 5) cursor = "";                    // só repetidos: a plataforma não tem mais nada a mostrar
   }
   async function busca(primeira) {
     const meu = primeira ? ++geracao : geracao;
@@ -413,19 +422,17 @@ function paginada(p, o) {
     try { d = await o.pede(primeira ? "" : cursor); } catch (x) { if (meu === geracao) { carregando = false; erro = x.message; situacao(); } return; }
     if (meu !== geracao) return;
     carregando = false; cursor = d.cursor;
-    if (primeira) { todos = []; vistos = new Set(); g.replaceChildren(); }
-    const novos = d.itens.filter(i => !vistos.has(i.chave) && vistos.add(i.chave));       // a lista muda de ordem entre uma página e outra
-    todos.push(...novos); g.append(...novos.filter(o.passa).map(o.desenha));
-    situacao(); puxa();
+    if (primeira) { todos = []; vistos = new Set(); secas = 0; g.replaceChildren(); }
+    junta(d); situacao(); puxa();
   }
   function puxa(forca) {
-    if (carregando || erro || !cursor || (!forca && (A.pagina !== p || !perto()))) return;
+    if (carregando || erro || !cursor || (!forca && (A.pagina !== p || p.mais !== mais || !perto()))) return;
     if (o.filtro() && !forca) { if (orcamento <= 0) return situacao(); orcamento--; }
     busca(false);
   }
   function recarrega() { cursor = erro = ""; orcamento = PAGINAS_BUSCA; busca(true); }
-  p.mais = () => puxa();
-  return { nos: [e("div.situacao", {}, st, bt), g], recarrega, limpa() { todos = []; g.replaceChildren(); recarrega(); },
+  const mais = p.mais = () => puxa();               // outra lista na mesma página aposenta esta
+  return { comeca(d, fora) { cursor = d.cursor || ""; if (fora) vistos.add(fora.chave); junta(d); situacao(); puxa(); }, nos: [e("div.situacao", {}, st, bt), g], recarrega, limpa() { todos = []; g.replaceChildren(); recarrega(); },
     filtra() { orcamento = PAGINAS_BUSCA; g.replaceChildren(...todos.filter(o.passa).map(o.desenha)); $("inicio").scrollTop = 0; situacao(); puxa(); } };
 }
 function paginaCategorias(p) {
@@ -446,8 +453,10 @@ function paginaCategoria(p) {
   $("corpo").replaceChildren(...l.nos); l.recarrega();
 }
 
+// a primeira página já veio com `d`; as seguintes chegam ao rolar
+const listaVitrine = (p, nome, shorts) => paginada(p, { grade: "div.grade", nome, vazio: "", filtro: () => "", passa: () => true, desenha: cartao, shorts, pede: c => pede("vitrine", p.plataforma, A.idioma, c) });
 function pintaVitrine(d) {
-  const h = d.itens.find(i => i.aovivo && i.miniatura), corpo = [];
+  const p = A.pagina, h = d.itens.find(i => i.aovivo && i.miniatura), corpo = [];
   if (h) {
     // a capa grande: a Twitch e o YouTube têm versões maiores no mesmo endereço
     fundo($("fundo"), h.miniatura.replace(/-\d+x\d+\.jpg/, "-1280x720.jpg")); $("fundo").classList.add("on");
@@ -457,25 +466,30 @@ function pintaVitrine(d) {
   if (d.aviso) corpo.push(e("div.faixa", {}, e("span", {}, d.aviso), e("button.bt.forte", { onclick: () => manda("entrar", A.plataforma) }, "Entrar")));
   const resto = d.itens.filter(i => i !== h);
   const agora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  if (d.assuntos && d.assuntos.length) return pintaInicioYt(d, resto, agora);
-  corpo.push(e("div.cabH2", {}, e("h2", {}, d.titulo), e("small", {}, `${d.itens.length} ${A.pagina.plataforma === "youtube" ? "vídeos" : "lives em destaque"} · atualizado às ${agora}`),
-    A.pagina.plataforma === "kick" && escolha("Idioma das lives em destaque", A.idiomasDestaque, A.idioma, v => { A.idioma = v; carrega(); })), resto.length ? grade(resto) : e("div.vazio", {}, A.pagina.plataforma === "kick" ? "Nenhuma live em destaque encontrada para este idioma." : "Nada ao vivo agora."));
-  $("corpo").replaceChildren(...corpo);
+  if (d.assuntos && d.assuntos.length) return pintaInicioYt(d, h, agora);
+  const l = (resto.length || d.cursor) && listaVitrine(p, p.plataforma === "youtube" ? "vídeos" : "lives");
+  corpo.push(e("div.cabH2", {}, e("h2", {}, d.titulo), e("small", {}, `atualizado às ${agora}`),
+    A.pagina.plataforma === "kick" && escolha("Idioma das lives em destaque", A.idiomasDestaque, A.idioma, v => { A.idioma = v; carrega(); })), ...l ? l.nos.reverse() : [e("div.vazio", {}, A.pagina.plataforma === "kick" ? "Nenhuma live em destaque encontrada para este idioma." : "Nada ao vivo agora.")]);
+  $("corpo").replaceChildren(...corpo); if (l) l.comeca(d, h);
 }
-function pintaInicioYt(d, resto, agora) {
-  const conta = e("small"), area = e("div"); let vez = 0;
-  const mostra = (x, itens, nome) => {
-    conta.textContent = `${contagem(x) || "nada"} · atualizado às ${agora}`;
-    area.replaceChildren(...prateleira(x.shorts), ...(itens.length ? [x.shorts.length > 0 && e("h2", {}, "Vídeos"), grade(itens)].filter(Boolean) : [e("div.vazio", {}, x.shorts.length ? "Nenhum vídeo longo neste assunto." : nome ? `Nada em “${nome}” agora.` : "O YouTube não trouxe recomendações para esta conta agora. Veja as Inscrições.")]));
+function pintaInicioYt(d, destaque, agora) {
+  const p = A.pagina, conta = e("small"), area = e("div"); let vez = 0;
+  const mostra = (x, fora, nome) => {
+    conta.textContent = `atualizado às ${agora}`;
+    const fila = e("div.fila"), topo = e("div", { hidden: true }, e("h2", {}, "Shorts"), fila, e("h2", {}, "Vídeos"));
+    const l = (x.cursor || x.itens.some(i => i !== fora)) && listaVitrine(p, "vídeos", s => { fila.append(...s.map(short)); topo.hidden = false; });
+    if (l) { area.replaceChildren(topo, ...l.nos.reverse()); return l.comeca(x, fora); }
+    p.mais = null;
+    area.replaceChildren(...prateleira(x.shorts), ...[e("div.vazio", {}, x.shorts.length ? "Nenhum vídeo longo neste assunto." : nome ? `Nada em “${nome}” agora.` : "O YouTube não trouxe recomendações para esta conta agora. Veja as Inscrições.")]);
   };
   const chips = d.assuntos.map((a, i) => e("button" + (i ? "" : ".on"), { onclick: async ev => {
     const meu = ++vez; chips.forEach(b => b.classList.toggle("on", b === ev.currentTarget));
-    if (!a.token) return mostra(d, resto);
+    if (!a.token) return mostra(d, destaque);
     conta.textContent = `Carregando “${a.nome}”…`;
-    try { const x = await pede("assunto", a.token); if (meu === vez) mostra(x, x.itens, a.nome); } catch (x) { if (meu === vez) conta.textContent = `Não deu para carregar “${a.nome}”: ${x.message}`; }
+    try { const x = await pede("assunto", a.token); if (meu === vez) mostra(x, null, a.nome); } catch (x) { if (meu === vez) conta.textContent = `Não deu para carregar “${a.nome}”: ${x.message}`; }
   } }, a.nome));
-  mostra(d, resto);
   $("corpo").replaceChildren(e("div.cabH2", {}, e("h2", {}, d.titulo), conta), e("div.secoes.assuntos", {}, chips), area);
+  mostra(d, destaque);
 }
 function pintaBusca(d) {
   const linhasC = d.canais.map(c => linhaCanal(c, [c.aovivo ? "Ao vivo agora" : "", c.categoria, c.detalhe].filter(Boolean).join(" · ")));

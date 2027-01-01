@@ -19,11 +19,13 @@ def _separa(itens: list[dict], reg) -> dict:
 def inicio(ad, reg) -> dict:
     pacote = ad.home_bundle()
     assuntos = [{"nome": str(c["title"]), "token": str(c.get("token") or "")} for c in pacote.get("chips") or [] if c.get("title")]
-    return {"titulo": "Recomendados para você", "assuntos": assuntos, **_separa(itens_de(pacote.get("items")), reg)}
+    return {"titulo": "Recomendados para você", "assuntos": assuntos, "cursor": str(pacote.get("cursor") or ""), **_separa(itens_de(pacote.get("items")), reg)}
 
 
 def assunto(ad, reg, token: str) -> dict:
-    return _separa(itens_de(ad.home_chip(token)), reg)
+    """Um assunto do Início ou a página seguinte da lista aberta."""
+    pagina = ad.home_more(token)
+    return {"cursor": pagina["cursor"], **_separa(itens_de(pagina["items"]), reg)}
 
 
 def lista(ad, reg, tipo: str, historico) -> dict:

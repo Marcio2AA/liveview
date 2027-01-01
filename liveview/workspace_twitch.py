@@ -141,7 +141,7 @@ class TwitchWorkspace(PlatformWorkspace):
         if not self.explore_grid.items():
             self.explore_status.setText("Carregando lives em destaque…")
             self.explore_status.setStyleSheet("color: #9a9aa5; font-size: 12px;")
-        run_async(lambda: self.twitch.top_streams(),
+        run_async(lambda: self.twitch.top_streams()["items"],
                   on_done=lambda items, g=gen: self._on_explore(items, g),
                   on_error=lambda msg, tb, g=gen: self._on_explore_error(msg, g))
 
