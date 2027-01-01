@@ -131,3 +131,11 @@ select.bt { font-weight: 600; outline-offset: 0; background: var(--p2) } select 
 /* o motor web só monta os cartões perto da área visível */
 .cartao, .cat { content-visibility: auto; contain-intrinsic-size: auto 230px; overflow-clip-margin: 26px }
 .bt.raid { height: 30px; padding: 0 12px; font-size: 13px; max-width: 220px; flex: none } .m .bt.raid { display: flex; margin-top: 6px } #aviso .bt.raid { margin-left: 12px; vertical-align: middle }
+
+/* tour de boas-vindas: a sombra do foco escurece o resto da página */
+#tour { position: fixed; z-index: 11; inset: 0; overflow: hidden }
+#tourFoco { position: absolute; border-radius: 16px; box-shadow: 0 0 0 2px var(--o), 0 0 0 9999px #000000b3; transition: left .2s, top .2s, width .2s, height .2s } #tourFoco.sem { inset: 0; width: auto !important; height: auto !important; border-radius: 0; box-shadow: none; background: #000000b3; transition: none }
+#tourCaixa { position: absolute; width: min(400px, calc(100vw - 24px)); padding: 20px; border-radius: 20px; background: #2a2522; box-shadow: 0 14px 40px #000b; display: grid; gap: 12px } #tourCaixa p { color: #d6cfc9; font-size: 15px }
+.tourCab { display: flex; align-items: center; gap: 10px } .tourCab h2 { flex: 1; margin: 0; font-size: 18px } .tourCab small, #tourCaixa .chave { color: var(--s) } .tourCab > i { width: 34px; height: 34px; border-radius: 10px; background: var(--o); color: #1c0d02; display: grid; place-items: center }
+#tourCaixa .chave { font-size: 13px; border-top: 1px solid var(--l); padding-top: 10px } #tourCaixa .acoes { margin: 0; justify-content: flex-end } .tourPula { margin-right: auto; background: none }
+.tourTeclas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px } .tourTeclas span { display: flex; align-items: center; gap: 9px } kbd { font: inherit; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 7px; background: #4a3d35 }

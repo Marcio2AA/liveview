@@ -104,6 +104,14 @@ def _testa(midia: str, r: dict) -> None:
         r["etapa"] = "página"
         espera("página", lambda: js("document.querySelectorAll('.cartao').length") == 3)
         r["cartoes"] = 3
+        espera("tour na primeira abertura", lambda: js("tourAberto()"))
+        passos = int(js("PASSOS_TOUR.length"))
+        for i in range(passos):
+            if js("T.i") != i or not js("(c => c.x >= 0 && c.y >= 0 && c.right <= innerWidth && c.bottom <= innerHeight)(document.getElementById('tourCaixa').getBoundingClientRect())"):
+                raise AssertionError(f"o passo {i + 1} do tour não aparece inteiro")
+            js("document.querySelector('#tourCaixa .bt.forte').click()")
+        espera("fechar o tour", lambda: not js("tourAberto()"))
+        r["tour"] = passos
         if midia:
             mv = janela.ponte.mv
             js("document.querySelector('.cartao .capa').click()")

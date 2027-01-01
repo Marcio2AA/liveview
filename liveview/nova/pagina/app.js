@@ -129,7 +129,7 @@ function pinta() {
   b.toggle("semTopo", noPlayer && A.semTopo && !st.cheia); b.toggle("barraSome", noPlayer && !st.cheia && st.some && !st.barra);
   b.toggle("semPainel", !A.painel || !!st.cheia);
   $("inicio").hidden = noPlayer; $("fundo").hidden = noPlayer; $("player").hidden = !noPlayer;
-  $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1) || M.aberto || !$("veu").hidden; $("inicio").classList.toggle("comMini", st.telas.length > 0);
+  $("mini").hidden = noPlayer || !st.telas.length || (st.pip && st.telas.length === 1) || M.aberto || !$("veu").hidden || tourAberto(); $("inicio").classList.toggle("comMini", st.telas.length > 0);
   $("irPlayer").hidden = !st.telas.length; $("irPlayer").querySelector("span").textContent = noPlayer ? "Navegar" : "Player";
   pintaConta(); pintaVersao(st.atualizacao);
   const plat = A.plataforma === "music" ? "youtube" : A.plataforma;      // o YouTube Music é uma seção da aba YouTube
@@ -523,7 +523,7 @@ function menuContas() {
       const c = A.st.contas[p.id];
       return e("div.conta", {}, avatar(c && c.avatar, c ? c.nome : p.nome, ".m"), e("div.txt", {}, e("b", {}, c ? c.nome : p.nome), e("small", { title: c && c.detalhe }, c ? [p.nome, c.detalhe].filter(Boolean).join(" · ") : "Sem conta conectada")),
         c ? [acao("Trocar", p.id === "youtube" ? "Trocar de conta ou canal" : `Trocar de conta: ${p.nome}`, () => manda("entrar", p.id)), acao("Sair", `Sair da conta: ${p.nome}`, () => manda("sair", p.id))] : acao("Entrar", `Entrar: ${p.nome}`, () => manda("entrar", p.id)));
-    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }, { icone: "problema", nome: "Relatar problema", faz: () => manda("relatar") }], true);
+    }), e("hr"), { icone: "baixar", nome: "Buscar atualização", faz: () => manda("procurar_versao") }, { icone: "play", nome: "Ver o tour", faz: abreTour }, { icone: "problema", nome: "Relatar problema", faz: () => manda("relatar") }], true);
 }
 
 // com um vídeo já aberto, o clique pergunta onde abrir em vez de trocar o que está tocando
@@ -724,6 +724,7 @@ function insere(m) {                                 // entra onde está o curso
 
 // ---- teclado ----
 function atalho(t) {
+  if (tourAberto()) return t === "esc" ? fechaTour() : undefined;
   if (TECLAS_MUSICA[t]) return TECLAS_MUSICA[t]();
   if (t === "esc") { if (!$("veu").hidden) return fechaDialogo(); if (donoMenu) fechaMenu(); else if (A.st.cheia) manda("cheia"); else if (!$("emotes").hidden) $("emotes").hidden = true; else if (A.vista === "player") mostra("inicio"); else if (M.aberto) abreTocando(false); else volta(); return; }
   if (A.vista !== "player" && M.st && M.st.faixa && teclaDaMusica(t)) return;
@@ -792,7 +793,7 @@ function liga() {
   addEventListener("scroll", ev => { if (donoMenu && ev.target !== $("mensagens")) fechaMenu(); }, true); addEventListener("resize", fechaMenu);
   $("menu").onkeydown = ev => { const d = { ArrowDown: 1, ArrowUp: -1 }[ev.key]; if (!d) return; const l = [...$("menu").querySelectorAll("button:enabled")]; ev.preventDefault(); ev.stopPropagation(); l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); };
   addEventListener("resize", ajusta); new ResizeObserver(ajusta).observe($("palco"));
-  ligaMusica();
+  ligaMusica(); ligaTour();
   new ResizeObserver(() => { if (grudado) gruda(); }).observe(cx);          // a tela cheia e a janela menor mudam a altura do chat
   setInterval(() => { if (!logado() || document.hidden) return; if (A.pagina.tipo === "inscricoes") { if (A.vista === "inicio") renova(); } else carregaSeguidos(); }, 60000);
 }
@@ -809,4 +810,5 @@ addEventListener("DOMContentLoaded", () => new QWebChannel(qt.webChannelTranspor
   vaiPara(a ? a.plataforma : d.plataforma);
   if (a && a.tipo === "canal") abreCanal(a.plataforma, a.alvo);
   else if (a) entra({ tipo: "busca", plataforma: a.plataforma, termo: a.tipo === "video" ? ({ twitch: "https://www.twitch.tv/videos/", kick: "https://kick.com/" }[a.plataforma] || "https://youtu.be/") + a.alvo : a.alvo });
+  T.sempre = d.tourLigado; if (d.tour) abreTour();
 }));

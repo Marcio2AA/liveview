@@ -92,6 +92,7 @@ class Ponte(QObject):
         self._versao: ReleaseInfo | None = None
         self._atualizacao: dict | None = None     # o que o botão do topo mostra
         self._procurando = self._procurou = False
+        self._tour_decidido = False
         self._baixou.connect(self._progresso)
         self._navegador = SeguirNoNavegador(self)
         self._abre_navegador.connect(self._segue_no_navegador)
@@ -347,7 +348,11 @@ class Ponte(QObject):
     def m_iniciar(self, ident) -> None:
         s = config.load_settings()
         abrir, self._abrir = self._abrir, None
+        tour_ligado = self._tour_ligado(s)
+        tour = tour_ligado and not abrir and not self._tour_decidido      # a página recarregada não repete o tour
+        self._tour_decidido = True
         self._responde(ident, {
+            "tour": tour, "tourLigado": tour_ligado,
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in (*self.adaptadores, "music") else "kick",
             "plataformas": [*({"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()),
@@ -366,6 +371,18 @@ class Ponte(QObject):
         self._mostra_conversa()          # a página pode ter sido recarregada com uma live aberta
         for i, p in enumerate(self.adaptadores):
             QTimer.singleShot(600 + 700 * i, lambda p=p: self._valida_sessao(p))
+
+    @staticmethod
+    def _tour_ligado(s: dict) -> bool:
+        """O tour abre sozinho? Ligado para quem é novo; quem já usava o app só o vê pelo menu."""
+        if "tour_on_start" not in s:
+            novo = "last_platform" not in s           # gravado já na primeira abertura
+            config.save_settings({**s, "tour_on_start": novo})
+            return novo
+        return bool(s["tour_on_start"])
+
+    def m_tour(self, _id, sim: bool) -> None:
+        config.save_settings({**config.load_settings(), "tour_on_start": bool(sim)})
 
     def m_plataforma(self, ident, plataforma: str) -> None:
         config.save_settings({**config.load_settings(), "last_platform": plataforma})
