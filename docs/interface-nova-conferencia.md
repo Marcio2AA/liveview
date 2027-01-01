@@ -2,7 +2,7 @@
 
 Tudo o que o LiveView oferece hoje e a situação de cada função na interface nova (a única desde a 0.8.29).
 
-**208 funções: 208 sim, 0 parcial, 0 não.**
+**207 funções: 207 sim, 0 parcial, 0 não.**
 
 | Área | sim | parcial | não | total |
 |---|--:|--:|--:|--:|
@@ -13,13 +13,13 @@ Tudo o que o LiveView oferece hoje e a situação de cada função na interface 
 | YouTube | 22 | 0 | 0 | 22 |
 | YouTube Music | 20 | 0 | 0 | 20 |
 | Player | 24 | 0 | 0 | 24 |
-| Várias telas | 11 | 0 | 0 | 11 |
+| Várias telas | 10 | 0 | 0 | 10 |
 | PiP | 6 | 0 | 0 | 6 |
 | Chat | 27 | 0 | 0 | 27 |
 | Emotes | 10 | 0 | 0 | 10 |
 | Enquetes | 7 | 0 | 0 | 7 |
 | Atualização | 6 | 0 | 0 | 6 |
-| **Total** | **208** | **0** | **0** | **208** |
+| **Total** | **207** | **0** | **0** | **207** |
 
 ## Como usar
 
@@ -219,7 +219,6 @@ Com uma conta real foram conferidos Gostei, criar playlist e adicionar músicas,
 | Som só da tela selecionada | `multiview.py:797` | sim |
 | Grade e destaque | `multiview.py:1086` | sim |
 | Abrir em outra tela pelos cartões, busca e canal | `cards.py:233` | sim |
-| Título de cada tela ao passar o mouse | `overlays.py:669` | sim |
 | Um chat por tela, com abas para trocar | `chathub.py:102` | sim |
 | Fechar só o chat e deixar a tela tocando | `chathub.py:71` | sim |
 
@@ -346,7 +345,7 @@ A regra de voto e de envio fica em `nova/conversa.py`; a página só desenha. Fa
 
 ### 6. Player e PiP (pronta)
 
-O escudo, o Gostei e o título continuam em janelas sobre o vídeo (`nova/sobre_video.py`), porque a página não desenha por cima do vídeo nativo. Lá o ponteiro é acompanhado por um relógio: o filtro de eventos do app inteiro, usado na interface atual, derruba o QtWebEngine.
+O escudo e o Gostei continuam em janelas sobre o vídeo (`nova/sobre_video.py`), porque a página não desenha por cima do vídeo nativo. Lá o ponteiro é acompanhado por um relógio: o filtro de eventos do app inteiro, usado na interface atual, derruba o QtWebEngine.
 
 ### 7. Acabamento (pronta)
 
