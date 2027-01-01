@@ -89,7 +89,7 @@ input[type=range] { -webkit-appearance: none; height: 22px; background: none; cu
 #fixada b { margin-right: 6px }
 #mensagens:empty::before { content: attr(data-vazio); display: block; padding: 24px 8px; text-align: center; color: var(--s) } .m time { color: var(--s); font-size: 11px; margin-right: 6px; opacity: .8 } #fixada time { display: none }
 #menu { position: fixed; z-index: 8; min-width: 210px; max-width: 300px; padding: 6px; border-radius: 14px; background: #3a322d; box-shadow: 0 14px 40px #000b } #menu button { display: flex; align-items: center; gap: 10px; width: 100%; height: 42px; padding: 0 12px; border-radius: 10px; text-align: left } #menu button:hover:enabled, #menu button:focus-visible { background: #4a3d35 } #menu button:disabled { opacity: .5 } #menu span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } #menu svg { width: 18px; height: 18px; flex: none }
-#conta { max-width: 190px } #conta span:last-child, .conta b, .conta small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #conta.com { padding: 0 14px 0 6px }
+#conta { max-width: 190px } #conta > span, .conta b, .conta small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #conta.com { padding: 0 14px 0 6px } #conta .seta { display: grid; flex: none; transition: transform .15s } #conta .seta svg { width: 14px; height: 14px } #conta[aria-expanded=true] .seta { transform: rotate(180deg) }
 .av.m { width: 32px; height: 32px; font-size: 14px }
 #versao { display: flex; gap: 4px; flex: none } #versao em { font-style: normal; white-space: pre } #versaoBt:disabled { opacity: .8 }
 #menu.contas { width: var(--lado); max-width: none } #menu hr { border: 0; border-top: 1px solid var(--l); margin: 6px }

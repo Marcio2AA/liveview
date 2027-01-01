@@ -12,7 +12,7 @@
 - **YouTube Music**: fila, letra, rádio e playlists, tocando enquanto você navega.
 - **Menos anúncios**: bloqueio na Twitch e botão para pular patrocínios no YouTube.
 
-Na primeira abertura, um tour rápido mostra cada função.
+Ao abrir, um tour rápido mostra cada função; dá para desligar no próprio tour.
 
 ## Instalar
 

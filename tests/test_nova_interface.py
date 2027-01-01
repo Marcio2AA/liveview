@@ -409,18 +409,24 @@ class ContasTests(unittest.TestCase):
         s = modulo_ponte.config.load_settings()
         self.assertEqual((s["controls_autohide"], s["nova_sem_topo"], self.ponte.janela.some), (True, True, True))
 
-    def test_gostei_sobre_o_video_e_na_aba_andam_juntos(self):
-        gostei = self.ponte.sobre.gostei
-        gostei.anota("v", "INDIFFERENT", "10")
-        yt = self.ponte.adaptadores["youtube"] = mock.Mock()
-        yt.client.logged_in = True
-        gostei._current_vid = "v"
-        with mock.patch("liveview.overlays.run_async") as tarefa:
-            gostei._on_like()
-        self.assertIn(("avaliou", {"id": "v", "gostei": "LIKE", "curtidas": "10"}), self.eventos)
-        tarefa.call_args.kwargs["on_error"]("sem rede", "")
-        self.assertEqual(self.eventos[-2][0] if self.eventos[-1][0] == "aviso" else self.eventos[-1][0], "avaliou")
-        self.assertEqual(gostei._states["v"]["like_status"], "INDIFFERENT")
+    def test_gostei_fica_so_na_aba_video(self):
+        self.assertFalse(hasattr(self.ponte.sobre, "gostei"))
+
+    def test_escudo_fica_dentro_da_tela_e_nao_abre_janela(self):
+        self.abre(0)
+        tela, selos = self.ponte.mv.slots[0], self.ponte.sobre.escudo._badges
+        sessao = mock.Mock()
+        tela.plan.extra["adblock_session"] = sessao
+        with mock.patch.object(type(self.ponte.mv), "isVisible", return_value=True), \
+                mock.patch.object(type(self.ponte.mv.window()), "isVisible", return_value=True), \
+                mock.patch.object(type(tela.video_frame), "isVisible", return_value=True):
+            sessao.is_blocking_ad.return_value = True
+            self.ponte.sobre.escudo.sync()
+            self.assertFalse(selos[0].isWindow())
+            self.assertIs(selos[0].parent(), tela.video_page)
+            sessao.is_blocking_ad.return_value = False
+            self.ponte.sobre.escudo.sync()
+        self.assertEqual(selos, {})
 
     def test_comando_desconhecido_nao_derruba(self):
         self.ponte.canal.chamar("nao_existe", "[]", 7)

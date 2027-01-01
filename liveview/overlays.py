@@ -12,8 +12,10 @@ from PySide6.QtGui import (
     QFontMetrics,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
+    QRegion,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -52,20 +54,25 @@ def _gradient_shield_pixmap(logical: int = 18) -> QPixmap:
 
 class AdBlockBadge(QWidget):
     """Pequeno selo flutuante (escudo + spinner) exibido no canto superior direito da live
-    enquanto um anúncio da Twitch está sendo desviado/cortado pelo proxy local."""
+    enquanto um anúncio da Twitch está sendo desviado/cortado pelo proxy local.
+
+    É filho da própria tela de vídeo: como janela separada, aparecia para o sistema como outra
+    janela do LiveView e mantinha docks e painéis ativos."""
 
     SIZE = 34
 
-    def __init__(self) -> None:
-        super().__init__(
-            None,
-            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-            | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus,
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        from .video import use_libmpv_backend
+
+        self._nativo = not use_libmpv_backend()
         self.setFixedSize(self.SIZE, self.SIZE)
+        if self._nativo:       # o mpv é uma janela X11: só outra janela nativa, irmã dela, fica por cima
+            self.setAttribute(Qt.WA_NativeWindow, True)
+            self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+            forma = QPainterPath()
+            forma.addRoundedRect(QRectF(0, 0, self.SIZE, self.SIZE), 9, 9)
+            self.setMask(QRegion(forma.toFillPolygon().toPolygon()))
         self.setAccessibleName("Bloqueando anúncio")
         self._angle = 0
         self._shield_size = 18
@@ -88,6 +95,8 @@ class AdBlockBadge(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+        if self._nativo:       # sem transparência sobre o vídeo nativo
+            p.fillRect(self.rect(), QColor(14, 14, 16))
         p.setPen(QPen(QColor(255, 122, 26, 115), 1))
         p.setBrush(QColor(14, 14, 16, 205))
         p.drawRoundedRect(QRectF(1, 1, self.SIZE - 2, self.SIZE - 2), 9, 9)
@@ -270,17 +279,13 @@ class AdBlockBadgeManager(_OverlayWatchMixin, QObject):
                 active.add(i)
                 badge = self._badges.get(i)
                 if badge is None:
-                    badge = AdBlockBadge()
-                    self._badges[i] = badge
-                    badge.show()
+                    badge = self._badges[i] = AdBlockBadge(slot.video_page)
                 vf = slot.video_frame
-                pos = vf.mapToGlobal(QPoint(max(4, vf.width() - badge.width() - 10), 10))
-                moved = badge.pos() != pos
-                if moved:
+                pos = vf.pos() + QPoint(max(4, vf.width() - badge.width() - 10), 10)
+                if badge.pos() != pos:
                     badge.move(pos)
-                if not badge.isVisible():
+                if badge.isHidden():
                     badge.show()
-                if moved:
                     badge.raise_()
                 badge.start_spin()
         for i in list(self._badges):

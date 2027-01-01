@@ -59,8 +59,6 @@ class Canal(QObject):
 class Ponte(QObject):
     _baixou = Signal(int, str)      # vem da tarefa que baixa a atualização
     _abre_navegador = Signal(str, str, bool)      # vem da tarefa que segue o canal
-    toastRequested = Signal(str)                  # os botões sobre o vídeo falam com a ponte por estes dois
-    loginRequested = Signal(str)
 
     def __init__(self, janela, abrir: str = "") -> None:
         super().__init__(janela)
@@ -159,13 +157,10 @@ class Ponte(QObject):
             for sinal in (s.statusChanged, s.player.pauseChanged, s.player.volumeChanged, s.player.muteChanged):
                 sinal.connect(self.agenda_estado)
 
-        self.toastRequested.connect(self.aviso)
-        self.loginRequested.connect(lambda p: self.m_entrar(0, p))
         self.musica = Musica(self)
         self._mudo_pela_musica = self._tinha_som = False
         self._comecar_em: dict[str, float] = {}            # vídeo aberto pela música -> segundo em que ela estava
         self.sobre = SobreVideo(self)
-        self.sobre.gostei.rated.connect(lambda v, g, n: self.emite("avaliou", {"id": v, "gostei": g, "curtidas": n}))
 
         self._junta = QTimer(self)
         self._junta.setSingleShot(True)
@@ -349,10 +344,10 @@ class Ponte(QObject):
         s = config.load_settings()
         abrir, self._abrir = self._abrir, None
         tour_ligado = self._tour_ligado(s)
-        tour = tour_ligado and not abrir and not self._tour_decidido      # a página recarregada não repete o tour
+        primeira = tour_ligado and not self._tour_decidido                # a página recarregada não repete o tour
         self._tour_decidido = True
         self._responde(ident, {
-            "tour": tour, "tourLigado": tour_ligado,
+            "tour": primeira and not abrir, "tourVideo": primeira, "tourLigado": tour_ligado,
             "versao": __version__, "abrir": {"tipo": abrir[0], "plataforma": abrir[1], "alvo": abrir[2]} if abrir else None,
             "plataforma": s.get("last_platform") if s.get("last_platform") in (*self.adaptadores, "music") else "kick",
             "plataformas": [*({"id": a.id, "nome": a.name, "cor": a.color} for a in self.adaptadores.values()),
@@ -374,15 +369,13 @@ class Ponte(QObject):
 
     @staticmethod
     def _tour_ligado(s: dict) -> bool:
-        """O tour abre sozinho? Ligado para quem é novo; quem já usava o app só o vê pelo menu."""
-        if "tour_on_start" not in s:
-            novo = "last_platform" not in s           # gravado já na primeira abertura
-            config.save_settings({**s, "tour_on_start": novo})
-            return novo
-        return bool(s["tour_on_start"])
+        """O tour abre a cada início do app, até a pessoa desligar.
+
+        O "tour_on_start" da 0.8.43 não serve: era gravado desligado sem a pessoa ter escolhido."""
+        return bool(s.get("tour_ligado", True))
 
     def m_tour(self, _id, sim: bool) -> None:
-        config.save_settings({**config.load_settings(), "tour_on_start": bool(sim)})
+        config.save_settings({**config.load_settings(), "tour_ligado": bool(sim)})
 
     def m_plataforma(self, ident, plataforma: str) -> None:
         config.save_settings({**config.load_settings(), "last_platform": plataforma})
@@ -416,12 +409,10 @@ class Ponte(QObject):
         self._busca(ident, "youtube", lambda ad: youtube.assunto(ad, self.registro, token))
 
     def m_detalhes(self, ident, vid: str) -> None:
-        self._busca(ident, "youtube", lambda ad: youtube.detalhes(ad, self.registro, vid),
-                    lambda d: self.sobre.gostei.anota(vid, d["gostei"], d["curtidas"]))
+        self._busca(ident, "youtube", lambda ad: youtube.detalhes(ad, self.registro, vid))
 
     def m_avaliar(self, ident, vid: str, acao: str) -> None:
-        self._busca(ident, "youtube", lambda ad: youtube.avalia(ad, vid, acao),
-                    lambda d: self.sobre.gostei.anota(vid, d["gostei"], d["curtidas"]))
+        self._busca(ident, "youtube", lambda ad: youtube.avalia(ad, vid, acao))
 
     def m_salvar(self, ident, vid: str, salvar: bool) -> None:
         def faz(ad) -> list[str]:
@@ -869,7 +860,6 @@ class Ponte(QObject):
         if plataforma == "youtube":
             self.historico.limpa()
             self._le_salvos()
-            self.sobre.gostei.invalidate()
             self.musica.conta_mudou()
         self.emite("conta", {"plataforma": plataforma})
 
